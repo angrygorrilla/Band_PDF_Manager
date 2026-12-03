@@ -7,6 +7,7 @@ import re
 from PyPDF2 import PdfWriter, PdfReader
 import os
 import time
+import logging
 
 #generator function that returns all the images in a pdf file in numpy array format
 def pdf_to_image(pdf_file):
@@ -45,8 +46,7 @@ def pdf_to_instruments(pdf_file,max_pages=-1):
     images=[image for image in pdf_to_image(doc)]
     
     page_text=[image_to_text(image) for image in images[0:max_pages:1]]
-    with open('log.txt','w+') as log:  
-        log.write("\n".join(str(item) for item in page_text))
+    logging.getLogger(__name__).debug("OCR text per page:\n%s", "\n".join(str(item) for item in page_text))
 
 
     page_instrument_references=text_to_instrument(page_text)
@@ -135,8 +135,15 @@ def instrument_pages_to_slices(instrument_list):
 
 #note-  fitz and pdfreader disagree on formats - this function only works with pdfreader
 
-def pdf_splitter(slices,instruments,pdf):
+#out_dir is where the per-instrument pdfs are written - defaults to a folder named after the pdf
+#returns the paths of the pdfs it wrote
+def pdf_splitter(slices,instruments,pdf,out_dir=None):
     doc = PdfReader(pdf)
+    name=os.path.splitext(os.path.basename(pdf))[0]
+    if out_dir is None:
+        out_dir=os.path.splitext(pdf)[0]
+    os.makedirs(out_dir,exist_ok=True)
+    written=[]
 
     for index,cur_slice in enumerate(slices):
         my_pages=[]
@@ -147,21 +154,17 @@ def pdf_splitter(slices,instruments,pdf):
         output = PdfWriter()
         for page in my_pages:
             output.add_page(page)
-        name=pdf.split('.')[0]
-        #use name as the folder for now, then put one file for each instrument
-        if not os.path.exists(name):
-            os.mkdir(name)
-
-        with open(os.path.join(name,''.join([name+'_',"%s.pdf" % instruments[index]])), "wb") as outputStream:
+        out_path=os.path.join(out_dir,f"{name}_{instruments[index]}.pdf")
+        with open(out_path, "wb") as outputStream:
             output.write(outputStream)
+        written.append(out_path)
+    return written
 
-def end_to_end_pdf(pdf_file_name):
-
+def end_to_end_pdf(pdf_file_name,out_dir=None):
     instrument_list=(pdf_to_instruments(pdf_file_name))
     instruments,slices=instrument_pages_to_slices(instrument_list)
     #note-  fitz and pdfreader disagree on formats - this function only works with pdfreader
-    doc = PdfReader(pdf_file_name)
-    pdf_splitter(slices,instruments,pdf_file_name)
+    return pdf_splitter(slices,instruments,pdf_file_name,out_dir)
 
 
 

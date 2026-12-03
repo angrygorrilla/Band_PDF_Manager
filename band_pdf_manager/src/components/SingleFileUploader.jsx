@@ -1,10 +1,11 @@
 import React, { useState } from "react"
 import { useAuth0 } from "@auth0/auth0-react";
+import { API_BASE, AUTH0_TOKEN_PARAMS } from "../config";
 
 const SingleFileUploader = () => {
   const [file, setFile] = useState(null)
   const [status, setStatus] = useState("initial")
-  const { user, isAuthenticated, getAccessTokenSilently } = useAuth0();
+  const { getAccessTokenSilently } = useAuth0();
   const handleFileChange = e => {
     if (e.target.files) {
       setStatus("initial")
@@ -17,28 +18,21 @@ const SingleFileUploader = () => {
       setStatus("uploading")
 
       try {
-        const accessToken = await getAccessTokenSilently({
-          authorizationParams: {
-            audience: `https://dev-j3w5kkcgno5ahh5s.us.auth0.com/api/v2/`,
-            scope: "read:current_user",
-          },
-        });
-        console.log('accessToken')
-        console.log(accessToken)
+        const accessToken = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
         const formData = new FormData()
         formData.append("file", file)
 
-        const result = await fetch("http://127.0.0.1:5002", {
-          
+        const result = await fetch(`${API_BASE}/`, {
           method: "POST",
           body: formData,
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
         })
-        const data = await result.json()
-
-        console.log(data)
+        const data = await result.json().catch(() => ({}))
+        if (!result.ok) {
+          throw new Error(data.description || `Upload failed (${result.status})`)
+        }
         setStatus("success")
       } catch (error) {
         console.error(error)
@@ -76,7 +70,7 @@ const SingleFileUploader = () => {
 
 const Result = ({ status }) => {
   if (status === "success") {
-    return <p>✅ File uploaded successfully!</p>
+    return <p>✅ File uploaded. It is being split now; use Get List(auth) in a few minutes.</p>
   } else if (status === "fail") {
     return <p>❌ File upload failed!</p>
   } else if (status === "uploading") {

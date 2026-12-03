@@ -14,7 +14,7 @@ const handleDownloadPDF = async () => {
         };
         const body={ responseType: "blob"};
         console.log(accessToken)
-        const response = await axios.get(
+        const response = await fetch(
             `http://localhost:3000/download/${filename}`,
             body,
             config

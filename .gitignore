@@ -181,3 +181,8 @@ cython_debug/
 
 #secrets
 /band_pdf_manager/src/endpoints/secrets/*
+
+#backend runtime data (sqlite db, per-job scratch folders, finished zips)
+/band_pdf_manager/src/endpoints/data/
+/band_pdf_manager/src/endpoints/work/
+/band_pdf_manager/src/endpoints/hosted_files/
