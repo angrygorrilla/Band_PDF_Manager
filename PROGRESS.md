@@ -2,7 +2,9 @@
 
 _Assessed 2026-12-01 at commit `31c4111` ("per-user file download working"), plus one uncommitted change to `download_button.jsx`._
 
-> **Update (2026-12-01, later):** Backend bugs B1, B2, B5, B6, B8 and B9 are fixed. The `App.jsx` import casing is fixed, and the uploader now reports server errors. `tests/test_api.py` adds 28 real API tests. Google Drive Phase 1 has started; see [DRIVE_STORAGE_PLAN.md](DRIVE_STORAGE_PLAN.md). Still open: B3/B4 (split accuracy), the file-list rendering, and `download_button.jsx`.
+> **Update (2026-12-01, later):** Backend bugs B1, B2, B5, B6, B8 and B9 are fixed. The `App.jsx` import casing is fixed, and the uploader now reports server errors. `tests/test_api.py` adds 28 real API tests. Google Drive Phase 1 has started; see [DRIVE_STORAGE_PLAN.md](DRIVE_STORAGE_PLAN.md). Still open: the file-list rendering, and `download_button.jsx`.
+>
+> **Update (2026-12-05):** B3 and B4 are fixed. Each part now gets exactly its own pages, including the last page, single-page parts and parts that aren't next to each other. Instrument names match only as whole words, and the longest name wins. A name repeated on a page counts once. The OCR reader is created once, and pages are rendered one at a time. `tests/test_pdf_page_titles.py` adds 15 tests and replaces the placeholder. Tests run from `band_pdf_manager/` with `..\.venv\Scripts\python -m unittest discover -s tests -p "test_*.py"`. Still open in splitting: leading pages before any instrument is named go to a part named `''`, and Trumpet 1/2/3 still merge.
 
 ## Summary
 

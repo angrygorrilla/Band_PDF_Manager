@@ -1,9 +1,9 @@
 import fitz
-import easyocr
 import helpers
-import PIL
+from PIL import Image
 import numpy as np
 import re
+import itertools
 from PyPDF2 import PdfWriter, PdfReader
 import os
 import time
@@ -14,43 +14,50 @@ def pdf_to_image(pdf_file):
     
     zoom = 4
     mat = fitz.Matrix(zoom, zoom)
-    count = 0
-    # Count variable is to get the number of pages in the pdf
-    for p in pdf_file:
-        count += 1
-    for i in range(count):
-        val = f"image_{i+1}.png"
+    for i in range(len(pdf_file)):
         page = pdf_file.load_page(i)
         pix = page.get_pixmap(matrix=mat)
         #convert image to pil then to np array
-        pix = PIL.Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        pix = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
         pix = np.array(pix)
         yield pix
-    pdf_file.close()
 
 
 #list slicer using slice objects
 def select_portion(list_to_slice, slicer):
     return(list_to_slice[slicer])
 
+#the OCR model is slow to load, so build it once and reuse it
+#easyocr is imported here so the rest of this module works without torch installed
+_reader = None
+def get_reader():
+    global _reader
+    if _reader is None:
+        import easyocr
+        _reader = easyocr.Reader(['en'])
+    return _reader
+
 #gather the text on one image in np array format
 def image_to_text(img):
-    reader = easyocr.Reader(['en'])
-    result = reader.readtext(img, detail=0)
-    return (result)
+    return get_reader().readtext(img, detail=0)
 
 
-#collect the text from a set of pdf pages    
-def pdf_to_instruments(pdf_file,max_pages=-1):
-    doc = fitz.open(pdf_file)
-    images=[image for image in pdf_to_image(doc)]
-    
-    page_text=[image_to_text(image) for image in images[0:max_pages:1]]
+#collect the text from a set of pdf pages
+#max_pages=None reads every page
+def pdf_to_instruments(pdf_file,max_pages=None):
+    #OCR one page at a time so only one rendered page is held in memory
+    with fitz.open(pdf_file) as doc:
+        page_text=[image_to_text(image) for image in itertools.islice(pdf_to_image(doc),max_pages)]
     logging.getLogger(__name__).debug("OCR text per page:\n%s", "\n".join(str(item) for item in page_text))
 
 
-    page_instrument_references=text_to_instrument(page_text)
-    
+    return assign_instruments(text_to_instrument(page_text))
+
+
+#pick one instrument for each page
+#a page naming exactly one instrument starts that instrument's part
+#a page naming none or several (eg. a full score page) continues the previous part
+def assign_instruments(page_instrument_references):
     instruments=[]
     prev_instrument=''
     for page in page_instrument_references:
@@ -70,30 +77,40 @@ def pdf_to_instruments(pdf_file,max_pages=-1):
 #return the instrument from each page of text
 #takes a list of lists as input
 #outputs a list of lists for each instrument referenced on each page
+#each instrument name must stand alone: not part of a longer word ("horn" in "flugelhorn")
+#a trailing "s" (plurals) or a digit straight after ("Horn2") is still allowed
+_instrument_patterns=[(instrument,re.compile(r'(?<![a-z])'+re.escape(instrument)+r's?(?![a-z])'))
+                      for instrument in helpers.all_instruments]
+
+#find the instruments named in one piece of text
+#when names overlap ("bass clarinet" contains "clarinet") only the longest is kept
+def instruments_in_text(text):
+    text=text.lower()
+    matches=[(m.start(),m.end(),instrument)
+             for instrument,pattern in _instrument_patterns
+             for m in pattern.finditer(text)]
+    found=[]
+    for start,end,instrument in matches:
+        inside_longer=any(s<=start and end<=e and (e-s)>(end-start) for s,e,_ in matches)
+        if not inside_longer and instrument not in found:
+            found.append(instrument)
+    return found
+
+#eventually:
+    #use the text match so that we have the instrument part # (eg trumpet 2)
+    #strip any number after a dash or slash - this keeps page numbering consistant:
+    #ie. trumpet 2-2 is the second page of trumpet 2 music, not a seperate instrument
+    #do not include periods in this list - Euphonium T.C and Euphonium B.C are seperate instruments
 def text_to_instrument(page_text):
-    page_instrument_references=[[] for page in page_text]
-    for count,page in enumerate(page_text):
-        if page!=[]:
-            for text in page:
-
-                for instrument in helpers.all_instruments:
-                    if instrument in text.lower():
-
-                        #eventually:
-                            #use the text match so that we have the instrument part # (eg trumpet 2)
-                            
-                            #strip any number after a dash or slash - this keeps page numbering consistant:
-                            #ie. trumpet 2-2 is the second page of trumpet 2 music, not a seperate instrument
-
-                            #do not include periods in this list - Euphonium T.C and Euphonium B.C are seperate instruments
-
-                        new_text=re.split(r'[-/()]', text)
-                        if new_text!=[]:
-                            new_text=new_text[0].strip()
-                        else:
-                            new_text=None
-                        #only send the instrument for now - there's too many errors for instrument number etc.
-                        page_instrument_references[count].append(instrument)
+    page_instrument_references=[]
+    for page in page_text:
+        #each instrument is listed once per page, even if its name appears in a header and a footer
+        on_page=[]
+        for text in page:
+            for instrument in instruments_in_text(text):
+                if instrument not in on_page:
+                    on_page.append(instrument)
+        page_instrument_references.append(on_page)
     return (page_instrument_references)
 
 #get all indexes of the given item in a list
@@ -110,26 +127,23 @@ def flatten(input_list):
     for x in xs
 ])
 
-#turn a list of pages with elements into a list of page slices
+#turn a list of pages with elements into the pages for each instrument
 #instrument list is a 1-d array of 1 instrument on each page
+#returns the instruments in the order they first appear, and for each one the list of its page indexes
+#only that instrument's own pages are included, even if its pages are not next to each other
 def instrument_pages_to_slices(instrument_list):
-    instrument_set= set(instrument_list)
-    slices=[]
-    instruments=[]
-    for instrument in instrument_set:
-        indices = [index for index, element in enumerate(instrument_list) if element == instrument]
-        print(indices) 
-        first=min(indices)
-        last=max(indices)
-        instruments.append(instrument)
-        slices.append(slice(first,last,1))
+    pages_by_instrument={}
+    for index,instrument in enumerate(instrument_list):
+        pages_by_instrument.setdefault(instrument,[]).append(index)
+    instruments=list(pages_by_instrument)
+    slices=[pages_by_instrument[instrument] for instrument in instruments]
     return(instruments,slices)
     
     
     
 
-#makes pdfs from lists of slices
-#slices are the pages for each instrument
+#makes pdfs from lists of page indexes
+#slices are the page indexes for each instrument
 #instruments are the instruments for each slice
 #pdf is the entire sheet score
 
@@ -145,15 +159,10 @@ def pdf_splitter(slices,instruments,pdf,out_dir=None):
     os.makedirs(out_dir,exist_ok=True)
     written=[]
 
-    for index,cur_slice in enumerate(slices):
-        my_pages=[]
-        for i in range(cur_slice.start,cur_slice.stop):
-            new_page=doc.pages[i]
-            my_pages.append(new_page)
-        
+    for index,page_indexes in enumerate(slices):
         output = PdfWriter()
-        for page in my_pages:
-            output.add_page(page)
+        for i in page_indexes:
+            output.add_page(doc.pages[i])
         out_path=os.path.join(out_dir,f"{name}_{instruments[index]}.pdf")
         with open(out_path, "wb") as outputStream:
             output.write(outputStream)
