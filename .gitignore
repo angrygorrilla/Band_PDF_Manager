@@ -186,3 +186,5 @@ cython_debug/
 /band_pdf_manager/src/endpoints/data/
 /band_pdf_manager/src/endpoints/work/
 /band_pdf_manager/src/endpoints/hosted_files/
+# Design mockups referenced from plan docs
+!docs/mockups/*.png
