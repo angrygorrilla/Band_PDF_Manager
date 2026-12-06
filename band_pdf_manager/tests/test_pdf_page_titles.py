@@ -113,6 +113,62 @@ class SplitterTest(unittest.TestCase):
         self.assertEqual(ocr.call_count, 2)
 
 
+class ReadPagesTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.pdf = os.path.join(self.dir, "score.pdf")
+        make_pdf(self.pdf, 3)
+
+    def test_returns_text_per_page_and_saves_page_images(self):
+        pages_dir = os.path.join(self.dir, "pages")
+        with mock.patch.object(ppt, "image_to_text", side_effect=[["Tuba"], [], ["Horn"]]):
+            self.assertEqual(ppt.read_pages(self.pdf, pages_dir), [["Tuba"], [], ["Horn"]])
+        self.assertEqual(sorted(os.listdir(pages_dir)), ["1.png", "2.png", "3.png"])
+        import fitz
+        # page 3 is 102 points wide; at 1x zoom that is 102 pixels
+        self.assertEqual(fitz.Pixmap(os.path.join(pages_dir, "3.png")).width, 102)
+
+    def test_without_pages_dir_saves_nothing(self):
+        with mock.patch.object(ppt, "image_to_text", return_value=[]):
+            ppt.read_pages(self.pdf)
+        self.assertEqual(os.listdir(self.dir), ["score.pdf"])
+
+
+class ProposeSplitTest(unittest.TestCase):
+    def test_runs_of_one_instrument_become_segments(self):
+        proposal = ppt.propose_split([["Flute"], [], ["Clarinet in Bb"], ["Clarinet - 2"], ["French Horn in F"]])
+        self.assertEqual(proposal["page_count"], 5)
+        self.assertEqual(proposal["segments"], [
+            {"name": "Flute", "first": 1, "last": 2, "skip": False},
+            {"name": "Clarinet", "first": 3, "last": 4, "skip": False},
+            {"name": "French Horn", "first": 5, "last": 5, "skip": False},
+        ])
+
+    def test_leading_unlabelled_pages_are_skipped(self):
+        segments = ppt.propose_split([["Hands of Mercy"], ["Program note"], ["Tuba"]])["segments"]
+        self.assertEqual(segments[0], {"name": "Unlabelled pages", "first": 1, "last": 2, "skip": True})
+        self.assertEqual(segments[1]["name"], "Tuba")
+
+    def test_instrument_that_comes_back_gets_two_segments(self):
+        segments = ppt.propose_split([["Tuba"], ["Horn"], ["Tuba"]])["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments],
+                         [("Tuba", 1, 1), ("Horn", 2, 2), ("Tuba", 3, 3)])
+
+    def test_segments_cover_every_page_once(self):
+        page_text = [[], ["Tuba"], ["Tuba", "Euphonium"], [], ["Euphonium"], ["Flute"], []]
+        segments = ppt.propose_split(page_text)["segments"]
+        pages = [p for s in segments for p in range(s["first"], s["last"] + 1)]
+        self.assertEqual(pages, list(range(1, 8)))
+
+    def test_keeps_the_text_that_named_an_instrument(self):
+        proposal = ppt.propose_split([["Trumpet in Bb 1", "Allegro", "Trumpet in Bb 1"], ["mf"], []])
+        self.assertEqual(proposal["ocr_text_per_page"], [["Trumpet in Bb 1"], [], []])
+
+    def test_empty_score(self):
+        self.assertEqual(ppt.propose_split([]), {"page_count": 0, "segments": [], "ocr_text_per_page": []})
+
+
 class ReaderTest(unittest.TestCase):
     def test_ocr_reader_created_once(self):
         fake_easyocr = mock.MagicMock()

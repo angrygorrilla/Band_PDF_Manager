@@ -7,8 +7,10 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import mock
 
@@ -19,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 os.environ.setdefault("TOKEN_ENC_KEY", Fernet.generate_key().decode())
 
 import jwt  # noqa: E402
+from PyPDF2 import PdfReader, PdfWriter  # noqa: E402
 
 import auth  # noqa: E402
 import db  # noqa: E402
@@ -134,22 +137,22 @@ class UploadTests(ApiTestCase):
         self.assertEqual(resp.status_code, 202)
         body = resp.get_json()
         self.assertEqual((body["filename"], body["status"]), ("My Score.pdf", "queued"))
-        job_id = pdf_endpoint.data_queue.get_nowait()
-        self.assertEqual(job_id, body["id"])
+        kind, job_id = pdf_endpoint.data_queue.get_nowait()
+        self.assertEqual((kind, job_id), (pdf_endpoint.READ, body["id"]))
         self.assertEqual(db.get_job(job_id)["auth0_sub"], "auth0|alice")
         with open(os.path.join(pdf_endpoint.job_dir_for(job_id), pdf_endpoint.SCORE_NAME), "rb") as f:
             self.assertEqual(f.read(), b"%PDF-1.4")
 
     def test_folder_path_in_filename_is_dropped(self):
         self.upload({"file": (io.BytesIO(b"%PDF-1.4"), "scores/2026/Low Brass.pdf")})
-        self.assertEqual(db.get_job(pdf_endpoint.data_queue.get_nowait())["filename"], "Low Brass.pdf")
+        self.assertEqual(db.get_job(pdf_endpoint.data_queue.get_nowait()[1])["filename"], "Low Brass.pdf")
 
     def test_same_filename_from_two_users_does_not_collide(self):
         connect_drive("auth0|bob")
         self.upload({"file": (io.BytesIO(b"%PDF-a"), "score.pdf")})
         self.upload({"file": (io.BytesIO(b"%PDF-b"), "score.pdf")}, sub="auth0|bob", email="bob@example.com")
-        a = pdf_endpoint.data_queue.get_nowait()
-        b = pdf_endpoint.data_queue.get_nowait()
+        _, a = pdf_endpoint.data_queue.get_nowait()
+        _, b = pdf_endpoint.data_queue.get_nowait()
         self.assertNotEqual(pdf_endpoint.job_dir_for(a), pdf_endpoint.job_dir_for(b))
 
 
@@ -169,69 +172,167 @@ class FakeDrive:
         return f"file-{len(self.files)}"
 
 
-class WorkerTests(ApiTestCase):
+def make_pdf(path, n_pages):
+    """Write a PDF whose page i (0-based) is (100 + i) points wide, so pages can be told apart."""
+    writer = PdfWriter()
+    for i in range(n_pages):
+        writer.add_blank_page(width=100 + i, height=100)
+    with open(path, "wb") as f:
+        writer.write(f)
+
+
+def page_ids(data):
+    """The 0-based pages of the original score that a part PDF holds."""
+    return [int(p.mediabox.width) - 100 for p in PdfReader(io.BytesIO(data)).pages]
+
+
+# OCR text for a 6-page score: a cover page, Tuba (2 pages), French Horn (2 pages), Tuba again
+SCORE_TEXT = [["Hands of Mercy"], ["Tuba", "Allegro"], ["Tuba - 2"], ["French Horn in F"], [], ["Tuba"]]
+
+
+class WorkerTestCase(ApiTestCase):
+    """The worker with OCR and Google Drive faked; PDFs are real so splitting can be checked."""
+
     def setUp(self):
         super().setUp()
         connect_drive()
         self.drive = FakeDrive()
+        self.page_text = SCORE_TEXT
         patches = [
             mock.patch.object(pdf_endpoint.google_auth, "get_credentials", return_value="creds"),
             mock.patch.object(pdf_endpoint.drive_client, "ensure_root_folder", return_value="root-id"),
             mock.patch.object(pdf_endpoint.drive_client, "build_service", return_value="service"),
             mock.patch.object(pdf_endpoint.drive_client, "create_folder", side_effect=self.drive.create_folder),
             mock.patch.object(pdf_endpoint.drive_client, "upload_file", side_effect=self.drive.upload_file),
-            mock.patch.object(pdf_endpoint, "split_parts", side_effect=self.fake_split),
+            mock.patch.object(pdf_endpoint, "read_pages", side_effect=self.fake_read_pages),
         ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
 
-    @staticmethod
-    def fake_split(pdf_path, parts_dir):
-        os.makedirs(parts_dir)
-        parts = []
-        for instrument in ["tuba", "french horn", ""]:
-            path = os.path.join(parts_dir, f"score_{instrument}.pdf")
-            with open(path, "wb") as f:
-                f.write(instrument.encode())
-            parts.append((instrument, path))
-        return parts
+    def fake_read_pages(self, pdf_path, pages_dir):
+        os.makedirs(pages_dir)
+        for n in range(1, len(self.page_text) + 1):
+            with open(os.path.join(pages_dir, f"{n}.png"), "wb") as f:
+                f.write(b"\x89PNG page %d" % n)
+        return self.page_text
 
-    def make_job(self, filename="Hands of Mercy.pdf"):
-        job_id = db.create_job("auth0|alice", filename)
+    def make_job(self, filename="Hands of Mercy.pdf", sub="auth0|alice", pages=6):
+        job_id = db.create_job(sub, filename)
         os.makedirs(pdf_endpoint.job_dir_for(job_id))
-        with open(os.path.join(pdf_endpoint.job_dir_for(job_id), pdf_endpoint.SCORE_NAME), "wb") as f:
-            f.write(b"%PDF-score")
+        make_pdf(os.path.join(pdf_endpoint.job_dir_for(job_id), pdf_endpoint.SCORE_NAME), pages)
         return job_id
 
-    def test_happy_path_uploads_score_and_parts(self):
-        job_id = self.make_job()
-        pdf_endpoint.run_job(job_id)
+    def read(self, job_id):
+        pdf_endpoint.run_task(pdf_endpoint.READ, job_id)
+        return db.get_job(job_id)
 
-        job = db.get_job(job_id)
-        self.assertEqual((job["status"], job["drive_folder_id"], job["parts_count"]), ("done", "job-folder-id", 3))
-        self.assertEqual(self.drive.folders,
-                         [("Hands of Mercy", "root-id", {"bpm_kind": "job", "bpm_job_id": job_id})])
-        names = [(name, props["bpm_kind"], data) for name, _, props, data in self.drive.files]
-        self.assertEqual(names, [
-            ("Hands of Mercy.pdf", "score", b"%PDF-score"),
-            ("Hands of Mercy - Tuba.pdf", "part", b"tuba"),
-            ("Hands of Mercy - French Horn.pdf", "part", b"french horn"),
-            ("Hands of Mercy - Unlabelled pages.pdf", "part", b""),
+    def save(self, job_id, segments, **kw):
+        """PUT the split, then run the save task the endpoint queued."""
+        resp = self.client.put(f"/jobs/{job_id}/split", json={"segments": segments}, headers=bearer(**kw))
+        if resp.status_code == 200:
+            self.assertEqual(pdf_endpoint.data_queue.get_nowait(), (pdf_endpoint.SAVE, job_id))
+            pdf_endpoint.run_task(pdf_endpoint.SAVE, job_id)
+        return resp
+
+    def uploaded_parts(self):
+        return [(name, props["bpm_instrument"], page_ids(data))
+                for name, _, props, data in self.drive.files if props["bpm_kind"] == "part"]
+
+
+def seg(name, first, last, skip=False):
+    return {"name": name, "first": first, "last": last, "skip": skip}
+
+
+class ReadTaskTests(WorkerTestCase):
+    def test_read_stops_at_review_with_a_proposal(self):
+        job_id = self.make_job()
+        job = self.read(job_id)
+        self.assertEqual((job["status"], job["page_count"]), ("review", 6))
+        self.assertEqual(job["proposed_split"]["segments"], [
+            seg("Unlabelled pages", 1, 1, True), seg("Tuba", 2, 3), seg("French Horn", 4, 5), seg("Tuba", 6, 6),
         ])
-        self.assertTrue(all(parent == "job-folder-id" for _, parent, _, _ in self.drive.files))
+        self.assertEqual(self.drive.files, [])
+        # the score and page images are kept for the review screen
+        job_dir = pdf_endpoint.job_dir_for(job_id)
+        self.assertTrue(os.path.isfile(os.path.join(job_dir, pdf_endpoint.SCORE_NAME)))
+        self.assertTrue(os.path.isfile(os.path.join(job_dir, pdf_endpoint.PAGES_DIR, "6.png")))
+
+    def test_read_failure_sets_error_and_cleans_up(self):
+        job_id = self.make_job()
+        with mock.patch.object(pdf_endpoint, "read_pages", side_effect=RuntimeError("bad pdf")), \
+                self.assertLogs(pdf_endpoint.log, "ERROR"):
+            job = self.read(job_id)
+        self.assertEqual(job["status"], "error")
+        self.assertIn("Could not read", job["error"])
         self.assertFalse(os.path.exists(pdf_endpoint.job_dir_for(job_id)))
 
+    def test_empty_pdf_is_an_error(self):
+        self.page_text = []
+        with self.assertLogs(pdf_endpoint.log, "ERROR"):
+            job = self.read(self.make_job())
+        self.assertEqual(job["status"], "error")
+        self.assertIn("No pages", job["error"])
+
+    def test_vanished_job_is_skipped(self):
+        with self.assertLogs(pdf_endpoint.log, "WARNING"):
+            pdf_endpoint.run_task(pdf_endpoint.READ, "no-such-job")
+
+
+class SaveTaskTests(WorkerTestCase):
+    def test_proposed_split_saved_unchanged(self):
+        job_id = self.make_job()
+        proposal = self.read(job_id)["proposed_split"]["segments"]
+        resp = self.save(job_id, proposal)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["status"], "splitting")
+
+        job = db.get_job(job_id)
+        self.assertEqual((job["status"], job["drive_folder_id"], job["parts_count"]), ("done", "job-folder-id", 2))
+        self.assertIsNotNone(job["reviewed_at"])
+        self.assertEqual(self.drive.folders,
+                         [("Hands of Mercy", "root-id", {"bpm_kind": "job", "bpm_job_id": job_id})])
+        name, parent, props, data = self.drive.files[0]
+        self.assertEqual((name, parent, props["bpm_kind"]), ("Hands of Mercy.pdf", "job-folder-id", "score"))
+        self.assertEqual(page_ids(data), [0, 1, 2, 3, 4, 5])
+        # tuba's pages that aren't next to each other become one file; the skipped cover page is in no part
+        self.assertEqual(self.uploaded_parts(), [
+            ("Hands of Mercy - Tuba.pdf", "Tuba", [1, 2, 5]),
+            ("Hands of Mercy - French Horn.pdf", "French Horn", [3, 4]),
+        ])
+        self.assertFalse(os.path.exists(pdf_endpoint.job_dir_for(job_id)))
+
+    def test_hand_edited_split_produces_exactly_those_files(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.save(job_id, [
+            seg("  Conductor's   note ", 1, 1),
+            seg("Trumpet 1", 2, 2), seg("Trumpet 2", 3, 3),
+            seg("french horn", 4, 4), seg("Horn (cue)", 5, 5, skip=True), seg("TRUMPET 1", 6, 6),
+        ])
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.uploaded_parts(), [
+            ("Hands of Mercy - Conductor's note.pdf", "Conductor's note", [0]),
+            ("Hands of Mercy - Trumpet 1.pdf", "Trumpet 1", [1, 5]),
+            ("Hands of Mercy - Trumpet 2.pdf", "Trumpet 2", [2]),
+            ("Hands of Mercy - french horn.pdf", "french horn", [3]),
+        ])
+        self.assertEqual(db.get_job(job_id)["parts_count"], 4)
+        self.assertEqual(db.get_job(job_id)["final_split"]["segments"][0]["name"], "Conductor's note")
+
     def test_new_root_folder_id_is_saved(self):
+        job_id = self.make_job()
+        self.read(job_id)
         with mock.patch.object(pdf_endpoint.drive_client, "ensure_root_folder", return_value="new-root"):
-            pdf_endpoint.run_job(self.make_job())
+            self.save(job_id, [seg("Tuba", 1, 6)])
         self.assertEqual(db.get_google_account("auth0|alice")["root_folder_id"], "new-root")
 
     def test_split_failure_sets_error_and_cleans_up(self):
         job_id = self.make_job()
-        with mock.patch.object(pdf_endpoint, "split_parts", side_effect=RuntimeError("bad pdf")), \
+        self.read(job_id)
+        with mock.patch.object(pdf_endpoint, "split_pdf", side_effect=RuntimeError("bad pdf")), \
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
-            pdf_endpoint.run_job(job_id)
+            self.save(job_id, [seg("Tuba", 1, 6)])
         job = db.get_job(job_id)
         self.assertEqual(job["status"], "error")
         self.assertIn("Could not split", job["error"])
@@ -240,57 +341,224 @@ class WorkerTests(ApiTestCase):
 
     def test_drive_failure_sets_error(self):
         job_id = self.make_job()
+        self.read(job_id)
         with mock.patch.object(pdf_endpoint.drive_client, "upload_file", side_effect=OSError("network down")), \
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
-            pdf_endpoint.run_job(job_id)
+            self.save(job_id, [seg("Tuba", 1, 6)])
         job = db.get_job(job_id)
         self.assertEqual(job["status"], "error")
         self.assertIn("Google Drive", job["error"])
         self.assertNotIn("network down", job["error"])
+        self.assertFalse(os.path.exists(pdf_endpoint.job_dir_for(job_id)))
 
     def test_revoked_drive_access_disconnects_account(self):
         job_id = self.make_job()
+        self.read(job_id)
         revoked = pdf_endpoint.RefreshError("invalid_grant: Token has been expired or revoked.")
         with mock.patch.object(pdf_endpoint.drive_client, "ensure_root_folder", side_effect=revoked), \
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
-            pdf_endpoint.run_job(job_id)
+            self.save(job_id, [seg("Tuba", 1, 6)])
         self.assertIn("Connect Drive again", db.get_job(job_id)["error"])
         self.assertIsNone(db.get_google_account("auth0|alice"))
 
-    def test_drive_disconnected_after_upload_sets_error(self):
+    def test_drive_disconnected_before_save_sets_error(self):
         job_id = self.make_job()
+        self.read(job_id)
         with mock.patch.object(pdf_endpoint.google_auth, "get_credentials", return_value=None), \
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
-            pdf_endpoint.run_job(job_id)
+            self.save(job_id, [seg("Tuba", 1, 6)])
         self.assertIn("not connected", db.get_job(job_id)["error"])
 
     def test_worker_keeps_running_after_a_failure(self):
         calls = []
 
-        def flaky_split(pdf_path, parts_dir):
+        def flaky_read(pdf_path, pages_dir):
             calls.append(pdf_path)
             if len(calls) == 1:
                 raise RuntimeError("bad pdf")
-            return self.fake_split(pdf_path, parts_dir)
+            return self.fake_read_pages(pdf_path, pages_dir)
 
         first, second = self.make_job(), self.make_job()
-        with mock.patch.object(pdf_endpoint, "split_parts", side_effect=flaky_split), \
+        with mock.patch.object(pdf_endpoint, "read_pages", side_effect=flaky_read), \
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
-            pdf_endpoint.data_queue.put(first)
-            pdf_endpoint.data_queue.put(second)
+            pdf_endpoint.data_queue.put((pdf_endpoint.READ, first))
+            pdf_endpoint.data_queue.put((pdf_endpoint.READ, second))
             pdf_endpoint.start_worker()
             pdf_endpoint.data_queue.join()
-        self.assertEqual([db.get_job(first)["status"], db.get_job(second)["status"]], ["error", "done"])
+        self.assertEqual([db.get_job(first)["status"], db.get_job(second)["status"]], ["error", "review"])
 
-    def test_restart_fails_unfinished_jobs(self):
-        queued, done = self.make_job(), self.make_job()
-        pdf_endpoint.run_job(done)
+
+class ReviewEndpointTests(WorkerTestCase):
+    def test_review_endpoints_need_auth(self):
+        job_id = self.make_job()
+        for method, url in [("get", f"/jobs/{job_id}/split"), ("put", f"/jobs/{job_id}/split"),
+                            ("get", f"/jobs/{job_id}/pages/1.png"), ("delete", f"/jobs/{job_id}")]:
+            self.assertEqual(getattr(self.client, method)(url).status_code, 401, (method, url))
+
+    def test_get_split_returns_proposal_and_ocr_text(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.client.get(f"/jobs/{job_id}/split", headers=bearer())
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["page_count"], 6)
+        self.assertEqual(body["proposed_split"]["page_count"], 6)
+        self.assertEqual(body["proposed_split"]["segments"][1], seg("Tuba", 2, 3))
+        self.assertEqual(body["ocr_text_per_page"],
+                         [[], ["Tuba"], ["Tuba - 2"], ["French Horn in F"], [], ["Tuba"]])
+        self.assertEqual(body["job"]["status"], "review")
+        self.assertEqual(body["job"]["title"], "Hands of Mercy")
+        self.assertIsNotNone(body["job"]["expires_at"])
+
+    def test_get_split_before_review_is_409(self):
+        job_id = self.make_job()
+        resp = self.client.get(f"/jobs/{job_id}/split", headers=bearer())
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.get_json()["status"], "queued")
+
+    def test_other_users_job_is_404(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        bob = {"sub": "auth0|bob", "email": "bob@example.com"}
+        self.assertEqual(self.client.get(f"/jobs/{job_id}/split", headers=bearer(**bob)).status_code, 404)
+        self.assertEqual(self.client.get(f"/jobs/{job_id}/pages/1.png", headers=bearer(**bob)).status_code, 404)
+        self.assertEqual(self.save(job_id, [seg("Tuba", 1, 6)], **bob).status_code, 404)
+        self.assertEqual(self.client.delete(f"/jobs/{job_id}", headers=bearer(**bob)).status_code, 404)
+        self.assertEqual(db.get_job(job_id)["status"], "review")
+        self.assertEqual(self.client.get("/jobs/missing/split", headers=bearer()).status_code, 404)
+
+    def test_page_images(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.client.get(f"/jobs/{job_id}/pages/2.png", headers=bearer())
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.mimetype, "image/png")
+        self.assertEqual(resp.data, b"\x89PNG page 2")
+        self.assertIn("private", resp.headers["Cache-Control"])
+        resp.close()
+        for page in ["0", "7", "-1"]:
+            self.assertEqual(self.client.get(f"/jobs/{job_id}/pages/{page}.png", headers=bearer()).status_code,
+                             404, page)
+
+    def test_page_images_only_while_in_review(self):
+        job_id = self.make_job()
+        self.assertEqual(self.client.get(f"/jobs/{job_id}/pages/1.png", headers=bearer()).status_code, 409)
+
+    def test_invalid_split_is_400_with_problems(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.save(job_id, [seg("Tuba", 1, 2), seg("", 4, 6)])
+        self.assertEqual(resp.status_code, 400)
+        body = resp.get_json()
+        self.assertEqual(body["code"], "invalid_split")
+        self.assertEqual([p["segment"] for p in body["problems"]], [1, 1])
+        self.assertEqual(db.get_job(job_id)["status"], "review")
+        self.assertTrue(pdf_endpoint.data_queue.empty())
+
+    def test_missing_body_is_400(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.client.put(f"/jobs/{job_id}/split", data="nope", headers=bearer())
+        self.assertEqual(resp.status_code, 400)
+
+    def test_saving_twice_is_409(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        first = self.client.put(f"/jobs/{job_id}/split", json={"segments": [seg("Tuba", 1, 6)]}, headers=bearer())
+        second = self.client.put(f"/jobs/{job_id}/split", json={"segments": [seg("Tuba", 1, 6)]}, headers=bearer())
+        self.assertEqual((first.status_code, second.status_code), (200, 409))
+        self.assertEqual(pdf_endpoint.data_queue.qsize(), 1)
+
+    def test_cancel(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.client.delete(f"/jobs/{job_id}", headers=bearer())
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["status"], "cancelled")
+        self.assertFalse(os.path.exists(pdf_endpoint.job_dir_for(job_id)))
+        self.assertEqual(self.client.get(f"/jobs/{job_id}/split", headers=bearer()).status_code, 409)
+        self.assertEqual(self.client.delete(f"/jobs/{job_id}", headers=bearer()).status_code, 409)
+
+    def test_cannot_cancel_a_job_being_read(self):
+        job_id = self.make_job()
+        self.assertEqual(self.client.delete(f"/jobs/{job_id}", headers=bearer()).status_code, 409)
+        self.assertEqual(db.get_job(job_id)["status"], "queued")
+
+
+class RestartAndCleanupTests(WorkerTestCase):
+    def test_restart_fails_running_jobs_but_keeps_review(self):
+        queued, waiting, done = self.make_job(), self.make_job(), self.make_job()
+        self.read(waiting)
+        self.read(done)
+        self.save(done, [seg("Tuba", 1, 6)])
+        os.makedirs(os.path.join(pdf_endpoint.WORK_DIR, "leftover"))
         with self.assertLogs(pdf_endpoint.log, "WARNING"):
             pdf_endpoint.recover_jobs()
+
         self.assertEqual(db.get_job(queued)["status"], "error")
         self.assertIn("restarted", db.get_job(queued)["error"])
         self.assertEqual(db.get_job(done)["status"], "done")
+        self.assertEqual(db.get_job(waiting)["status"], "review")
+        self.assertEqual(os.listdir(pdf_endpoint.WORK_DIR), [waiting])
+        # and the review can still be finished after the restart
+        page = self.client.get(f"/jobs/{waiting}/pages/1.png", headers=bearer())
+        self.assertEqual(page.status_code, 200)
+        page.close()
+        self.assertEqual(self.save(waiting, [seg("Tuba", 1, 6)]).status_code, 200)
+        self.assertEqual(db.get_job(waiting)["status"], "done")
+
+    def test_old_reviews_expire(self):
+        old, recent = self.make_job(), self.make_job()
+        self.read(old)
+        self.read(recent)
+        later = datetime.now(timezone.utc) + timedelta(days=10)
+        with mock.patch.object(db, "_now", return_value=later.isoformat()):
+            db.update_job(recent, "review")  # still waiting, but only for 4 days by the time of cleanup
+        with mock.patch.object(pdf_endpoint, "datetime", wraps=datetime) as fake_dt:
+            fake_dt.now.return_value = datetime.now(timezone.utc) + timedelta(days=14, minutes=1)
+            pdf_endpoint.clean_up_work()
+        self.assertEqual(db.get_job(old)["status"], "expired")
+        self.assertIn("14 days", db.get_job(old)["error"])
+        self.assertFalse(os.path.exists(pdf_endpoint.job_dir_for(old)))
+        self.assertEqual(db.get_job(recent)["status"], "review")
+        self.assertTrue(os.path.exists(pdf_endpoint.job_dir_for(recent)))
+
+    def test_hourly_cleanup_keeps_running_jobs(self):
+        reading = self.make_job()
+        db.update_job(reading, "reading")
+        os.makedirs(os.path.join(pdf_endpoint.WORK_DIR, "orphan"))
+        pdf_endpoint.clean_up_work()
+        self.assertEqual(sorted(os.listdir(pdf_endpoint.WORK_DIR)), [reading])
+
+    def test_cleanup_with_no_work_folder(self):
+        pdf_endpoint.clean_up_work()
         self.assertFalse(os.path.exists(pdf_endpoint.WORK_DIR))
+
+    def test_start_cleanup_runs_on_a_timer(self):
+        ran = threading.Event()
+        stop = threading.Event()
+        with mock.patch.object(pdf_endpoint, "clean_up_work", side_effect=ran.set), \
+                mock.patch.object(pdf_endpoint, "cleanup_stop", stop):
+            pdf_endpoint.start_cleanup(interval_seconds=0.01)
+            self.assertTrue(ran.wait(2))
+            stop.set()
+
+    def test_old_database_gets_new_columns(self):
+        import sqlite3
+        old_db = os.path.join(self.tmp, "old.sqlite3")
+        patch = mock.patch.object(db, "DB_PATH", old_db)
+        patch.start()
+        self.addCleanup(patch.stop)
+        conn = sqlite3.connect(old_db)
+        conn.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, auth0_sub TEXT NOT NULL, filename TEXT NOT NULL, "
+                     "status TEXT NOT NULL, drive_folder_id TEXT, parts_count INTEGER, error TEXT, "
+                     "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        conn.execute("INSERT INTO jobs VALUES ('old', 'auth0|alice', 'Old.pdf', 'done', 'f', 2, NULL, 't', 't')")
+        conn.commit()
+        conn.close()
+        job = db.get_job("old")
+        self.assertEqual((job["status"], job["page_count"], job["proposed_split"]), ("done", None, None))
+        self.assertEqual(self.client.get("/jobs", headers=bearer()).get_json()[0]["id"], "old")
 
 
 class JobsEndpointTests(ApiTestCase):

@@ -46,12 +46,64 @@ def image_to_text(img):
 #max_pages=None reads every page
 def pdf_to_instruments(pdf_file,max_pages=None):
     #OCR one page at a time so only one rendered page is held in memory
-    with fitz.open(pdf_file) as doc:
-        page_text=[image_to_text(image) for image in itertools.islice(pdf_to_image(doc),max_pages)]
+    page_text=read_pages(pdf_file,max_pages=max_pages)
     logging.getLogger(__name__).debug("OCR text per page:\n%s", "\n".join(str(item) for item in page_text))
 
 
     return assign_instruments(text_to_instrument(page_text))
+
+
+#OCR every page of a score, one page at a time, and return the text found on each page
+#if pages_dir is given, also save a small PNG of each page there as <page number>.png (from 1),
+#so the librarian can see the pages while checking the split
+PREVIEW_ZOOM = 1
+def read_pages(pdf_file, pages_dir=None, max_pages=None):
+    if pages_dir is not None:
+        os.makedirs(pages_dir, exist_ok=True)
+    preview = fitz.Matrix(PREVIEW_ZOOM, PREVIEW_ZOOM)
+    page_text = []
+    with fitz.open(pdf_file) as doc:
+        for index, image in enumerate(itertools.islice(pdf_to_image(doc), max_pages)):
+            page_text.append(image_to_text(image))
+            if pages_dir is not None:
+                doc.load_page(index).get_pixmap(matrix=preview).save(
+                    os.path.join(pages_dir, f"{index + 1}.png"))
+    return page_text
+
+
+UNLABELLED_NAME = "Unlabelled pages"
+
+#turn the OCR text of each page into a proposed split for the librarian to check
+#returns {"page_count", "segments", "ocr_text_per_page"}:
+#  segments cover every page once, in order; pages are numbered from 1
+#  each run of pages with the same instrument is one segment; an instrument whose pages are
+#  not next to each other gets several segments with the same name (merged into one file on save)
+#  leading pages with no instrument become "Unlabelled pages", not saved unless the librarian says so
+#  ocr_text_per_page holds the lines on each page that named an instrument, to show why
+def propose_split(page_texts):
+    instruments = assign_instruments(text_to_instrument(page_texts))
+    segments = []
+    for index, instrument in enumerate(instruments):
+        page = index + 1
+        if segments and segments[-1]["instrument"] == instrument:
+            segments[-1]["last"] = page
+        else:
+            segments.append({"instrument": instrument, "first": page, "last": page})
+    proposal = [{
+        "name": seg["instrument"].title() if seg["instrument"] else UNLABELLED_NAME,
+        "first": seg["first"],
+        "last": seg["last"],
+        "skip": not seg["instrument"],
+    } for seg in segments]
+
+    ocr_text_per_page = []
+    for page in page_texts:
+        lines = []
+        for text in page:
+            if instruments_in_text(text) and text not in lines:
+                lines.append(text)
+        ocr_text_per_page.append(lines)
+    return {"page_count": len(page_texts), "segments": proposal, "ocr_text_per_page": ocr_text_per_page}
 
 
 #pick one instrument for each page
