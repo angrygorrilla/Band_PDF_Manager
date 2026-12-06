@@ -199,6 +199,36 @@ describe("ReviewSplit", () => {
     expect(screen.getByRole("button", { name: "Undo my changes" }).disabled).toBe(true);
   });
 
+  it("selects the joined part after joining with the part above", async () => {
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Join with part above" })[1]); // Trumpet joins Flute
+    const cards = screen.getAllByRole("listitem").filter((li) => li.classList.contains("part"));
+    expect(cards).toHaveLength(2);
+    expect(cards[1].classList.contains("selected")).toBe(true);
+    expect(screen.getByLabelText("Name of part 2").value).toBe("Flute");
+  });
+
+  it("counts numbered parts of one instrument once", async () => {
+    const numbered = structuredClone(SPLIT);
+    numbered.proposed_split.segments = [
+      { name: "Trumpet 1", first: 1, last: 3, skip: false },
+      { name: "Trumpet 2", first: 4, last: 6, skip: false },
+    ];
+    api.json.mockResolvedValueOnce(numbered);
+    renderReview();
+    expect(await screen.findByText(/The scan found 1 instrument\./)).toBeTruthy();
+  });
+
+  it("lets a page image that failed be loaded again", async () => {
+    api.blob.mockRejectedValueOnce(new Error("network down"));
+    renderReview();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(6));
+    expect(api.blob.mock.calls.filter(([path]) => path === "/jobs/job1/pages/1.png")).toHaveLength(2);
+  });
+
   it("cancels the upload after asking", async () => {
     const { onCancelled } = renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });

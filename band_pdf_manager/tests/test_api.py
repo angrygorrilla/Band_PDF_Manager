@@ -530,6 +530,20 @@ class RestartAndCleanupTests(WorkerTestCase):
         pdf_endpoint.clean_up_work()
         self.assertEqual(sorted(os.listdir(pdf_endpoint.WORK_DIR)), [reading])
 
+    def test_cleanup_keeps_a_folder_made_while_it_runs(self):
+        os.makedirs(os.path.join(pdf_endpoint.WORK_DIR, "orphan"))
+        real = db.job_ids_with_status
+        new_jobs = []
+
+        def upload_arrives(*statuses):
+            # an upload creates its job and folder while cleanup is asking which jobs need folders
+            new_jobs.append(self.make_job())
+            return real(*statuses)
+
+        with mock.patch.object(db, "job_ids_with_status", side_effect=upload_arrives):
+            pdf_endpoint.clean_up_work()
+        self.assertEqual(os.listdir(pdf_endpoint.WORK_DIR), new_jobs)
+
     def test_cleanup_with_no_work_folder(self):
         pdf_endpoint.clean_up_work()
         self.assertFalse(os.path.exists(pdf_endpoint.WORK_DIR))
@@ -537,11 +551,13 @@ class RestartAndCleanupTests(WorkerTestCase):
     def test_start_cleanup_runs_on_a_timer(self):
         ran = threading.Event()
         stop = threading.Event()
-        with mock.patch.object(pdf_endpoint, "clean_up_work", side_effect=ran.set), \
-                mock.patch.object(pdf_endpoint, "cleanup_stop", stop):
-            pdf_endpoint.start_cleanup(interval_seconds=0.01)
+        with mock.patch.object(pdf_endpoint, "clean_up_work", side_effect=ran.set):
+            thread = pdf_endpoint.start_cleanup(interval_seconds=0.01, stop=stop)
             self.assertTrue(ran.wait(2))
             stop.set()
+            # the thread must be gone before the real clean_up_work is back
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
 
     def test_old_database_gets_new_columns(self):
         import sqlite3

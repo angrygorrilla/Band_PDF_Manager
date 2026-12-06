@@ -68,7 +68,12 @@ def _add_missing_columns(conn):
     have = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
     for column, kind in ADDED_JOB_COLUMNS.items():
         if column not in have:
-            conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
+            try:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
+            except sqlite3.OperationalError as e:
+                # another connection added it between our check and now
+                if "duplicate column" not in str(e):
+                    raise
     conn.commit()
 
 

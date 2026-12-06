@@ -20,11 +20,13 @@ export function toRequest(segments) {
   return { segments: segments.map(({ name, first, last, skip }) => ({ name, first, last, skip })) };
 }
 
-// tidy a typed name the way the server will: collapse whitespace, drop odd characters, cap the length
+// tidy a typed name the way the server will: collapse whitespace, drop odd characters, cap the length.
+// Accents are kept when they combine with their letter (NFC), and dropped otherwise, as on the server.
 export function cleanName(name) {
   if (typeof name !== "string") return "";
   const collapse = (s) => s.split(/\s+/).filter(Boolean).join(" ");
-  return collapse(collapse(name).replace(/[^\p{L}\p{N}\p{M} \-()&,.'#]/gu, "")).slice(0, NAME_MAX).trim();
+  const kept = collapse(name.normalize("NFC")).replace(/[^\p{L}\p{N} \-()&,.'#]/gu, "");
+  return collapse(kept).slice(0, NAME_MAX).trim();
 }
 
 // parts whose names match ignoring case become one file
@@ -171,7 +173,9 @@ export function guessPartName(instrument, ocrLines = []) {
     const match = rest.match(/^s?\s*(?:in\s+[a-g](?:b|#|♭|♯)?\s*)?(\d{1,2}|i{1,3}|iv)\b/);
     if (match) {
       const roman = { i: "1", ii: "2", iii: "3", iv: "4" };
-      return `${instrument} ${roman[match[1]] ?? match[1]}`;
+      // "01" -> "1", and 0 is not a part number, as on the server
+      const number = roman[match[1]] ?? String(Number(match[1]));
+      if (number !== "0") return `${instrument} ${number}`;
     }
   }
   return instrument;

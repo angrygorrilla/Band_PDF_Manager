@@ -31,6 +31,11 @@ class CleanNameTest(unittest.TestCase):
         self.assertEqual(splits.clean_name("Cor anglais – Hautbois d’amour"), "Cor anglais Hautbois damour")
         self.assertEqual(splits.clean_name("Flûte"), "Flûte")
 
+    def test_accents_typed_as_two_characters_are_joined(self):
+        decomposed = "Flu" + chr(0x302) + "te"  # u followed by a combining circumflex
+        self.assertEqual(splits.clean_name(decomposed), "Fl" + chr(0xFB) + "te")
+        self.assertEqual(splits.clean_name("x" + chr(0x302)), "x")  # no single character for this: dropped
+
     def test_capped_at_80_characters(self):
         self.assertEqual(len(splits.clean_name("x" * 200)), 80)
         self.assertEqual(splits.clean_name("a" * 79 + " b"), "a" * 79)
@@ -123,6 +128,10 @@ class SplitToFilesTest(unittest.TestCase):
     def test_same_name_joined_in_page_order(self):
         files = splits.split_to_files([seg("Trumpet 1", 1, 2), seg("Horn", 3, 3), seg(" trumpet  1", 4, 5)])
         self.assertEqual(files, [("Trumpet 1", [0, 1, 3, 4]), ("Horn", [2])])
+
+    def test_names_join_by_lower_case_like_the_browser_preview(self):
+        files = splits.split_to_files([seg("Stra" + chr(0xDF) + "e", 1, 1), seg("STRASSE", 2, 2)])
+        self.assertEqual(len(files), 2)
 
     def test_skipped_segment_does_not_join_a_saved_one(self):
         files = splits.split_to_files([seg("Tuba", 1, 1), seg("Tuba", 2, 2, True), seg("Tuba", 3, 3)])

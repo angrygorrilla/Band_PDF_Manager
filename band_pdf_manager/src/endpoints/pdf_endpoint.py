@@ -236,22 +236,29 @@ def clean_up_work():
 
     if not os.path.isdir(WORK_DIR):
         return
+    # list the folders before asking which jobs need them: an upload creates its job before its folder,
+    # so a folder made after the listing is never deleted by mistake
+    folders = os.listdir(WORK_DIR)
     needed = db.job_ids_with_status("review", *db.UNFINISHED_STATUSES)
-    for name in os.listdir(WORK_DIR):
+    for name in folders:
         if name not in needed:
             log.info("deleting leftover work folder %s", name)
             shutil.rmtree(os.path.join(WORK_DIR, name), ignore_errors=True)
 
 
-#run clean_up_work every hour in the background until cleanup_stop is set
-def start_cleanup(interval_seconds=3600):
+#run clean_up_work every hour in the background until `stop` (by default cleanup_stop) is set
+def start_cleanup(interval_seconds=3600, stop=None):
+    stop = stop or cleanup_stop
+
     def loop():
-        while not cleanup_stop.wait(interval_seconds):
+        while not stop.wait(interval_seconds):
             try:
                 clean_up_work()
             except Exception:
                 log.exception("cleaning up old jobs failed")
-    threading.Thread(target=loop, daemon=True).start()
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    return thread
 
 
 #the queue lives in memory, so jobs that were waiting when the server stopped are lost

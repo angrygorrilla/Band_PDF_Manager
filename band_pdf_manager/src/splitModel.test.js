@@ -65,6 +65,11 @@ describe("cleanName", () => {
   it("keeps letters with accents", () => {
     expect(cleanName("Flûte")).toBe("Flûte");
   });
+  it("joins accents typed as two characters, and drops ones that can't be joined", () => {
+    const decomposed = "Flu" + String.fromCharCode(0x302) + "te";
+    expect(cleanName(decomposed)).toBe("Fl" + String.fromCharCode(0xfb) + "te");
+    expect(cleanName("x" + String.fromCharCode(0x302))).toBe("x");
+  });
   it("caps the length at 80", () => {
     expect(cleanName("x".repeat(200))).toHaveLength(80);
     expect(cleanName("a".repeat(79) + " b")).toBe("a".repeat(79));
@@ -262,6 +267,10 @@ describe("guessPartName", () => {
     expect(guessPartName("Clarinet", ["Clarinet 2"])).toBe("Clarinet 2");
     expect(guessPartName("Trombone", ["Trombone II"])).toBe("Trombone 2");
     expect(guessPartName("Horn", ["Horn2"])).toBe("Horn 2");
+  });
+  it("writes numbers without leading zeros, and 0 is not a part number", () => {
+    expect(guessPartName("Clarinet", ["Bb Clarinet 01"])).toBe("Clarinet 1");
+    expect(guessPartName("Horn", ["Horn 0"])).toBe("Horn");
   });
   it("ignores a page number after a dash", () => {
     expect(guessPartName("Trumpet", ["Trumpet in Bb 1 - 2"])).toBe("Trumpet 1");

@@ -5,9 +5,11 @@ Segments cover pages 1..n once each, in order. Pages are numbered from 1 here an
 split_to_files turns them into the 0-based indexes the PDF splitter uses.
 """
 import re
+import unicodedata
 
 NAME_MAX = 80
-# letters, digits, spaces and - ( ) & , . ' # are kept; everything else (including _) is removed
+# letters, digits, spaces and - ( ) & , . ' # are kept; everything else (including _ and accents that
+# are not joined to their letter) is removed. splitModel.js in the browser follows the same rules.
 _NOT_ALLOWED = re.compile(r"[^\w \-()&,.'#]|_")
 
 
@@ -15,13 +17,15 @@ def clean_name(name):
     """Tidy a part name typed by the librarian: collapse whitespace, drop odd characters, cap the length."""
     if not isinstance(name, str):
         return ""
-    name = _NOT_ALLOWED.sub("", " ".join(name.split()))
+    name = _NOT_ALLOWED.sub("", " ".join(unicodedata.normalize("NFC", name).split()))
     return " ".join(name.split())[:NAME_MAX].strip()
 
 
 def name_key(name):
-    """Parts whose names match ignoring case (and spaces at the ends) become one file."""
-    return clean_name(name).casefold()
+    """Parts whose names match ignoring case (and spaces at the ends) become one file.
+
+    lower(), not casefold(), so the browser's preview (toLowerCase) joins the same names."""
+    return clean_name(name).lower()
 
 
 def _is_page_number(value):
@@ -94,6 +98,6 @@ def split_to_files(segments):
         if seg["skip"]:
             continue
         name = clean_name(seg["name"])
-        entry = files.setdefault(name.casefold(), (name, []))
+        entry = files.setdefault(name.lower(), (name, []))
         entry[1].extend(range(seg["first"] - 1, seg["last"]))
     return [(name, sorted(pages)) for name, pages in files.values()]

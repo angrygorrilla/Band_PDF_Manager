@@ -77,7 +77,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
     (page) => {
       if (!images.current.has(page)) {
         const promise = api.blob(`/jobs/${jobId}/pages/${page}.png`).then((blob) => URL.createObjectURL(blob));
-        promise.catch(() => images.current.delete(page)); // let a later scroll retry
+        promise.catch(() => images.current.delete(page)); // so "Try again" fetches it again
         images.current.set(page, promise);
       }
       return images.current.get(page);
@@ -122,7 +122,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   if (!data) return <section className="review"><p>⏳ Loading the pages…</p></section>;
 
   const title = data.job.title;
-  const instruments = new Set(original.filter((s) => !s.skip).map((s) => s.name.toLowerCase())).size;
+  // Trumpet 1 and Trumpet 2 are one instrument
+  const instruments = new Set(original.filter((s) => !s.skip).map((s) => baseName(s.name).toLowerCase())).size;
 
   // split part `index` so a new part starts at `page`. The new part is named from what OCR read on
   // that page if it gives a part number ("Trumpet in Bb 2" -> "Trumpet 2"); if so, and the old part is
@@ -420,6 +421,7 @@ function PageImage({ page, loadImage, root }) {
   const box = useRef(null);
   const [url, setUrl] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0); // bumped by "Try again"
 
   useEffect(() => {
     let stopped = false;
@@ -448,14 +450,26 @@ function PageImage({ page, loadImage, root }) {
       stopped = true;
       observer.disconnect();
     };
-  }, [page, loadImage, root]);
+  }, [page, loadImage, root, attempt]);
+
+  const retry = () => {
+    setFailed(false);
+    setAttempt((n) => n + 1);
+  };
 
   return (
     <div className="page-image" ref={box}>
       {url ? (
         <img src={url} alt={`Page ${page}`} draggable={false} />
       ) : (
-        <span className="hint">{failed ? "Could not load this page" : `Page ${page}`}</span>
+        <span className="hint">
+          {failed ? (
+            <>
+              Could not load this page.{" "}
+              <button type="button" className="link-button" onClick={retry}>Try again</button>
+            </>
+          ) : `Page ${page}`}
+        </span>
       )}
     </div>
   );
@@ -484,8 +498,9 @@ function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onS
         {seg.skip && " · not saved"}
       </p>
       {problems.map((p) => <p key={p.message} role="alert" className="problem">{p.message}</p>)}
-      <div className="part-actions">
-        <button type="button" onClick={() => onSkip(!seg.skip)}>
+      {/* the buttons choose what is selected themselves; a click must not reach the card's onSelect */}
+      <div className="part-actions" onClick={(e) => e.stopPropagation()}>
+        <button type="button" onClick={() => { onSelect(); onSkip(!seg.skip); }}>
           {seg.skip ? "Save these pages" : "Don't save these pages"}
         </button>
         {index > 0 && <button type="button" onClick={onJoinAbove}>Join with part above</button>}
