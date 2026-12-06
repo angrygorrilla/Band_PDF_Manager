@@ -6,6 +6,9 @@ const Profile = () => {
   const [userMetadata, setUserMetadata] = useState(null);
 
   useEffect(() => {
+    // Asking for a token before login finishes makes Auth0 fail with "consent required",
+    // and other components asking for the same token at that moment share that failure.
+    if (!isAuthenticated) return;
     const getUserMetadata = async () => {
       const domain = "dev-j3w5kkcgno5ahh5s.us.auth0.com";
   
@@ -34,7 +37,7 @@ const Profile = () => {
     };
   
     getUserMetadata();
-  }, [getAccessTokenSilently, user?.sub]);
+  }, [isAuthenticated, getAccessTokenSilently, user?.sub]);
   
   console.log("user:" +user)
   console.log("authenticated:" +isAuthenticated)

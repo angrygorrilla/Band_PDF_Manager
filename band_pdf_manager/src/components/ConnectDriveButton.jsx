@@ -53,8 +53,14 @@ const ConnectDriveButton = () => {
     if (!isAuthenticated) return;
     loadGis().catch(() => {}); // preload so the popup opens straight from the click
     api("/google/status")
-      .then(setDrive)
-      .catch((e) => setError(e.message));
+      .then((status) => {
+        setDrive(status);
+        setError(null);
+      })
+      .catch((e) => {
+        console.error("Google Drive status check failed", e.error ?? "", e);
+        setError(e.message);
+      });
   }, [isAuthenticated, api]);
 
   const connect = async () => {

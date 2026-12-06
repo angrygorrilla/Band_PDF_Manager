@@ -73,7 +73,11 @@ Refresh tokens are encrypted with `cryptography.fernet` using a key from the env
 ## Status
 
 - ✅ **Prerequisites (B1, B2, B5, B6, B8, B9) are fixed.** Auth moved to `auth.py`, which caches the JWKS and uses `flask.g` instead of `_request_ctx_stack`. Each job runs in its own folder under `work/`. `tests/test_api.py` covers this.
-- ✅ **Phase 1 is coded and unit-tested with Google mocked.** The files are `db.py`, `drive_client.py`, `google_auth.py` and `ConnectDriveButton.jsx`. **It hasn't been tried against real Google yet**: that needs the setup below.
+- ✅ **Phase 1 is coded and unit-tested with Google mocked.** The files are `db.py`, `drive_client.py`, `google_auth.py` and `ConnectDriveButton.jsx`.
+- ✅ **Phase 1 works against real Google (2026-12-05).** The Cloud project is `band-pdf-manager`: External, in Testing, with one test user. Connecting stores an encrypted refresh token and creates the "Band PDF Manager" folder (`appProperties.bpm_kind=root`). `/google/status` still reports connected after a backend restart. Disconnect hasn't been tried for real yet.
+  - Fixed on the way: `Profile.jsx` asked Auth0 for a token before login finished. On localhost that fails with "consent required", and the SDK shares in-flight requests for the same token, so the Drive status check failed too.
+  - The browser blocks the Google popup unless it comes from a real user click.
+  - Both servers start from `.claude/launch.json` (`frontend`, `backend`). The backend runs in the root `.venv`, which doesn't have easyocr yet, so uploads won't process.
 
 ### Setup to try Phase 1 for real
 
