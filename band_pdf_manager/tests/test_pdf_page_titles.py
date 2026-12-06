@@ -113,6 +113,27 @@ class SplitterTest(unittest.TestCase):
         self.assertEqual(ocr.call_count, 2)
 
 
+class PartNumberTest(unittest.TestCase):
+    def test_number_after_name_and_key(self):
+        cases = {"Trumpet in Bb 2": "2", "TRUMPET IN B♭ 3": "3", "Horn2": "2", "Trumpets 1": "1",
+                 "Trombone II": "2", "Clarinet in Bb IV": "4", "Bb Clarinet 01": "1"}
+        for text, number in cases.items():
+            instrument = ppt.instruments_in_text(text)[0]
+            self.assertEqual(ppt.part_number(instrument, [text]), number, text)
+        self.assertEqual(ppt.part_number("french horn", ["French Horn in F 1"]), "1")
+
+    def test_page_number_after_a_dash_is_not_a_part_number(self):
+        self.assertEqual(ppt.part_number("trumpet", ["Trumpet in Bb 1 - 2"]), "1")
+        self.assertIsNone(ppt.part_number("tuba", ["Tuba - 2"]))
+
+    def test_no_number(self):
+        for text in ["Tuba", "Flute in C", "Clarinet 2019", "Horn 0", "Trumpet in"]:
+            self.assertIsNone(ppt.part_number(ppt.instruments_in_text(text)[0], [text]), text)
+
+    def test_looks_at_every_line_on_the_page(self):
+        self.assertEqual(ppt.part_number("trumpet", ["Trumpet", "Allegro", "Trumpet in Bb 2"]), "2")
+
+
 class ReadPagesTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -160,6 +181,21 @@ class ProposeSplitTest(unittest.TestCase):
         segments = ppt.propose_split(page_text)["segments"]
         pages = [p for s in segments for p in range(s["first"], s["last"] + 1)]
         self.assertEqual(pages, list(range(1, 8)))
+
+    def test_part_numbers_start_new_parts(self):
+        page_text = [["Trumpet in Bb 1"], ["Trumpet in Bb 1 - 2"], ["Trumpet in Bb 2"], [], ["Trumpet in Bb 3"],
+                     ["Tuba"]]
+        segments = ppt.propose_split(page_text)["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments],
+                         [("Trumpet 1", 1, 2), ("Trumpet 2", 3, 4), ("Trumpet 3", 5, 5), ("Tuba", 6, 6)])
+
+    def test_page_without_a_number_continues_the_numbered_part(self):
+        segments = ppt.propose_split([["Horn 2"], ["Horn"], ["Horn - 3"]])["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments], [("Horn 2", 1, 3)])
+
+    def test_number_on_a_page_naming_two_instruments_is_ignored(self):
+        segments = ppt.propose_split([["Flute"], ["Oboe 2", "Flute 1"]])["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments], [("Flute", 1, 2)])
 
     def test_keeps_the_text_that_named_an_instrument(self):
         proposal = ppt.propose_split([["Trumpet in Bb 1", "Allegro", "Trumpet in Bb 1"], ["mf"], []])

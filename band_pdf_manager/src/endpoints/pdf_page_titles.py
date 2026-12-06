@@ -76,21 +76,28 @@ UNLABELLED_NAME = "Unlabelled pages"
 #turn the OCR text of each page into a proposed split for the librarian to check
 #returns {"page_count", "segments", "ocr_text_per_page"}:
 #  segments cover every page once, in order; pages are numbered from 1
-#  each run of pages with the same instrument is one segment; an instrument whose pages are
-#  not next to each other gets several segments with the same name (merged into one file on save)
+#  each run of pages with the same instrument and part number is one segment, eg. "Trumpet 2";
+#  an instrument whose pages are not next to each other gets several segments with the same name
+#  (merged into one file on save)
 #  leading pages with no instrument become "Unlabelled pages", not saved unless the librarian says so
 #  ocr_text_per_page holds the lines on each page that named an instrument, to show why
 def propose_split(page_texts):
-    instruments = assign_instruments(text_to_instrument(page_texts))
+    references = text_to_instrument(page_texts)
+    instruments = assign_instruments(references)
     segments = []
     for index, instrument in enumerate(instruments):
         page = index + 1
-        if segments and segments[-1]["instrument"] == instrument:
+        #only a page naming just this instrument can start a new numbered part;
+        #other pages carry on with the part before them
+        number = part_number(instrument, page_texts[index]) if references[index] == [instrument] else None
+        if number is None and segments and segments[-1]["instrument"] == instrument:
+            number = segments[-1]["number"]
+        if segments and (segments[-1]["instrument"], segments[-1]["number"]) == (instrument, number):
             segments[-1]["last"] = page
         else:
-            segments.append({"instrument": instrument, "first": page, "last": page})
+            segments.append({"instrument": instrument, "number": number, "first": page, "last": page})
     proposal = [{
-        "name": seg["instrument"].title() if seg["instrument"] else UNLABELLED_NAME,
+        "name": part_title(seg["instrument"], seg["number"]),
         "first": seg["first"],
         "last": seg["last"],
         "skip": not seg["instrument"],
@@ -104,6 +111,32 @@ def propose_split(page_texts):
                 lines.append(text)
         ocr_text_per_page.append(lines)
     return {"page_count": len(page_texts), "segments": proposal, "ocr_text_per_page": ocr_text_per_page}
+
+
+def part_title(instrument, number):
+    if not instrument:
+        return UNLABELLED_NAME
+    return instrument.title() + (f" {number}" if number else "")
+
+
+#a part number written straight after the instrument's name and any key:
+#"Trumpet in Bb 2", "Horn 3", "Horn2", "Trombone II"
+#in "Trumpet 1 - 2" the 2 after the dash is a page number, so only the number before it counts
+_part_number = re.compile(r"\s*(?:in\s+[a-g](?:b|#|♭|♯)?\s*)?(\d{1,2}|iv|i{1,3})\b")
+_roman = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
+
+#the part number of an instrument named on a page, as text ("2"), or None if no number is given
+def part_number(instrument, page):
+    pattern = _instrument_pattern[instrument]
+    for text in page:
+        text = text.lower()
+        for match in pattern.finditer(text):
+            number = _part_number.match(text, match.end())
+            if number:
+                value = _roman.get(number.group(1)) or str(int(number.group(1)))
+                if value != "0":
+                    return value
+    return None
 
 
 #pick one instrument for each page
@@ -133,6 +166,7 @@ def assign_instruments(page_instrument_references):
 #a trailing "s" (plurals) or a digit straight after ("Horn2") is still allowed
 _instrument_patterns=[(instrument,re.compile(r'(?<![a-z])'+re.escape(instrument)+r's?(?![a-z])'))
                       for instrument in helpers.all_instruments]
+_instrument_pattern=dict(_instrument_patterns)
 
 #find the instruments named in one piece of text
 #when names overlap ("bass clarinet" contains "clarinet") only the longest is kept
