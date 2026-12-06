@@ -103,7 +103,16 @@ class AuthTests(ApiTestCase):
         self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
 
 
+def connect_drive(sub="auth0|alice", root="root-id"):
+    db.upsert_google_account(sub, "alice@gmail.com", google_auth.encrypt_token("refresh-123"), root,
+                             " ".join(google_auth.SCOPES))
+
+
 class UploadTests(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        connect_drive()
+
     def upload(self, data, **kw):
         return self.client.post("/", data=data, headers=bearer(**kw), content_type="multipart/form-data")
 
@@ -117,51 +126,221 @@ class UploadTests(ApiTestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.get_json()["code"], "bad_file_type")
 
-    def test_pdf_is_queued(self):
+    def test_upload_without_drive_is_409(self):
+        resp = self.upload({"file": (io.BytesIO(b"%PDF-1.4"), "a.pdf")}, sub="auth0|bob", email="b@x.com")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.get_json()["code"], "drive_not_connected")
+        self.assertTrue(pdf_endpoint.data_queue.empty())
+
+    def test_pdf_creates_a_queued_job(self):
         resp = self.upload({"file": (io.BytesIO(b"%PDF-1.4"), "My Score.pdf")})
         self.assertEqual(resp.status_code, 202)
-        self.assertEqual(resp.get_json()["filename"], "My_Score.zip")
-        pdf_path, job_dir, user = pdf_endpoint.data_queue.get_nowait()
-        self.assertEqual(user, "alice@example.com")
-        self.assertTrue(os.path.isfile(pdf_path))
-        self.assertTrue(job_dir.startswith(pdf_endpoint.WORK_DIR))
+        body = resp.get_json()
+        self.assertEqual((body["filename"], body["status"]), ("My Score.pdf", "queued"))
+        job_id = pdf_endpoint.data_queue.get_nowait()
+        self.assertEqual(job_id, body["id"])
+        self.assertEqual(db.get_job(job_id)["auth0_sub"], "auth0|alice")
+        with open(os.path.join(pdf_endpoint.job_dir_for(job_id), pdf_endpoint.SCORE_NAME), "rb") as f:
+            self.assertEqual(f.read(), b"%PDF-1.4")
+
+    def test_folder_path_in_filename_is_dropped(self):
+        self.upload({"file": (io.BytesIO(b"%PDF-1.4"), "scores/2026/Low Brass.pdf")})
+        self.assertEqual(db.get_job(pdf_endpoint.data_queue.get_nowait())["filename"], "Low Brass.pdf")
 
     def test_same_filename_from_two_users_does_not_collide(self):
+        connect_drive("auth0|bob")
         self.upload({"file": (io.BytesIO(b"%PDF-a"), "score.pdf")})
         self.upload({"file": (io.BytesIO(b"%PDF-b"), "score.pdf")}, sub="auth0|bob", email="bob@example.com")
         a = pdf_endpoint.data_queue.get_nowait()
         b = pdf_endpoint.data_queue.get_nowait()
-        self.assertNotEqual(a[0], b[0])
+        self.assertNotEqual(pdf_endpoint.job_dir_for(a), pdf_endpoint.job_dir_for(b))
+
+
+class FakeDrive:
+    """Records what the worker sends to Drive instead of calling Google."""
+
+    def __init__(self):
+        self.folders, self.files = [], []
+
+    def create_folder(self, service, name, parent_id, app_props):
+        self.folders.append((name, parent_id, app_props))
+        return "job-folder-id"
+
+    def upload_file(self, service, local_path, name, parent_id, app_props, mime="application/pdf"):
+        with open(local_path, "rb") as f:
+            self.files.append((name, parent_id, app_props, f.read()))
+        return f"file-{len(self.files)}"
 
 
 class WorkerTests(ApiTestCase):
-    def make_job(self):
-        os.makedirs(pdf_endpoint.WORK_DIR, exist_ok=True)
-        job_dir = tempfile.mkdtemp(dir=pdf_endpoint.WORK_DIR)
-        return (os.path.join(job_dir, "score.pdf"), job_dir, "alice@example.com")
+    def setUp(self):
+        super().setUp()
+        connect_drive()
+        self.drive = FakeDrive()
+        patches = [
+            mock.patch.object(pdf_endpoint.google_auth, "get_credentials", return_value="creds"),
+            mock.patch.object(pdf_endpoint.drive_client, "ensure_root_folder", return_value="root-id"),
+            mock.patch.object(pdf_endpoint.drive_client, "build_service", return_value="service"),
+            mock.patch.object(pdf_endpoint.drive_client, "create_folder", side_effect=self.drive.create_folder),
+            mock.patch.object(pdf_endpoint.drive_client, "upload_file", side_effect=self.drive.upload_file),
+            mock.patch.object(pdf_endpoint, "split_parts", side_effect=self.fake_split),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
 
-    def test_failed_job_does_not_raise_and_cleans_up(self):
-        job = self.make_job()
-        with mock.patch.object(pdf_endpoint, "process_pdf", side_effect=RuntimeError("bad pdf")), \
+    @staticmethod
+    def fake_split(pdf_path, parts_dir):
+        os.makedirs(parts_dir)
+        parts = []
+        for instrument in ["tuba", "french horn", ""]:
+            path = os.path.join(parts_dir, f"score_{instrument}.pdf")
+            with open(path, "wb") as f:
+                f.write(instrument.encode())
+            parts.append((instrument, path))
+        return parts
+
+    def make_job(self, filename="Hands of Mercy.pdf"):
+        job_id = db.create_job("auth0|alice", filename)
+        os.makedirs(pdf_endpoint.job_dir_for(job_id))
+        with open(os.path.join(pdf_endpoint.job_dir_for(job_id), pdf_endpoint.SCORE_NAME), "wb") as f:
+            f.write(b"%PDF-score")
+        return job_id
+
+    def test_happy_path_uploads_score_and_parts(self):
+        job_id = self.make_job()
+        pdf_endpoint.run_job(job_id)
+
+        job = db.get_job(job_id)
+        self.assertEqual((job["status"], job["drive_folder_id"], job["parts_count"]), ("done", "job-folder-id", 3))
+        self.assertEqual(self.drive.folders,
+                         [("Hands of Mercy", "root-id", {"bpm_kind": "job", "bpm_job_id": job_id})])
+        names = [(name, props["bpm_kind"], data) for name, _, props, data in self.drive.files]
+        self.assertEqual(names, [
+            ("Hands of Mercy.pdf", "score", b"%PDF-score"),
+            ("Hands of Mercy - Tuba.pdf", "part", b"tuba"),
+            ("Hands of Mercy - French Horn.pdf", "part", b"french horn"),
+            ("Hands of Mercy - Unlabelled pages.pdf", "part", b""),
+        ])
+        self.assertTrue(all(parent == "job-folder-id" for _, parent, _, _ in self.drive.files))
+        self.assertFalse(os.path.exists(pdf_endpoint.job_dir_for(job_id)))
+
+    def test_new_root_folder_id_is_saved(self):
+        with mock.patch.object(pdf_endpoint.drive_client, "ensure_root_folder", return_value="new-root"):
+            pdf_endpoint.run_job(self.make_job())
+        self.assertEqual(db.get_google_account("auth0|alice")["root_folder_id"], "new-root")
+
+    def test_split_failure_sets_error_and_cleans_up(self):
+        job_id = self.make_job()
+        with mock.patch.object(pdf_endpoint, "split_parts", side_effect=RuntimeError("bad pdf")), \
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
-            pdf_endpoint.run_job(job)
-        self.assertFalse(os.path.exists(job[1]))
+            pdf_endpoint.run_job(job_id)
+        job = db.get_job(job_id)
+        self.assertEqual(job["status"], "error")
+        self.assertIn("Could not split", job["error"])
+        self.assertEqual(self.drive.files, [])
+        self.assertFalse(os.path.exists(pdf_endpoint.job_dir_for(job_id)))
+
+    def test_drive_failure_sets_error(self):
+        job_id = self.make_job()
+        with mock.patch.object(pdf_endpoint.drive_client, "upload_file", side_effect=OSError("network down")), \
+                self.assertLogs(pdf_endpoint.log, "ERROR"):
+            pdf_endpoint.run_job(job_id)
+        job = db.get_job(job_id)
+        self.assertEqual(job["status"], "error")
+        self.assertIn("Google Drive", job["error"])
+        self.assertNotIn("network down", job["error"])
+
+    def test_revoked_drive_access_disconnects_account(self):
+        job_id = self.make_job()
+        revoked = pdf_endpoint.RefreshError("invalid_grant: Token has been expired or revoked.")
+        with mock.patch.object(pdf_endpoint.drive_client, "ensure_root_folder", side_effect=revoked), \
+                self.assertLogs(pdf_endpoint.log, "ERROR"):
+            pdf_endpoint.run_job(job_id)
+        self.assertIn("Connect Drive again", db.get_job(job_id)["error"])
+        self.assertIsNone(db.get_google_account("auth0|alice"))
+
+    def test_drive_disconnected_after_upload_sets_error(self):
+        job_id = self.make_job()
+        with mock.patch.object(pdf_endpoint.google_auth, "get_credentials", return_value=None), \
+                self.assertLogs(pdf_endpoint.log, "ERROR"):
+            pdf_endpoint.run_job(job_id)
+        self.assertIn("not connected", db.get_job(job_id)["error"])
 
     def test_worker_keeps_running_after_a_failure(self):
         calls = []
 
-        def fake_process(pdf_path, job_dir, user):
+        def flaky_split(pdf_path, parts_dir):
             calls.append(pdf_path)
             if len(calls) == 1:
                 raise RuntimeError("bad pdf")
+            return self.fake_split(pdf_path, parts_dir)
 
-        with mock.patch.object(pdf_endpoint, "process_pdf", side_effect=fake_process), \
+        first, second = self.make_job(), self.make_job()
+        with mock.patch.object(pdf_endpoint, "split_parts", side_effect=flaky_split), \
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
-            pdf_endpoint.data_queue.put(self.make_job())
-            pdf_endpoint.data_queue.put(self.make_job())
+            pdf_endpoint.data_queue.put(first)
+            pdf_endpoint.data_queue.put(second)
             pdf_endpoint.start_worker()
             pdf_endpoint.data_queue.join()
-        self.assertEqual(len(calls), 2)
+        self.assertEqual([db.get_job(first)["status"], db.get_job(second)["status"]], ["error", "done"])
+
+    def test_restart_fails_unfinished_jobs(self):
+        queued, done = self.make_job(), self.make_job()
+        pdf_endpoint.run_job(done)
+        with self.assertLogs(pdf_endpoint.log, "WARNING"):
+            pdf_endpoint.recover_jobs()
+        self.assertEqual(db.get_job(queued)["status"], "error")
+        self.assertIn("restarted", db.get_job(queued)["error"])
+        self.assertEqual(db.get_job(done)["status"], "done")
+        self.assertFalse(os.path.exists(pdf_endpoint.WORK_DIR))
+
+
+class JobsEndpointTests(ApiTestCase):
+    def test_jobs_need_auth(self):
+        for url in ["/jobs", "/jobs/abc"]:
+            self.assertEqual(self.client.get(url).status_code, 401, url)
+
+    def test_list_and_get_only_own_jobs(self):
+        mine = db.create_job("auth0|alice", "Mine.pdf")
+        theirs = db.create_job("auth0|bob", "Theirs.pdf")
+        db.update_job(mine, "done", drive_folder_id="folder-1", parts_count=4)
+
+        listed = self.client.get("/jobs", headers=bearer()).get_json()
+        self.assertEqual([j["id"] for j in listed], [mine])
+        self.assertEqual(listed[0]["drive_folder_url"], "https://drive.google.com/drive/folders/folder-1")
+        self.assertEqual(listed[0]["parts_count"], 4)
+
+        self.assertEqual(self.client.get(f"/jobs/{mine}", headers=bearer()).status_code, 200)
+        self.assertEqual(self.client.get(f"/jobs/{theirs}", headers=bearer()).status_code, 404)
+        self.assertEqual(self.client.get("/jobs/missing", headers=bearer()).status_code, 404)
+
+    def test_newest_job_first(self):
+        first = db.create_job("auth0|alice", "First.pdf")
+        second = db.create_job("auth0|alice", "Second.pdf")
+        listed = self.client.get("/jobs", headers=bearer()).get_json()
+        self.assertEqual([j["id"] for j in listed], [second, first])
+
+
+class DriveClientTests(unittest.TestCase):
+    def test_upload_and_folder_calls(self):
+        import drive_client
+        service = mock.MagicMock()
+        service.files.return_value.create.return_value.execute.return_value = {"id": "new-id"}
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
+            f.write(b"%PDF")
+        self.addCleanup(os.remove, f.name)
+
+        self.assertEqual(drive_client.create_folder(service, "Song", "root", {"bpm_kind": "job"}), "new-id")
+        body = service.files.return_value.create.call_args.kwargs["body"]
+        self.assertEqual((body["parents"], body["mimeType"]), (["root"], drive_client.FOLDER_MIME))
+
+        self.assertEqual(drive_client.upload_file(service, f.name, "Song - Tuba.pdf", "folder", {}), "new-id")
+        call = service.files.return_value.create.call_args.kwargs
+        self.assertEqual((call["body"]["name"], call["body"]["parents"]), ("Song - Tuba.pdf", ["folder"]))
+        self.assertEqual(call["media_body"].mimetype(), "application/pdf")
+        service.files.return_value.create.return_value.execute.assert_called_with(num_retries=drive_client.RETRIES)
+        self.assertTrue(call["media_body"].stream().closed)
 
 
 class ListAndDownloadTests(ApiTestCase):

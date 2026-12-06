@@ -1,9 +1,13 @@
 """Google Drive helpers. Uses the drive.file scope, so only files this app created are visible."""
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaFileUpload
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
+PDF_MIME = "application/pdf"
 ROOT_FOLDER_NAME = "Band PDF Manager"
+#execute() retries 429 and 5xx responses this many times, with exponential backoff
+RETRIES = 4
 
 
 def build_service(creds):
@@ -33,4 +37,32 @@ def ensure_root_folder(creds, existing_id=None):
         body={"name": ROOT_FOLDER_NAME, "mimeType": FOLDER_MIME, "appProperties": {"bpm_kind": "root"}},
         fields="id",
     ).execute()
+    return created["id"]
+
+
+def folder_url(folder_id):
+    return f"https://drive.google.com/drive/folders/{folder_id}"
+
+
+#create a folder inside parent_id; app_props tag it so the app can find it again by query
+def create_folder(service, name, parent_id, app_props):
+    created = service.files().create(
+        body={"name": name, "mimeType": FOLDER_MIME, "parents": [parent_id], "appProperties": app_props},
+        fields="id",
+    ).execute(num_retries=RETRIES)
+    return created["id"]
+
+
+#upload a local file into parent_id under the given name; returns the new file's id
+def upload_file(service, local_path, name, parent_id, app_props, mime=PDF_MIME):
+    media = MediaFileUpload(local_path, mimetype=mime, resumable=True)
+    try:
+        created = service.files().create(
+            body={"name": name, "parents": [parent_id], "appProperties": app_props},
+            media_body=media,
+            fields="id",
+        ).execute(num_retries=RETRIES)
+    finally:
+        # MediaFileUpload keeps the file open; on Windows that blocks deleting the job folder
+        media.stream().close()
     return created["id"]

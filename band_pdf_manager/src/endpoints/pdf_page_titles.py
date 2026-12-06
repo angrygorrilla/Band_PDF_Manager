@@ -169,11 +169,17 @@ def pdf_splitter(slices,instruments,pdf,out_dir=None):
         written.append(out_path)
     return written
 
-def end_to_end_pdf(pdf_file_name,out_dir=None):
+#split a score into one pdf per instrument
+#returns (instrument, path) pairs in the order the instruments first appear
+#instrument is '' for pages before any instrument is named
+def split_score(pdf_file_name,out_dir=None):
     instrument_list=(pdf_to_instruments(pdf_file_name))
     instruments,slices=instrument_pages_to_slices(instrument_list)
     #note-  fitz and pdfreader disagree on formats - this function only works with pdfreader
-    return pdf_splitter(slices,instruments,pdf_file_name,out_dir)
+    return list(zip(instruments,pdf_splitter(slices,instruments,pdf_file_name,out_dir)))
+
+def end_to_end_pdf(pdf_file_name,out_dir=None):
+    return [path for _,path in split_score(pdf_file_name,out_dir)]
 
 
 

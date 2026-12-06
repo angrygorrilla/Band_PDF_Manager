@@ -77,7 +77,16 @@ Refresh tokens are encrypted with `cryptography.fernet` using a key from the env
 - ✅ **Phase 1 works against real Google (2026-12-05).** The Cloud project is `band-pdf-manager`: External, in Testing, with one test user. Connecting stores an encrypted refresh token and creates the "Band PDF Manager" folder (`appProperties.bpm_kind=root`). `/google/status` still reports connected after a backend restart. Disconnect hasn't been tried for real yet.
   - Fixed on the way: `Profile.jsx` asked Auth0 for a token before login finished. On localhost that fails with "consent required", and the SDK shares in-flight requests for the same token, so the Drive status check failed too.
   - The browser blocks the Google popup unless it comes from a real user click.
-  - Both servers start from `.claude/launch.json` (`frontend`, `backend`). The backend runs in the root `.venv`, which doesn't have easyocr yet, so uploads won't process.
+  - Both servers start from `.claude/launch.json` (`frontend`, `backend`). The backend runs in the root `.venv` (Python 3.10, easyocr 1.7.2, CPU torch).
+- ✅ **Phase 2 is coded, unit-tested, and tried against real Drive (2026-12-05).**
+  - Uploading needs Drive to be connected; otherwise it returns 409 `drive_not_connected`.
+  - Each upload creates a `jobs` row and runs in `work/<job_id>/`. That folder is always deleted afterwards.
+  - The worker uploads `<Title>.pdf` plus `<Title> - <Instrument>.pdf` for each part into `Band PDF Manager/<Title>/`. Pages before any instrument is named go into "Unlabelled pages".
+  - Status goes `queued` → `processing` → `uploading` → `done`/`error`. Error messages are written for the user. Revoked or expired Google access disconnects the account.
+  - At startup, jobs a stopped server left unfinished are marked failed.
+  - `GET /jobs` and `GET /jobs/<id>` only return the caller's jobs. The uploader checks the job every 3 s and links to the Drive folder.
+  - A real 5-page test score finished in ~70 s on CPU.
+  - Not yet seen: the uploader's progress messages during a real upload through the file picker.
 
 ### Setup to try Phase 1 for real
 

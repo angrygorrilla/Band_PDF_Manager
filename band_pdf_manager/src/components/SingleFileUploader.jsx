@@ -1,50 +1,79 @@
-import React, { useState } from "react"
+import React, { useCallback, useEffect, useState } from "react"
 import { useAuth0 } from "@auth0/auth0-react";
 import { API_BASE, AUTH0_TOKEN_PARAMS } from "../config";
 
+const POLL_MS = 3000
+const FINISHED = ["done", "error"]
+
 const SingleFileUploader = () => {
   const [file, setFile] = useState(null)
-  const [status, setStatus] = useState("initial")
+  const [uploading, setUploading] = useState(false)
+  const [uploadError, setUploadError] = useState(null)
+  const [job, setJob] = useState(null) // the latest upload's job, as returned by the API
   const { getAccessTokenSilently } = useAuth0();
+
+  const api = useCallback(
+    async (path, options = {}) => {
+      const token = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
+      const res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: { ...options.headers, Authorization: `Bearer ${token}` },
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.description || `Request failed (${res.status})`);
+      return body;
+    },
+    [getAccessTokenSilently]
+  );
+
+  // check the job every few seconds until it is done or has failed
+  const jobId = job?.id
+  const jobFinished = job ? FINISHED.includes(job.status) : true
+  useEffect(() => {
+    if (!jobId || jobFinished) return
+    let stopped = false
+    const timer = setInterval(async () => {
+      try {
+        const latest = await api(`/jobs/${jobId}`)
+        if (!stopped) setJob(latest)
+      } catch (error) {
+        console.error("Could not check the job", error)
+      }
+    }, POLL_MS)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+  }, [api, jobId, jobFinished])
+
   const handleFileChange = e => {
     if (e.target.files) {
-      setStatus("initial")
+      setUploadError(null)
       setFile(e.target.files[0])
     }
   }
 
   const handleUpload = async () => {
-    if (file) {
-      setStatus("uploading")
-
-      try {
-        const accessToken = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
-        const formData = new FormData()
-        formData.append("file", file)
-
-        const result = await fetch(`${API_BASE}/`, {
-          method: "POST",
-          body: formData,
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        })
-        const data = await result.json().catch(() => ({}))
-        if (!result.ok) {
-          throw new Error(data.description || `Upload failed (${result.status})`)
-        }
-        setStatus("success")
-      } catch (error) {
-        console.error(error)
-        setStatus("fail")
-      }
+    if (!file) return
+    setUploading(true)
+    setUploadError(null)
+    setJob(null)
+    try {
+      const formData = new FormData()
+      formData.append("file", file)
+      setJob(await api("/", { method: "POST", body: formData }))
+    } catch (error) {
+      console.error(error)
+      setUploadError(error.message)
+    } finally {
+      setUploading(false)
     }
   }
 
   return (
     <>
       <div className="input-group">
-        <input id="file" type="file" onChange={handleFileChange} />
+        <input id="file" type="file" accept="application/pdf,.pdf" onChange={handleFileChange} />
       </div>
       {file && (
         <section>
@@ -58,25 +87,37 @@ const SingleFileUploader = () => {
       )}
 
       {file && (
-        <button onClick={handleUpload} className="submit">
+        <button onClick={handleUpload} className="submit" disabled={uploading || !jobFinished}>
           Upload a file
         </button>
       )}
 
-      <Result status={status} />
+      {uploading && <p>⏳ Uploading selected file...</p>}
+      {uploadError && <p role="alert">❌ Upload failed: {uploadError}</p>}
+      {job && <JobStatus job={job} />}
     </>
   )
 }
 
-const Result = ({ status }) => {
-  if (status === "success") {
-    return <p>✅ File uploaded. It is being split now; use Get List(auth) in a few minutes.</p>
-  } else if (status === "fail") {
-    return <p>❌ File upload failed!</p>
-  } else if (status === "uploading") {
-    return <p>⏳ Uploading selected file...</p>
-  } else {
-    return null
+const JobStatus = ({ job }) => {
+  switch (job.status) {
+    case "queued":
+      return <p>⏳ {job.filename}: waiting to be split…</p>
+    case "processing":
+      return <p>⏳ {job.filename}: reading pages and splitting into parts… (this can take a few minutes)</p>
+    case "uploading":
+      return <p>⏳ {job.filename}: uploading {job.parts_count} parts to Google Drive…</p>
+    case "done":
+      return (
+        <p>
+          ✅ {job.filename}: {job.parts_count} parts saved.{" "}
+          <a href={job.drive_folder_url} target="_blank" rel="noreferrer">Open in Google Drive</a>
+        </p>
+      )
+    case "error":
+      return <p role="alert">❌ {job.filename}: {job.error}</p>
+    default:
+      return null
   }
 }
 
