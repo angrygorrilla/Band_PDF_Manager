@@ -94,6 +94,13 @@ Refresh tokens are encrypted with `cryptography.fernet` using a key from the env
   - Trashing a part in Drive removes it from the list on the next refresh.
   - The optional proxy download wasn't built; links go straight to Drive. `download_button.jsx` and `get_available_files_button.jsx` are deleted.
   - Nothing in the frontend calls `/auth_get_list` or `/pdf/<filename>` any more; phase 4 removes them.
+- ✅ **Phase 4 is done (2026-12-05).**
+  - Removed: `/auth_get_list`, `/pdf/<filename>`, `HOSTED_DIR`, `user_directory()`, `zip_file.py`, `drive_endpoint.py`, `download_file.py`, and the stray `src/endpoints/2.3.3` file.
+  - No `hosted_files/` existed on disk, so no migration script was needed.
+  - Uninstalled the unused frontend packages `react-window`, `react-virtualized-auto-sizer` and `axios`.
+  - `requirements.txt` now lists only what the backend imports, pinned to the tested versions. `crypto`, `frontend` and `six` are gone, and `cryptography` and `requests` are added.
+  - `npm run lint` is clean.
+  - Still open: `aws-amplify` and the `amplify/` scaffold are unused; keep or drop them depending on where the app is hosted. Flask stays at 2.3.3, though nothing needs that pin any more (`auth.py` uses `flask.g`).
 
 ### Setup to try Phase 1 for real
 

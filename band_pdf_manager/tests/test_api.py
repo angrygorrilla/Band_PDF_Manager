@@ -9,7 +9,6 @@ import sys
 import tempfile
 import time
 import unittest
-import zipfile
 from types import SimpleNamespace
 from unittest import mock
 
@@ -25,7 +24,6 @@ import auth  # noqa: E402
 import db  # noqa: E402
 import google_auth  # noqa: E402
 import pdf_endpoint  # noqa: E402
-import zip_file  # noqa: E402
 
 PRIVATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
@@ -57,7 +55,6 @@ class ApiTestCase(unittest.TestCase):
         patches = [
             mock.patch.object(auth, "jwks_client", FakeJwksClient()),
             mock.patch.object(db, "DB_PATH", os.path.join(self.tmp, "test.sqlite3")),
-            mock.patch.object(pdf_endpoint, "HOSTED_DIR", os.path.join(self.tmp, "hosted")),
             mock.patch.object(pdf_endpoint, "WORK_DIR", os.path.join(self.tmp, "work")),
             mock.patch.object(pdf_endpoint, "data_queue", pdf_endpoint.Queue()),
         ]
@@ -70,22 +67,22 @@ class ApiTestCase(unittest.TestCase):
 
 class AuthTests(ApiTestCase):
     def test_missing_token_is_401(self):
-        for method, url in [("get", "/auth_get_list"), ("get", "/google/status"), ("post", "/")]:
+        for method, url in [("get", "/jobs"), ("get", "/files"), ("get", "/google/status"), ("post", "/")]:
             resp = getattr(self.client, method)(url)
             self.assertEqual(resp.status_code, 401, url)
             self.assertEqual(resp.get_json()["code"], "authorization_header_missing")
 
     def test_expired_token_is_401(self):
-        resp = self.client.get("/auth_get_list", headers=bearer(exp=int(time.time()) - 10))
+        resp = self.client.get("/jobs", headers=bearer(exp=int(time.time()) - 10))
         self.assertEqual(resp.status_code, 401)
         self.assertEqual(resp.get_json()["code"], "token_expired")
 
     def test_wrong_audience_is_401(self):
-        resp = self.client.get("/auth_get_list", headers=bearer(aud="https://someone-else/"))
+        resp = self.client.get("/jobs", headers=bearer(aud="https://someone-else/"))
         self.assertEqual(resp.status_code, 401)
 
     def test_missing_email_claim_is_401(self):
-        resp = self.client.get("/auth_get_list", headers=bearer(email=None))
+        resp = self.client.get("/jobs", headers=bearer(email=None))
         self.assertEqual(resp.status_code, 401)
         self.assertEqual(resp.get_json()["code"], "missing_claims")
 
@@ -99,7 +96,7 @@ class AuthTests(ApiTestCase):
         self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "http://localhost:5173")
 
     def test_cors_rejects_other_origins(self):
-        resp = self.client.get("/auth_get_list", headers={"Origin": "http://evil.example", **bearer()})
+        resp = self.client.get("/jobs", headers={"Origin": "http://evil.example", **bearer()})
         self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
 
 
@@ -442,37 +439,6 @@ class DriveClientTests(unittest.TestCase):
         self.assertTrue(call["media_body"].stream().closed)
 
 
-class ListAndDownloadTests(ApiTestCase):
-    def setUp(self):
-        super().setUp()
-        for user, name in [("alice@example.com", "alice_song.zip"), ("bob@example.com", "bob_song.zip")]:
-            d = os.path.join(pdf_endpoint.HOSTED_DIR, pdf_endpoint.user_directory(user))
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, name), "wb") as f:
-                f.write(b"zip")
-
-    def test_list_only_shows_own_files(self):
-        resp = self.client.get("/auth_get_list", headers=bearer())
-        self.assertEqual(resp.get_json(), ["alice_song.zip"])
-
-    def test_list_empty_for_new_user(self):
-        resp = self.client.get("/auth_get_list", headers=bearer(sub="auth0|new", email="new@example.com"))
-        self.assertEqual(resp.get_json(), [])
-
-    def test_download_own_file(self):
-        resp = self.client.get("/pdf/alice_song.zip", headers=bearer())
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, b"zip")
-        resp.close()
-
-    def test_cannot_download_other_users_file(self):
-        resp = self.client.get("/pdf/bob_song.zip", headers=bearer())
-        self.assertEqual(resp.status_code, 404)
-
-    def test_path_traversal_is_blocked(self):
-        resp = self.client.get("/pdf/..%2Fbob_example_com%2Fbob_song.zip", headers=bearer())
-        self.assertEqual(resp.status_code, 404)
-
 
 class FakeFlow:
     """Stands in for google_auth_oauthlib Flow."""
@@ -588,18 +554,6 @@ class GoogleConnectTests(ApiTestCase):
         self.assertEqual(post.call_args.kwargs["data"], {"token": "refresh-123"})
         self.assertIsNone(db.get_google_account("auth0|alice"))
 
-
-class ZipTests(unittest.TestCase):
-    def test_zip_paths_are_relative(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            src = os.path.join(tmp, "parts")
-            os.makedirs(src)
-            with open(os.path.join(src, "score_tuba.pdf"), "wb") as f:
-                f.write(b"x")
-            dest = os.path.join(tmp, "out.zip")
-            zip_file.zipdir(src, dest)
-            with zipfile.ZipFile(dest) as z:
-                self.assertEqual(z.namelist(), ["score_tuba.pdf"])
 
 
 if __name__ == "__main__":

@@ -6,11 +6,10 @@ import shutil
 import threading
 from queue import Queue
 
-from flask import Flask, g, jsonify, request, send_from_directory
+from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from google.auth.exceptions import RefreshError
 from werkzeug.exceptions import RequestEntityTooLarge
-from werkzeug.utils import secure_filename
 
 import db
 import drive_client
@@ -23,7 +22,6 @@ log = logging.getLogger(__name__)
 
 # All paths are relative to this file, so the server works from any cwd.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-HOSTED_DIR = os.path.join(BASE_DIR, "hosted_files")  # old local zips; replaced by Drive (phase 4 removes)
 WORK_DIR = os.path.join(BASE_DIR, "work")  # per-job scratch folders, removed after each job
 SCORE_NAME = "score.pdf"  # local name of the uploaded pdf inside its job folder
 
@@ -45,11 +43,6 @@ data_queue = Queue()
 @app.errorhandler(RequestEntityTooLarge)
 def handle_too_large(_ex):
     return jsonify({"code": "file_too_large", "description": "Upload is larger than 100 MB"}), 413
-
-
-#use a user's email address to construct a folder to store files in (old local zips only)
-def user_directory(user_email):
-    return secure_filename(user_email).replace('.', '_')
 
 
 def allowed_file(filename):
@@ -257,27 +250,6 @@ def get_job(job_id):
     if job is None or job["auth0_sub"] != g.auth0_sub:
         return jsonify({"code": "not_found", "description": "Job not found"}), 404
     return jsonify(job_json(job))
-
-
-#serve a completed zip file
-@app.route("/pdf/<string:filename>", methods=['GET'])
-@requires_auth
-def return_pdf(filename):
-    user_dir = os.path.join(HOSTED_DIR, user_directory(g.current_user))
-    filename = secure_filename(filename)
-    if not os.path.isfile(os.path.join(user_dir, filename)):
-        return jsonify({"code": "not_found", "description": f"File '{filename}' not found."}), 404
-    return send_from_directory(user_dir, filename, as_attachment=True)
-
-
-@app.route('/auth_get_list', methods=['GET'])
-@requires_auth
-def auth_get_list():
-    user_dir = os.path.join(HOSTED_DIR, user_directory(g.current_user))
-    files = []
-    if os.path.isdir(user_dir):
-        files = sorted(f for f in os.listdir(user_dir) if os.path.isfile(os.path.join(user_dir, f)))
-    return jsonify(files)
 
 
 #upload the pdf for an entire song; it is split and put in the user's Drive in the background

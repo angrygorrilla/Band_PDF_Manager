@@ -1,12 +1,24 @@
-PyMuPDF
-easyocr
-frontend
-pypdf2
-google-api-python-client
-google-auth-httplib2
-google-auth-oauthlib
-flask == 2.3.3
-flask_cors
-pyjwt
-six
-crypto
+# Backend dependencies, pinned to the versions tested with Python 3.10.
+# Install into a venv at the project root:  python -m venv .venv  then  .venv\Scripts\python -m pip install -r requirements.txt
+
+# Web API
+Flask==2.3.3
+Werkzeug==3.1.9
+flask-cors==6.0.5
+PyJWT==2.15.1
+cryptography==51.0.1
+requests==2.34.2
+
+# Google Drive
+google-api-python-client==2.203.0
+google-auth==2.63.3
+google-auth-httplib2==0.4.4
+google-auth-oauthlib==1.5.0
+
+# PDF splitting and OCR (easyocr pulls in PyTorch; the CPU build is enough)
+pymupdf==1.28.2
+PyPDF2==3.0.1
+pillow==12.3.0
+numpy==2.2.6
+easyocr==1.7.2
+torch==2.14.1
