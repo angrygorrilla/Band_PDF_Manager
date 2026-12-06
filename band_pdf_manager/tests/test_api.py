@@ -322,7 +322,106 @@ class JobsEndpointTests(ApiTestCase):
         self.assertEqual([j["id"] for j in listed], [second, first])
 
 
+def drive_file(file_id, name, job_id, kind, instrument=None):
+    props = {"bpm_kind": kind, "bpm_job_id": job_id}
+    if instrument is not None:
+        props["bpm_instrument"] = instrument
+    return {"id": file_id, "name": name, "webViewLink": f"https://drive/{file_id}", "appProperties": props}
+
+
+class FilesEndpointTests(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        connect_drive()
+        self.drive_files = []
+        patches = [
+            mock.patch.object(pdf_endpoint.google_auth, "get_credentials",
+                              side_effect=lambda sub: "creds" if db.get_google_account(sub) else None),
+            mock.patch.object(pdf_endpoint.drive_client, "build_service", return_value="service"),
+            mock.patch.object(pdf_endpoint.drive_client, "list_job_files", side_effect=lambda s: self.drive_files),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def done_job(self, filename, sub="auth0|alice"):
+        job_id = db.create_job(sub, filename)
+        db.update_job(job_id, "done", drive_folder_id=f"folder-{job_id}", parts_count=2)
+        return job_id
+
+    def get_files(self, **kw):
+        return self.client.get("/files", headers=bearer(**kw))
+
+    def test_files_need_auth(self):
+        self.assertEqual(self.client.get("/files").status_code, 401)
+
+    def test_drive_not_connected_is_409(self):
+        resp = self.get_files(sub="auth0|bob", email="b@x.com")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.get_json()["code"], "drive_not_connected")
+
+    def test_groups_files_by_score(self):
+        older = self.done_job("Older Song.pdf")
+        newer = self.done_job("Hands of Mercy.pdf")
+        self.drive_files = [
+            drive_file("t", "Hands of Mercy - Tuba.pdf", newer, "part", "tuba"),
+            drive_file("s", "Hands of Mercy.pdf", newer, "score"),
+            drive_file("e", "Hands of Mercy - Euphonium.pdf", newer, "part", "euphonium"),
+            drive_file("o", "Older Song - Flute.pdf", older, "part", "flute"),
+        ]
+        body = self.get_files().get_json()
+        self.assertEqual([s["title"] for s in body], ["Hands of Mercy", "Older Song"])
+        first = body[0]
+        self.assertEqual(first["folder_url"], f"https://drive.google.com/drive/folders/folder-{newer}")
+        self.assertEqual(first["score"], {"id": "s", "name": "Hands of Mercy.pdf",
+                                          "url": "https://drive/s", "instrument": None})
+        self.assertEqual([p["name"] for p in first["parts"]],
+                         ["Hands of Mercy - Euphonium.pdf", "Hands of Mercy - Tuba.pdf"])
+        self.assertEqual(first["parts"][1]["instrument"], "tuba")
+
+    def test_deleted_files_and_folders_drop_out(self):
+        kept = self.done_job("Kept.pdf")
+        self.done_job("Folder Deleted.pdf")
+        self.drive_files = [drive_file("k", "Kept - Tuba.pdf", kept, "part", "tuba")]
+        body = self.get_files().get_json()
+        self.assertEqual([s["title"] for s in body], ["Kept"])
+        self.assertIsNone(body[0]["score"])
+
+    def test_unfinished_and_other_users_jobs_are_left_out(self):
+        running = db.create_job("auth0|alice", "Running.pdf")
+        theirs = self.done_job("Theirs.pdf", sub="auth0|bob")
+        self.drive_files = [drive_file("r", "Running - Tuba.pdf", running, "part"),
+                            drive_file("x", "Theirs - Tuba.pdf", theirs, "part")]
+        self.assertEqual(self.get_files().get_json(), [])
+
+    def test_revoked_access_disconnects_and_is_409(self):
+        revoked = pdf_endpoint.RefreshError("invalid_grant: Token has been expired or revoked.")
+        with mock.patch.object(pdf_endpoint.drive_client, "list_job_files", side_effect=revoked):
+            resp = self.get_files()
+        self.assertEqual(resp.status_code, 409)
+        self.assertIsNone(db.get_google_account("auth0|alice"))
+
+    def test_other_drive_errors_are_502(self):
+        with mock.patch.object(pdf_endpoint.drive_client, "list_job_files", side_effect=OSError("down")), \
+                self.assertLogs(pdf_endpoint.log, "ERROR"):
+            resp = self.get_files()
+        self.assertEqual(resp.status_code, 502)
+        self.assertIsNotNone(db.get_google_account("auth0|alice"))
+
+
 class DriveClientTests(unittest.TestCase):
+    def test_list_job_files_follows_pages(self):
+        import drive_client
+        service = mock.MagicMock()
+        service.files.return_value.list.return_value.execute.side_effect = [
+            {"files": [{"id": "1"}], "nextPageToken": "p2"},
+            {"files": [{"id": "2"}]},
+        ]
+        self.assertEqual([f["id"] for f in drive_client.list_job_files(service)], ["1", "2"])
+        calls = service.files.return_value.list.call_args_list
+        self.assertEqual([c.kwargs["pageToken"] for c in calls], [None, "p2"])
+        self.assertIn("trashed=false", calls[0].kwargs["q"])
+
     def test_upload_and_folder_calls(self):
         import drive_client
         service = mock.MagicMock()

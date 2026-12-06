@@ -78,6 +78,18 @@ class JobError(Exception):
     """A failure with a message that is safe and useful to show the user."""
 
 
+DRIVE_REVOKED_MESSAGE = "Google Drive access has expired or was removed. Connect Drive again."
+
+
+#Google refuses the refresh token when the user revoked access, or (in Testing mode) after 7 days;
+#forget the account so the app asks them to connect again. Returns True if that happened.
+def disconnect_if_revoked(error, auth0_sub):
+    if isinstance(error, RefreshError) and "invalid_grant" in str(error):
+        db.delete_google_account(auth0_sub)
+        return True
+    return False
+
+
 def split_parts(pdf_path, parts_dir):
     import pdf_page_titles  # imported lazily: loading easyocr/torch is slow
     return pdf_page_titles.split_score(pdf_path, parts_dir)
@@ -105,10 +117,8 @@ def upload_to_drive(job, pdf_path, parts):
                                      {"bpm_kind": "part", "bpm_job_id": job["id"], "bpm_instrument": instrument})
         return folder_id
     except RefreshError as e:
-        if "invalid_grant" in str(e):
-            # the user revoked access, or (in Testing mode) the token expired after 7 days
-            db.delete_google_account(job["auth0_sub"])
-            raise JobError("Google Drive access has expired or was removed. Connect Drive again and re-upload.")
+        if disconnect_if_revoked(e, job["auth0_sub"]):
+            raise JobError(DRIVE_REVOKED_MESSAGE + " Then upload the PDF again.")
         raise
 
 
@@ -194,6 +204,49 @@ def job_json(job):
 @requires_auth
 def list_jobs():
     return jsonify([job_json(j) for j in db.list_jobs(g.auth0_sub)])
+
+
+def drive_file_json(f):
+    return {"id": f["id"], "name": f["name"], "url": f.get("webViewLink"),
+            "instrument": f.get("appProperties", {}).get("bpm_instrument")}
+
+
+#the user's finished scores, newest first, each with the files still in their Drive
+@app.route("/files", methods=["GET"])
+@requires_auth
+def list_files():
+    creds = google_auth.get_credentials(g.auth0_sub)
+    if creds is None:
+        return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive to see your parts"}), 409
+    try:
+        files = drive_client.list_job_files(drive_client.build_service(creds))
+    except Exception as e:
+        if disconnect_if_revoked(e, g.auth0_sub):
+            return jsonify({"code": "drive_not_connected", "description": DRIVE_REVOKED_MESSAGE}), 409
+        log.exception("listing Drive files failed")
+        return jsonify({"code": "drive_error", "description": "Could not read your Google Drive. Try again."}), 502
+
+    by_job = {}
+    for f in files:
+        by_job.setdefault(f.get("appProperties", {}).get("bpm_job_id"), []).append(f)
+
+    scores = []
+    for job in db.list_jobs(g.auth0_sub, limit=500):
+        job_files = by_job.get(job["id"])
+        if job["status"] != "done" or not job_files:
+            continue  # unfinished, or its folder was deleted from Drive
+        score = next((f for f in job_files if f["appProperties"].get("bpm_kind") == "score"), None)
+        parts = sorted((f for f in job_files if f["appProperties"].get("bpm_kind") == "part"),
+                       key=lambda f: f["name"].lower())
+        scores.append({
+            "job_id": job["id"],
+            "title": score_title(job["filename"]),
+            "created_at": job["created_at"],
+            "folder_url": drive_client.folder_url(job["drive_folder_id"]),
+            "score": drive_file_json(score) if score else None,
+            "parts": [drive_file_json(f) for f in parts],
+        })
+    return jsonify(scores)
 
 
 @app.route("/jobs/<string:job_id>", methods=["GET"])

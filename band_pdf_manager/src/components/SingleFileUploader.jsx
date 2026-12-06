@@ -5,7 +5,8 @@ import { API_BASE, AUTH0_TOKEN_PARAMS } from "../config";
 const POLL_MS = 3000
 const FINISHED = ["done", "error"]
 
-const SingleFileUploader = () => {
+// onJobDone is called when an upload has finished and its parts are in Drive
+const SingleFileUploader = ({ onJobDone }) => {
   const [file, setFile] = useState(null)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState(null)
@@ -35,7 +36,9 @@ const SingleFileUploader = () => {
     const timer = setInterval(async () => {
       try {
         const latest = await api(`/jobs/${jobId}`)
-        if (!stopped) setJob(latest)
+        if (stopped) return
+        setJob(latest)
+        if (latest.status === "done") onJobDone?.()
       } catch (error) {
         console.error("Could not check the job", error)
       }
@@ -44,7 +47,7 @@ const SingleFileUploader = () => {
       stopped = true
       clearInterval(timer)
     }
-  }, [api, jobId, jobFinished])
+  }, [api, jobId, jobFinished, onJobDone])
 
   const handleFileChange = e => {
     if (e.target.files) {

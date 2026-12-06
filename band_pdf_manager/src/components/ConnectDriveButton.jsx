@@ -29,7 +29,8 @@ function loadGis() {
   return gisPromise;
 }
 
-const ConnectDriveButton = () => {
+// onChange is called after Drive is connected or disconnected
+const ConnectDriveButton = ({ onChange }) => {
   const { isAuthenticated, getAccessTokenSilently } = useAuth0();
   const [drive, setDrive] = useState(null); // {connected, google_email} once loaded
   const [busy, setBusy] = useState(false);
@@ -88,6 +89,7 @@ const ConnectDriveButton = () => {
               body: JSON.stringify({ code: response.code }),
             });
             setDrive(result);
+            onChange?.();
           } catch (e) {
             setError(e.message);
           } finally {
@@ -107,6 +109,7 @@ const ConnectDriveButton = () => {
     setBusy(true);
     try {
       setDrive(await api("/google/disconnect", { method: "POST" }));
+      onChange?.();
     } catch (e) {
       setError(e.message);
     } finally {

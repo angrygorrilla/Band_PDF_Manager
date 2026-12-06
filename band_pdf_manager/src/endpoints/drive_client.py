@@ -44,6 +44,24 @@ def folder_url(folder_id):
     return f"https://drive.google.com/drive/folders/{folder_id}"
 
 
+#every score and part pdf the app has saved that is not in the trash
+#(trashing a job folder trashes its files too, so they drop out as well)
+def list_job_files(service):
+    query = ("trashed=false and ("
+             "appProperties has { key='bpm_kind' and value='score' } or "
+             "appProperties has { key='bpm_kind' and value='part' })")
+    files, page_token = [], None
+    while True:
+        page = service.files().list(
+            q=query, spaces="drive", pageSize=1000, pageToken=page_token,
+            fields="nextPageToken, files(id, name, webViewLink, appProperties)",
+        ).execute(num_retries=RETRIES)
+        files.extend(page.get("files", []))
+        page_token = page.get("nextPageToken")
+        if not page_token:
+            return files
+
+
 #create a folder inside parent_id; app_props tag it so the app can find it again by query
 def create_folder(service, name, parent_id, app_props):
     created = service.files().create(

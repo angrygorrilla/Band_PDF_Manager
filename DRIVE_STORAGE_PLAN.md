@@ -87,6 +87,13 @@ Refresh tokens are encrypted with `cryptography.fernet` using a key from the env
   - `GET /jobs` and `GET /jobs/<id>` only return the caller's jobs. The uploader checks the job every 3 s and links to the Drive folder.
   - A real 5-page test score finished in ~70 s on CPU.
   - Not yet seen: the uploader's progress messages during a real upload through the file picker.
+- ✅ **Phase 3 is coded, unit-tested, and tried against real Drive (2026-12-05).**
+  - `GET /files` makes one Drive search for the app's `score`/`part` files that aren't trashed, groups them by `bpm_job_id`, and returns the caller's finished jobs newest first.
+  - Jobs whose folder was deleted are left out. Revoked access returns 409 and disconnects; other Drive errors return 502.
+  - `FileList.jsx` replaces the old react-window list. It reloads after an upload finishes and after Drive is connected or disconnected.
+  - Trashing a part in Drive removes it from the list on the next refresh.
+  - The optional proxy download wasn't built; links go straight to Drive. `download_button.jsx` and `get_available_files_button.jsx` are deleted.
+  - Nothing in the frontend calls `/auth_get_list` or `/pdf/<filename>` any more; phase 4 removes them.
 
 ### Setup to try Phase 1 for real
 
