@@ -1,0 +1,232 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import ReviewSplit, { ROW_HEIGHT } from "./ReviewSplit";
+
+// jsdom has no PointerEvent; a MouseEvent with a pointerId is enough here
+if (typeof window.PointerEvent === "undefined") {
+  window.PointerEvent = class PointerEvent extends MouseEvent {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId;
+    }
+  };
+}
+
+const api = { json: vi.fn(), blob: vi.fn() };
+vi.mock("../useApi", () => ({ useApi: () => api }));
+
+const SPLIT = {
+  job: { id: "job1", title: "Hands of Mercy", status: "review", expires_at: "2026-12-20T00:00:00+00:00" },
+  page_count: 6,
+  proposed_split: {
+    page_count: 6,
+    segments: [
+      { name: "Unlabelled pages", first: 1, last: 1, skip: true },
+      { name: "Flute", first: 2, last: 3, skip: false },
+      { name: "Trumpet", first: 4, last: 6, skip: false },
+    ],
+  },
+  ocr_text_per_page: [[], ["Flute"], [], ["Trumpet in Bb 1"], [], ["Trumpet in Bb 2"]],
+};
+
+function renderReview(props = {}) {
+  const handlers = { onClose: vi.fn(), onSaved: vi.fn(), onCancelled: vi.fn(), ...props };
+  render(<ReviewSplit jobId="job1" {...handlers} />);
+  return handlers;
+}
+
+const files = () => within(screen.getByRole("region", { name: "Files that will be saved" }))
+  .getAllByRole("listitem").map((li) => li.textContent);
+const saveButton = () => screen.getByRole("button", { name: /^Save .* to Google Drive$/ });
+
+beforeEach(() => {
+  api.json.mockImplementation(async (path, options = {}) => {
+    if (path === "/jobs/job1/split" && !options.method) return structuredClone(SPLIT);
+    if (path === "/jobs/job1/split" && options.method === "PUT") return { id: "job1", status: "splitting" };
+    if (path === "/jobs/job1" && options.method === "DELETE") return { id: "job1", status: "cancelled" };
+    throw new Error(`unexpected call ${options.method ?? "GET"} ${path}`);
+  });
+  api.blob.mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+  URL.createObjectURL = vi.fn(() => "blob:page");
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("ReviewSplit", () => {
+  it("shows the proposal and the files it will save", async () => {
+    renderReview();
+    expect(await screen.findByRole("heading", { name: "Hands of Mercy" })).toBeTruthy();
+    expect(screen.getByText(/6 pages\. The scan found 2 instruments/)).toBeTruthy();
+    expect(files()).toEqual(["Hands of Mercy - Flute.pdfpages 2–3", "Hands of Mercy - Trumpet.pdfpages 4–6"]);
+    expect(screen.getByText(/Not saved: page 1\./)).toBeTruthy();
+    expect(saveButton().textContent).toBe("Save 2 parts to Google Drive");
+    expect(screen.getByRole("button", { name: "Undo my changes" }).disabled).toBe(true);
+  });
+
+  it("loads page images with the token and shows them", async () => {
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(6));
+    expect(api.blob).toHaveBeenCalledWith("/jobs/job1/pages/1.png");
+    expect(screen.getByRole("img", { name: "Page 3" }).getAttribute("src")).toBe("blob:page");
+  });
+
+  it("moves where a part starts with the arrow keys", async () => {
+    renderReview();
+    const dot = await screen.findByRole("slider", { name: "Start of Trumpet" });
+    expect(dot.getAttribute("aria-valuenow")).toBe("4");
+    fireEvent.keyDown(dot, { key: "ArrowUp" });
+    expect(screen.getByRole("slider", { name: "Start of Trumpet" }).getAttribute("aria-valuenow")).toBe("3");
+    expect(files()).toEqual(["Hands of Mercy - Flute.pdfpage 2", "Hands of Mercy - Trumpet.pdfpages 3–6"]);
+    // a part keeps at least one page
+    fireEvent.keyDown(dot, { key: "ArrowUp" });
+    expect(dot.getAttribute("aria-valuenow")).toBe("3");
+  });
+
+  it("moves where a part starts by dragging its dot", async () => {
+    renderReview();
+    const dot = await screen.findByRole("slider", { name: "Start of Flute" });
+    const content = dot.closest(".pages");
+    content.getBoundingClientRect = () => ({ top: 0, bottom: 6 * ROW_HEIGHT, left: 0, right: 500 });
+    content.parentElement.getBoundingClientRect = () => ({ top: -1000, bottom: 5000, left: 0, right: 500 });
+    fireEvent.pointerDown(dot, { button: 0, pointerId: 1, clientY: ROW_HEIGHT + 36 });
+    fireEvent.pointerMove(dot, { pointerId: 1, clientY: 2 * ROW_HEIGHT + 40 }); // over page 3
+    fireEvent.pointerUp(dot, { pointerId: 1 });
+    expect(dot.getAttribute("aria-valuenow")).toBe("3");
+    // moving after the pointer is released does nothing
+    fireEvent.pointerMove(dot, { pointerId: 1, clientY: 0 });
+    expect(dot.getAttribute("aria-valuenow")).toBe("3");
+    expect(screen.getByText(/Not saved: pages 1–2\./)).toBeTruthy();
+  });
+
+  it("starts a new part at a page, guessing its number from the scan", async () => {
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    const buttons = screen.getAllByRole("button", { name: "Start a new part here" });
+    // pages 3, 5 and 6 are not the first page of a part
+    expect(buttons).toHaveLength(3);
+    fireEvent.click(buttons[2]); // page 6, where the scan read "Trumpet in Bb 2"
+    expect(screen.getByLabelText("Name of part 4").value).toBe("Trumpet 2");
+    // the part it came from is numbered from its own first page, where the scan read "Trumpet in Bb 1"
+    expect(screen.getByLabelText("Name of part 3").value).toBe("Trumpet 1");
+    expect(files()).toEqual([
+      "Hands of Mercy - Flute.pdfpages 2–3",
+      "Hands of Mercy - Trumpet 1.pdfpages 4–5",
+      "Hands of Mercy - Trumpet 2.pdfpage 6",
+    ]);
+  });
+
+  it("splits the selected part in two", async () => {
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.click(screen.getByLabelText("Name of part 3")); // select Trumpet, pages 4-6
+    fireEvent.click(screen.getByRole("button", { name: "+ Split the selected part in two" }));
+    // split at page 6; the scan read "Trumpet in Bb 2" there
+    expect(files()).toEqual([
+      "Hands of Mercy - Flute.pdfpages 2–3",
+      "Hands of Mercy - Trumpet 1.pdfpages 4–5",
+      "Hands of Mercy - Trumpet 2.pdfpage 6",
+    ]);
+    // the new part is selected; it has one page, so it can't be split again
+    expect(screen.getByRole("button", { name: "+ Split the selected part in two" }).disabled).toBe(true);
+  });
+
+  it("needs a name before saving, and joins parts with the same name", async () => {
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Start a new part here" })[0]); // page 3, no number
+    const name = screen.getByLabelText("Name of part 3");
+    expect(name.value).toBe("");
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.getByText("Give this part a name, or choose not to save its pages.")).toBeTruthy();
+
+    fireEvent.change(name, { target: { value: "flute" } });
+    expect(saveButton().disabled).toBe(false);
+    expect(files()[0]).toBe("Hands of Mercy - Flute.pdfpages 2–3");
+  });
+
+  it("saves the edited split", async () => {
+    const { onSaved } = renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.change(screen.getByLabelText("Name of part 3"), { target: { value: "Trumpet 1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save these pages" }));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ id: "job1", status: "splitting" }));
+    expect(api.json).toHaveBeenCalledWith("/jobs/job1/split", {
+      method: "PUT",
+      body: {
+        segments: [
+          { name: "Unlabelled pages", first: 1, last: 1, skip: false },
+          { name: "Flute", first: 2, last: 3, skip: false },
+          { name: "Trumpet 1", first: 4, last: 6, skip: false },
+        ],
+      },
+    });
+  });
+
+  it("shows the server's problems next to the part", async () => {
+    api.json.mockImplementation(async (path, options = {}) => {
+      if (!options.method) return structuredClone(SPLIT);
+      const error = new Error("The split has problems. Fix them and save again.");
+      error.code = "invalid_split";
+      error.body = { problems: [{ segment: 1, message: "Pages 2–3 are not in any part." }] };
+      throw error;
+    });
+    const { onSaved } = renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("Pages 2–3 are not in any part.")).toBeTruthy();
+    expect(screen.getByLabelText("Name of part 2").getAttribute("aria-invalid")).toBe("true");
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("joins parts and undoes changes", async () => {
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.click(screen.getByRole("button", { name: "Join with part below" }));
+    expect(screen.getAllByRole("textbox")).toHaveLength(2);
+    expect(screen.getByLabelText("Name of part 1").value).toBe("Flute");
+    expect(files()[0]).toBe("Hands of Mercy - Flute.pdfpages 1–3");
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo my changes" }));
+    expect(screen.getAllByRole("textbox")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Undo my changes" }).disabled).toBe(true);
+  });
+
+  it("cancels the upload after asking", async () => {
+    const { onCancelled } = renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    window.confirm.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel this upload" }));
+    expect(api.json).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel this upload" }));
+    await waitFor(() => expect(onCancelled).toHaveBeenCalledWith({ id: "job1", status: "cancelled" }));
+  });
+
+  it("asks before leaving with unsaved changes", async () => {
+    const { onClose } = renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.click(screen.getByRole("button", { name: "← Back to my scores" }));
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Name of part 2"), { target: { value: "Piccolo" } });
+    window.confirm.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: "← Back to my scores" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows why the split can't be loaded", async () => {
+    api.json.mockRejectedValue(new Error("This upload is not waiting to be checked."));
+    const { onClose } = renderReview();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to my scores" }));
+    expect(onClose).toHaveBeenCalled();
+  });
+});

@@ -1,36 +1,39 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAuth0 } from "@auth0/auth0-react";
-import { API_BASE, AUTH0_TOKEN_PARAMS } from "../config";
+import { useApi } from "../useApi";
 
-// The user's split scores, read from their Google Drive. refreshKey changes when it should reload.
-const FileList = ({ refreshKey }) => {
-  const { isAuthenticated, getAccessTokenSilently } = useAuth0();
+const formatDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
+
+// Uploads waiting for the librarian to check their parts, then the user's split scores from Google Drive.
+// refreshKey changes when it should reload; onReview(jobId) opens the review screen.
+const FileList = ({ refreshKey, onReview }) => {
+  const { isAuthenticated } = useAuth0();
+  const api = useApi();
   const [scores, setScores] = useState(null); // null until the first load finishes
+  const [waiting, setWaiting] = useState([]); // jobs in review
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setMessage(null);
-    try {
-      const token = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
-      const res = await fetch(`${API_BASE}/files`, { headers: { Authorization: `Bearer ${token}` } });
-      const body = await res.json().catch(() => ({}));
-      if (res.status === 409) {
-        setScores([]);
-        setMessage(body.description || "Connect Google Drive to see your parts.");
-      } else if (!res.ok) {
-        setMessage(`❌ ${body.description || `Could not load your files (${res.status})`}`);
-      } else {
-        setScores(body);
-      }
-    } catch (error) {
-      console.error("Could not load files", error);
-      setMessage("❌ Could not load your files.");
-    } finally {
-      setLoading(false);
+    const [jobs, files] = await Promise.allSettled([api.json("/jobs"), api.json("/files")]);
+    if (jobs.status === "fulfilled") {
+      setWaiting(jobs.value.filter((job) => job.status === "review"));
+    } else {
+      console.error("Could not load uploads", jobs.reason);
     }
-  }, [getAccessTokenSilently]);
+    if (files.status === "fulfilled") {
+      setScores(files.value);
+    } else if (files.reason.status === 409) {
+      setScores([]);
+      setMessage(files.reason.message || "Connect Google Drive to see your parts.");
+    } else {
+      console.error("Could not load files", files.reason);
+      setMessage(`❌ ${files.reason.message || "Could not load your files."}`);
+    }
+    setLoading(false);
+  }, [api]);
 
   useEffect(() => {
     if (isAuthenticated) load();
@@ -40,6 +43,23 @@ const FileList = ({ refreshKey }) => {
 
   return (
     <section className="file-list">
+      {waiting.length > 0 && (
+        <section className="waiting">
+          <h2>Waiting for you to check</h2>
+          <ul>
+            {waiting.map((job) => (
+              <li key={job.id}>
+                <strong>{job.title}</strong>{" "}
+                <span className="hint">
+                  · {job.page_count} pages · uploaded {formatDate(job.created_at)}
+                  {job.expires_at && ` · removed on ${formatDate(job.expires_at)} if not saved`}
+                </span>{" "}
+                <button onClick={() => onReview(job.id)}>Check parts</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <h2>
         Your scores{" "}
         <button onClick={load} disabled={loading}>{loading ? "Loading…" : "Refresh"}</button>

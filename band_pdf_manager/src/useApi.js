@@ -1,0 +1,43 @@
+import { useMemo } from "react";
+import { useAuth0 } from "@auth0/auth0-react";
+import { API_BASE, AUTH0_TOKEN_PARAMS } from "./config";
+
+// An error from the API, with the server's code, message and (for an invalid split) problems
+export class ApiError extends Error {
+  constructor(status, body) {
+    super(body.description || `Request failed (${status})`);
+    this.status = status;
+    this.code = body.code;
+    this.body = body;
+  }
+}
+
+// Calls to the Flask API with the user's Auth0 token.
+// json(path, options) returns the parsed body; blob(path) returns the response body as a Blob
+// (for page images, which <img src> can't fetch because it can't send the token).
+export function useApi() {
+  const { getAccessTokenSilently } = useAuth0();
+  return useMemo(() => {
+    const request = async (path, options = {}) => {
+      const token = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
+      const res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: { ...options.headers, Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
+      return res;
+    };
+    return {
+      json: async (path, options = {}) => {
+        const { body } = options;
+        const isJson = body && !(body instanceof FormData) && typeof body !== "string";
+        const res = await request(path, {
+          ...options,
+          ...(isJson && { body: JSON.stringify(body), headers: { ...options.headers, "Content-Type": "application/json" } }),
+        });
+        return res.json().catch(() => ({}));
+      },
+      blob: async (path) => (await request(path)).blob(),
+    };
+  }, [getAccessTokenSilently]);
+}

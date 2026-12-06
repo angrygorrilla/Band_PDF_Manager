@@ -1,0 +1,178 @@
+// Plain functions for editing a split on the review screen. No React, so they can be unit-tested.
+//
+// A split is a list of segments [{ id, name, first, last, skip }] that covers pages 1..pageCount
+// exactly once, in order. Every function returns a new list and leaves its input alone.
+// Each segment after the first starts at a boundary the librarian can move (a dot in the UI).
+// The rules for names match the server's (src/endpoints/splits.py).
+
+export const NAME_MAX = 80;
+
+let nextId = 1;
+const newId = () => `seg-${nextId++}`;
+
+// the segments the server proposed, with an id each so React can keep track of them
+export function fromProposal(segments) {
+  return segments.map((s) => ({ id: newId(), name: s.name, first: s.first, last: s.last, skip: !!s.skip }));
+}
+
+// what PUT /jobs/<id>/split expects
+export function toRequest(segments) {
+  return { segments: segments.map(({ name, first, last, skip }) => ({ name, first, last, skip })) };
+}
+
+// tidy a typed name the way the server will: collapse whitespace, drop odd characters, cap the length
+export function cleanName(name) {
+  if (typeof name !== "string") return "";
+  const collapse = (s) => s.split(/\s+/).filter(Boolean).join(" ");
+  return collapse(collapse(name).replace(/[^\p{L}\p{N}\p{M} \-()&,.'#]/gu, "")).slice(0, NAME_MAX).trim();
+}
+
+// parts whose names match ignoring case become one file
+export const nameKey = (name) => cleanName(name).toLowerCase();
+
+export function segmentIndexForPage(segments, page) {
+  return segments.findIndex((s) => s.first <= page && page <= s.last);
+}
+
+// move the start of segment `index` (index >= 1) to page `first`; the segment above gives or takes pages.
+// Both segments keep at least one page, so the move is clamped.
+export function moveBoundary(segments, index, first) {
+  if (index < 1 || index >= segments.length) return segments;
+  const above = segments[index - 1];
+  const seg = segments[index];
+  const clamped = Math.min(Math.max(first, above.first + 1), seg.last);
+  if (clamped === seg.first) return segments;
+  const next = [...segments];
+  next[index - 1] = { ...above, last: clamped - 1 };
+  next[index] = { ...seg, first: clamped };
+  return next;
+}
+
+// start a new part at `page`. The part it was in keeps the pages before it.
+// The new part is called `name` (empty if not given) and is saved unless the old part was skipped.
+export function splitAt(segments, page, name = "") {
+  const index = segmentIndexForPage(segments, page);
+  if (index < 0 || segments[index].first === page) return segments;
+  const seg = segments[index];
+  return [
+    ...segments.slice(0, index),
+    { ...seg, last: page - 1 },
+    { id: newId(), name, first: page, last: seg.last, skip: seg.skip },
+    ...segments.slice(index + 1),
+  ];
+}
+
+// join part `index` with the part below it. The joined part takes the name of the one that is
+// being saved; if both or neither are, the upper part's name wins.
+export function joinWithNext(segments, index) {
+  if (index < 0 || index >= segments.length - 1) return segments;
+  const upper = segments[index];
+  const lower = segments[index + 1];
+  const keep = upper.skip && !lower.skip ? lower : upper;
+  return [
+    ...segments.slice(0, index),
+    { ...keep, first: upper.first, last: lower.last },
+    ...segments.slice(index + 2),
+  ];
+}
+
+export function rename(segments, index, name) {
+  return segments.map((s, i) => (i === index ? { ...s, name } : s));
+}
+
+export function setSkip(segments, index, skip) {
+  return segments.map((s, i) => (i === index ? { ...s, skip } : s));
+}
+
+// the files that will be saved: [{ name, pages: [1-based] }], in the order their name first appears.
+// Skipped parts are left out, and parts with the same name are joined, as the server does.
+export function previewFiles(segments) {
+  const files = new Map();
+  for (const s of segments) {
+    if (s.skip) continue;
+    const name = cleanName(s.name);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (!files.has(key)) files.set(key, { name, pages: [] });
+    for (let p = s.first; p <= s.last; p++) files.get(key).pages.push(p);
+  }
+  return [...files.values()].map((f) => ({ ...f, pages: f.pages.sort((a, b) => a - b) }));
+}
+
+export function skippedPages(segments) {
+  return segments.filter((s) => s.skip).flatMap((s) => range(s.first, s.last));
+}
+
+// "<Title> - <Name>.pdf", the name the part gets in Google Drive
+export const driveFileName = (title, name) => `${title} - ${name}.pdf`;
+
+// problems that stop a save: [{ segment: index or null, message }]
+export function validate(segments) {
+  const problems = [];
+  segments.forEach((s, i) => {
+    if (!s.skip && !cleanName(s.name)) {
+      problems.push({ segment: i, message: "Give this part a name, or choose not to save its pages." });
+    }
+  });
+  if (segments.length && segments.every((s) => s.skip)) {
+    problems.push({ segment: null, message: "Choose at least one part to save." });
+  }
+  return problems;
+}
+
+// true if the split differs from `original` in anything that would be saved
+export function isChanged(segments, original) {
+  return JSON.stringify(toRequest(segments)) !== JSON.stringify(toRequest(original));
+}
+
+export const PART_COLOURS = ["#2563eb", "#c2410c", "#047857", "#7c3aed", "#be185d", "#0e7490", "#a16207", "#4d7c0f"];
+
+// a colour per segment: parts with the same name share one, because they become one file.
+// Skipped segments get null (the UI draws them as a dashed grey line).
+export function segmentColours(segments) {
+  const byName = new Map();
+  return segments.map((s) => {
+    if (s.skip) return null;
+    const key = nameKey(s.name);
+    if (!byName.has(key)) byName.set(key, PART_COLOURS[byName.size % PART_COLOURS.length]);
+    return byName.get(key);
+  });
+}
+
+function range(first, last) {
+  return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+}
+
+// "page 4", "pages 2–3", "pages 1–3, 6"
+export function formatPages(pages) {
+  if (!pages.length) return "no pages";
+  const runs = [];
+  for (const p of pages) {
+    const run = runs[runs.length - 1];
+    if (run && p === run[1] + 1) run[1] = p;
+    else runs.push([p, p]);
+  }
+  const text = runs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(", ");
+  return `${pages.length === 1 ? "page" : "pages"} ${text}`;
+}
+
+// a name for a part from what OCR read on its first page, eg. "Trumpet in Bb 2" -> "Trumpet 2".
+// `instrument` is the name the server proposed (eg. "Trumpet"); returns it unchanged if no number is found.
+export function guessPartName(instrument, ocrLines = []) {
+  if (!instrument) return instrument;
+  const word = instrument.toLowerCase();
+  for (const line of ocrLines) {
+    const lower = line.toLowerCase();
+    const at = lower.indexOf(word);
+    if (at < 0) continue;
+    // a part number straight after the name and any key ("in Bb", "in F"); in "Trumpet 1 - 2"
+    // the 2 after the dash is a page number, so only the first number counts
+    const rest = lower.slice(at + word.length);
+    const match = rest.match(/^s?\s*(?:in\s+[a-g](?:b|#|♭|♯)?\s*)?(\d{1,2}|i{1,3}|iv)\b/);
+    if (match) {
+      const roman = { i: "1", ii: "2", iii: "3", iv: "4" };
+      return `${instrument} ${roman[match[1]] ?? match[1]}`;
+    }
+  }
+  return instrument;
+}
