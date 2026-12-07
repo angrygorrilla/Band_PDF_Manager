@@ -126,8 +126,27 @@ Region: **us-east1**, where the free tiers for Cloud Run and Cloud Storage apply
 | Step | Contents | Done when |
 |---|---|---|
 | **G0 · Try Cloud Vision** | A Vision reader beside EasyOCR, picked by `BPM_OCR=easyocr\|vision`; a script that reads one score both ways and shows where the proposed splits differ; a Google Cloud project in us-east1 with the Vision API on | **Done.** Vision is the default OCR; EasyOCR is kept unchanged as the alternate route (`BPM_OCR=easyocr`). The full side-by-side comparison was stopped once Vision was chosen; the Vision results showed the part-matching rules needed work, done on branch `part-rules` |
-| **G1 · Containers, still local** | One Dockerfile, no torch: split `requirements.txt` so EasyOCR and PyTorch install only for the alternate route. Gunicorn, all settings from env, `TOKEN_KEY_PATH` | The container runs locally with Docker against SQLite and local disk, reads pages with Vision, and the full flow works as it does now |
+| **G1 · Containers, still local** | One Dockerfile, no torch: split `requirements.txt` so EasyOCR and PyTorch install only for the alternate route. Gunicorn, all settings from env, `TOKEN_KEY_PATH` | The container runs locally with Docker against SQLite and local disk, reads pages with Vision, and the full flow works as it does now. **Written (branch `serverless-g1`); the container has not been run yet** (Docker's engine was not running): see [Running the container locally](#running-the-container-locally) |
 | **G2 · Storage interfaces** | `db` and `files` with a local version and a Google Cloud version; Firestore indexes; tests run against the Firestore emulator and a fake bucket | All current tests pass with each version |
 | **G3 · Direct uploads** | Signed upload URL, `POST /jobs/<id>/uploaded`, uploader changes, removal of uploads that never arrive | An upload over 32 MiB works locally against a real bucket |
 | **G4 · Cloud Tasks and cleanup** | Worker HTTP endpoints with OIDC checks, task creation, runs that are safe to repeat, cleanup endpoint, stuck-job sweep | A repeated task does nothing, and a killed worker leaves a failed job, not a stuck one |
 | **G5 · Deploy** | Project, APIs, service accounts with only the roles they need, Secret Manager, bucket and lifecycle rule, queue, scheduler, Firebase Hosting, Auth0 and OAuth URLs, budget alert, a `deploy` script | A real score goes from upload through review to Drive on the production URL |
+
+## Running the container locally
+
+_Step G1. Docker Desktop must be running._
+
+```powershell
+docker build -t band-pdf-manager .
+```
+
+Then run it in place of the Flask dev server, on the same port, so the Vite frontend works unchanged. It uses your development secrets (read-only), your gcloud Application Default Credentials for Vision, and a Docker volume for its database and work folders:
+
+```powershell
+docker run --rm -p 5002:8080 -v bpm-data:/var/bpm/data -v bpm-work:/var/bpm/work -v "${PWD}\band_pdf_manager\src\endpoints\secrets:/var/bpm/secrets:ro" -v "${env:APPDATA}\gcloud:/home/bpm/.config/gcloud:ro" -e BPM_VISION_PROJECT=band-pdf-manager -e BPM_VISION_MODE=recorded -e "FRONTEND_ORIGINS=http://localhost:5173,http://127.0.0.1:5173" band-pdf-manager
+```
+
+- `BPM_VISION_MODE=recorded` uses the recorded answers for the test scores, so no quota is used. Leave it out to call Vision for real.
+- The container starts with an empty database, so connect Google Drive again in the app.
+- Settings the container reads: `PORT`, `FRONTEND_ORIGINS`, `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, `BPM_DB_PATH`, `BPM_WORK_DIR`, `BPM_SECRETS_DIR`, `GOOGLE_CLIENT_SECRETS`, `TOKEN_KEY_PATH` (when set, the key must exist: none is generated), `TOKEN_ENC_KEY`, `BPM_OCR`, `BPM_VISION_MODE`, `BPM_VISION_PROJECT`, `BPM_VISION_MONTHLY_PAGES`, `BPM_GCP_PROJECT`.
+- The frontend build reads `VITE_API_BASE`, `VITE_GOOGLE_CLIENT_ID`, `VITE_AUTH0_DOMAIN` and `VITE_AUTH0_CLIENT_ID` (see `band_pdf_manager/.env.example`).

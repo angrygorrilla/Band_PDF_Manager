@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useAuth0 } from "@auth0/auth0-react";
+import { AUTH0_DOMAIN as domain, AUTH0_TOKEN_PARAMS } from "../config";
 
 const Profile = () => {
   const { user, isAuthenticated, getAccessTokenSilently } = useAuth0();
@@ -10,15 +11,8 @@ const Profile = () => {
     // and other components asking for the same token at that moment share that failure.
     if (!isAuthenticated) return;
     const getUserMetadata = async () => {
-      const domain = "dev-j3w5kkcgno5ahh5s.us.auth0.com";
-  
       try {
-        const accessToken = await getAccessTokenSilently({
-          authorizationParams: {
-            audience: `https://${domain}/api/v2/`,
-            scope: "read:current_user",
-          },
-        });
+        const accessToken = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
   
         const userDetailsByIdUrl = `https://${domain}/api/v2/users/${user.sub}`;
   

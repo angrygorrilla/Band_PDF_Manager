@@ -24,7 +24,8 @@ log = logging.getLogger(__name__)
 
 # All paths are relative to this file, so the server works from any cwd.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-WORK_DIR = os.path.join(BASE_DIR, "work")  # per-job scratch folders, kept while a job waits for review
+# per-job scratch folders, kept while a job waits for review
+WORK_DIR = os.environ.get("BPM_WORK_DIR", os.path.join(BASE_DIR, "work"))
 SCORE_NAME = "score.pdf"  # local name of the uploaded pdf inside its job folder
 PAGES_DIR = "pages"  # page images for the review screen, inside the job folder
 
@@ -466,11 +467,24 @@ def upload_file():
     return jsonify(job_json(db.get_job(job_id))), 202
 
 
+_started = False
+
+
+#start the background work: fail jobs a restart interrupted, then the worker thread and the hourly cleanup.
+#the queue lives in this process, so the app must run as one process (gunicorn --workers 1, see wsgi.py)
+def start_background():
+    global _started
+    if _started:
+        return
+    _started = True
+    recover_jobs()
+    start_worker()
+    start_cleanup()
+
+
 if __name__ == '__main__':
     import dev_config
     for name, value in dev_config.load().items():
         log.warning('development setting from config/development.env: %s=%s', name, value)
-    recover_jobs()
-    start_worker()
-    start_cleanup()
+    start_background()
     app.run(host='127.0.0.1', port=5002)

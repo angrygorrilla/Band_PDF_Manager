@@ -188,3 +188,6 @@ cython_debug/
 /band_pdf_manager/src/endpoints/hosted_files/
 # Design mockups referenced from plan docs
 !docs/mockups/*.png
+
+# dependency lists (the *.txt rule above is for test output)
+!/requirements*.txt
