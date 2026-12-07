@@ -150,7 +150,9 @@ def read_job(job):
         page_texts = read_pages(os.path.join(job_dir, SCORE_NAME), os.path.join(job_dir, PAGES_DIR))
         proposal = propose_split(page_texts)
     except Exception as e:
-        raise JobError("Could not read this PDF. Check that it is a valid, unencrypted PDF.") from e
+        # an OCR service that failed (eg. Cloud Vision) says so, rather than blaming the PDF
+        message = getattr(e, "user_message", None) or "Could not read this PDF. Check that it is a valid, unencrypted PDF."
+        raise JobError(message) from e
     if not proposal["page_count"]:
         raise JobError("No pages were found in this PDF.")
     db.update_job(job["id"], "review", page_count=proposal["page_count"], proposed_split=proposal)
@@ -465,6 +467,9 @@ def upload_file():
 
 
 if __name__ == '__main__':
+    import dev_config
+    for name, value in dev_config.load().items():
+        log.warning('development setting from config/development.env: %s=%s', name, value)
     recover_jobs()
     start_worker()
     start_cleanup()

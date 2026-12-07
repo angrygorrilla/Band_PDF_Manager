@@ -38,6 +38,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     reviewed_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_by_user ON jobs (auth0_sub, created_at);
+
+-- pages sent to Google Cloud Vision each month ("2026-12"), for the monthly limit in ocr_vision.py
+CREATE TABLE IF NOT EXISTS vision_usage (
+    month TEXT PRIMARY KEY,
+    pages INTEGER NOT NULL
+);
 """
 
 JOB_STATUSES = ("queued", "reading", "review", "splitting", "uploading", "done", "error", "cancelled", "expired")
@@ -194,3 +200,37 @@ def fail_unfinished_jobs(message):
             (message, _now(), *UNFINISHED_STATUSES),
         )
         return cur.rowcount
+
+
+def vision_pages_used(month):
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT pages FROM vision_usage WHERE month = ?", (month,)).fetchone()
+        return row["pages"] if row else 0
+
+
+def reserve_vision_pages(month, pages, limit):
+    """Count `pages` against the month's Vision limit, all or nothing.
+
+    Returns the month's new total, or None (and counts nothing) if it would go past `limit`.
+    One transaction, so two scores read at once can't both squeeze under the limit."""
+    with closing(_connect()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute("SELECT pages FROM vision_usage WHERE month = ?", (month,)).fetchone()
+            total = (row["pages"] if row else 0) + pages
+            if total > limit:
+                conn.rollback()
+                return None
+            conn.execute("INSERT INTO vision_usage (month, pages) VALUES (?, ?) "
+                         "ON CONFLICT(month) DO UPDATE SET pages = excluded.pages", (month, total))
+            conn.commit()
+            return total
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def release_vision_pages(month, pages):
+    """Give back pages reserved but never sent (Vision failed part way through a score)."""
+    with closing(_connect()) as conn, conn:
+        conn.execute("UPDATE vision_usage SET pages = MAX(0, pages - ?) WHERE month = ?", (pages, month))

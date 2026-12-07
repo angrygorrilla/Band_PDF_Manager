@@ -105,8 +105,16 @@ def page_ids(path):
     return [int(p.mediabox.width) - 100 for p in PdfReader(path).pages]
 
 
+def use_easyocr(test):
+    """Read pages with EasyOCR (faked in these tests), the alternate route; Google Cloud Vision is the default."""
+    patcher = mock.patch.dict(os.environ, {"BPM_OCR": "easyocr"})
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
 class SplitterTest(unittest.TestCase):
     def setUp(self):
+        use_easyocr(self)
         self.dir = tempfile.mkdtemp()
         self.pdf = os.path.join(self.dir, "score.pdf")
         make_pdf(self.pdf, 4)
@@ -170,6 +178,7 @@ class PartNumberTest(unittest.TestCase):
 
 class ReadPagesTest(unittest.TestCase):
     def setUp(self):
+        use_easyocr(self)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.pdf = os.path.join(self.dir, "score.pdf")

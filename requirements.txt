@@ -15,10 +15,16 @@ google-auth==2.63.3
 google-auth-httplib2==0.4.4
 google-auth-oauthlib==1.5.0
 
-# PDF splitting and OCR (easyocr pulls in PyTorch; the CPU build is enough)
+# Google Drive and Google Cloud Vision (the OCR; it uses google-auth above and needs no other package)
+
+# PDF splitting and page images
 pymupdf==1.28.2
 PyPDF2==3.0.1
 pillow==12.3.0
 numpy==2.2.6
+
+# EasyOCR: only for the alternate OCR route (BPM_OCR=easyocr). Google Cloud Vision is the default.
+# Kept installed for now so that route still works; the Google Cloud image will leave these out
+# (plan step G1 in GCP_SERVERLESS_PLAN.md). easyocr pulls in PyTorch; the CPU build is enough.
 easyocr==1.7.2
 torch==2.14.1
