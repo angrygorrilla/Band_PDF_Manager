@@ -13,7 +13,7 @@ import os
 import fitz
 
 ENDPOINT = os.environ.get("BPM_VISION_ENDPOINT", "https://vision.googleapis.com/v1/images:annotate")
-SCOPES = ["https://www.googleapis.com/auth/cloud-vision"]
+SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]  # Vision, and Monitoring for the usage metric
 ZOOM = 2  # a letter page becomes about 1224 x 1584 pixels: plenty for headers, small to send
 BATCH = 4  # pages per request (Vision takes up to 16); keeps each request a few MB
 TIMEOUT = 120  # seconds per request
@@ -87,10 +87,82 @@ def annotate(images):
     return [lines_from(r) for r in responses]
 
 
+#Monthly limit. Google Cloud Vision can only be limited per minute, so the app keeps its own count of the
+#pages it sends each month (db.vision_usage) and refuses a score that would go past MONTHLY_PAGES.
+#Months are UTC calendar months (Google bills by Pacific time, so they differ by a few hours).
+MONTHLY_PAGES = int(os.environ.get("BPM_VISION_MONTHLY_PAGES", "1000"))
+
+
+class VisionLimitError(VisionError):
+    pass
+
+
+def this_month():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
 def read_pdf_pages(doc, count):
-    """Text lines for each of the first `count` pages of an open PDF, a few pages per request."""
+    """Text lines for each of the first `count` pages of an open PDF, a few pages per request.
+
+    The pages are counted against this month's limit before any is sent."""
+    import db
+
+    month = this_month()
+    total = db.reserve_vision_pages(month, count, MONTHLY_PAGES)
+    if total is None:
+        used = db.vision_pages_used(month)
+        error = VisionLimitError(f"monthly Vision limit: {used} of {MONTHLY_PAGES} pages used, score has {count}")
+        error.user_message = (f"This score has {count} pages, but only {max(0, MONTHLY_PAGES - used)} of this "
+                              f"month's {MONTHLY_PAGES} pages for reading scores are left. It can be read next month, "
+                              "or once the limit is raised.")
+        raise error
     texts = []
-    for start in range(0, count, BATCH):
-        images = [page_image(doc.load_page(i)) for i in range(start, min(start + BATCH, count))]
-        texts.extend(annotate(images))
+    try:
+        for start in range(0, count, BATCH):
+            images = [page_image(doc.load_page(i)) for i in range(start, min(start + BATCH, count))]
+            texts.extend(annotate(images))
+    finally:
+        if len(texts) < count:  # pages never read are not counted
+            db.release_vision_pages(month, count - len(texts))
+            total -= count - len(texts)
+        usage_metric.report(total)
     return texts
+
+
+class _UsageMetric:
+    """Reports this month's Vision page count to Cloud Monitoring, where alert policies email at 50% and 75%
+    of the limit (set up by tools/setup_vision_alerts.py). A failure here only logs: it never stops a read."""
+
+    TYPE = "custom.googleapis.com/band_pdf_manager/vision_pages_this_month"
+
+    def project(self):
+        project = os.environ.get("BPM_GCP_PROJECT") or os.environ.get("BPM_VISION_PROJECT")
+        if not project:
+            credentials = session().credentials
+            project = getattr(credentials, "quota_project_id", None)
+        return project
+
+    def report(self, pages):
+        import logging
+        from datetime import datetime, timezone
+        try:
+            project = self.project()
+            if not project:
+                return
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            body = {"timeSeries": [{
+                "metric": {"type": self.TYPE, "labels": {"limit": str(MONTHLY_PAGES)}},
+                "resource": {"type": "global", "labels": {"project_id": project}},
+                "points": [{"interval": {"endTime": now}, "value": {"int64Value": str(pages)}}],
+            }]}
+            resp = session().post(f"https://monitoring.googleapis.com/v3/projects/{project}/timeSeries",
+                                  json=body, timeout=30)
+            if resp.status_code != 200:
+                logging.getLogger(__name__).warning("Vision usage not reported (HTTP %s): %s",
+                                                    resp.status_code, resp.text[:300])
+        except Exception:
+            logging.getLogger(__name__).warning("Vision usage not reported", exc_info=True)
+
+
+usage_metric = _UsageMetric()

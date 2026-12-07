@@ -86,8 +86,23 @@ class AnnotateTest(unittest.TestCase):
             ocr_vision.annotate([b"a", b"b"])
 
 
+def use_temp_db_and_no_metric(test):
+    """A database of the test's own, and no usage reports to Cloud Monitoring (they are recorded instead)."""
+    import db
+    tmp = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, tmp)
+    test.reported = []
+    for patcher in [mock.patch.object(db, "DB_PATH", os.path.join(tmp, "test.sqlite3")),
+                    mock.patch.object(ocr_vision.usage_metric, "report", side_effect=test.reported.append),
+                    mock.patch.object(ocr_vision, "this_month", return_value="2026-12")]:
+        patcher.start()
+        test.addCleanup(patcher.stop)
+    return db
+
+
 class ReadPagesWithVisionTest(unittest.TestCase):
     def setUp(self):
+        self.db = use_temp_db_and_no_metric(self)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.pdf = os.path.join(self.dir, "score.pdf")
@@ -120,6 +135,92 @@ class ReadPagesWithVisionTest(unittest.TestCase):
         with mock.patch.object(ocr_vision, "annotate", side_effect=lambda images: [[] for _ in images]) as annotate:
             self.assertEqual(ppt.read_pages(self.pdf, max_pages=2, engine="vision"), [[], []])
         self.assertEqual(annotate.call_count, 1)
+
+
+class MonthlyLimitTest(unittest.TestCase):
+    def setUp(self):
+        self.db = use_temp_db_and_no_metric(self)
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.pdf = os.path.join(self.dir, "score.pdf")
+        make_pdf(self.pdf, 6)
+        self.annotate = mock.Mock(side_effect=lambda images: [[] for _ in images])
+        patcher = mock.patch.object(ocr_vision, "annotate", self.annotate)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def read(self):
+        return ppt.read_pages(self.pdf, engine="vision")
+
+    def test_pages_are_counted_and_reported(self):
+        with mock.patch.object(ocr_vision, "MONTHLY_PAGES", 20):
+            self.read()
+            self.read()
+        self.assertEqual(self.db.vision_pages_used("2026-12"), 12)
+        self.assertEqual(self.reported, [6, 12])
+
+    def test_score_that_would_pass_the_limit_is_not_sent(self):
+        with mock.patch.object(ocr_vision, "MONTHLY_PAGES", 10):
+            self.read()
+            with self.assertRaises(ocr_vision.VisionLimitError) as caught:
+                self.read()
+        self.assertEqual(self.annotate.call_count, 2)  # only the first score's 6 pages, in 2 requests
+        self.assertEqual(self.db.vision_pages_used("2026-12"), 6)
+        self.assertIn("only 4 of this month's 10 pages", caught.exception.user_message)
+
+    def test_exactly_at_the_limit_is_allowed(self):
+        with mock.patch.object(ocr_vision, "MONTHLY_PAGES", 6):
+            self.read()
+        self.assertEqual(self.db.vision_pages_used("2026-12"), 6)
+
+    def test_each_month_has_its_own_count(self):
+        with mock.patch.object(ocr_vision, "MONTHLY_PAGES", 6):
+            self.read()
+            with mock.patch.object(ocr_vision, "this_month", return_value="2027-01"):
+                self.read()
+        self.assertEqual((self.db.vision_pages_used("2026-12"), self.db.vision_pages_used("2027-01")), (6, 6))
+
+    def test_pages_not_read_are_given_back(self):
+        self.annotate.side_effect = [[[], [], [], []], ocr_vision.VisionError("HTTP 503")]
+        with self.assertRaises(ocr_vision.VisionError):
+            self.read()
+        self.assertEqual(self.db.vision_pages_used("2026-12"), 4)
+        self.assertEqual(self.reported, [4])
+
+
+class UsageMetricTest(unittest.TestCase):
+    def test_reports_the_months_pages_to_cloud_monitoring(self):
+        post = mock.Mock(return_value=FakeResponse(200, {}))
+        with mock.patch.object(ocr_vision, "session", return_value=mock.Mock(post=post)), \
+                mock.patch.dict(os.environ, {"BPM_GCP_PROJECT": "band-pdf-manager"}):
+            ocr_vision.usage_metric.report(512)
+        url, body = post.call_args.args[0], post.call_args.kwargs["json"]
+        self.assertEqual(url, "https://monitoring.googleapis.com/v3/projects/band-pdf-manager/timeSeries")
+        series = body["timeSeries"][0]
+        self.assertEqual(series["metric"]["type"], ocr_vision._UsageMetric.TYPE)
+        self.assertEqual(series["points"][0]["value"], {"int64Value": "512"})
+
+    def test_a_failed_report_only_logs(self):
+        with mock.patch.object(ocr_vision, "session", side_effect=RuntimeError("no credentials")), \
+                mock.patch.dict(os.environ, {"BPM_GCP_PROJECT": "p"}), \
+                self.assertLogs("ocr_vision", "WARNING"):
+            ocr_vision.usage_metric.report(5)
+
+
+class ReserveVisionPagesTest(unittest.TestCase):
+    def setUp(self):
+        self.db = use_temp_db_and_no_metric(self)
+
+    def test_all_or_nothing(self):
+        self.assertEqual(self.db.reserve_vision_pages("2026-12", 700, 1000), 700)
+        self.assertIsNone(self.db.reserve_vision_pages("2026-12", 301, 1000))
+        self.assertEqual(self.db.vision_pages_used("2026-12"), 700)
+        self.assertEqual(self.db.reserve_vision_pages("2026-12", 300, 1000), 1000)
+
+    def test_release_never_goes_below_zero(self):
+        self.db.reserve_vision_pages("2026-12", 3, 10)
+        self.db.release_vision_pages("2026-12", 5)
+        self.assertEqual(self.db.vision_pages_used("2026-12"), 0)
 
 
 class EngineChoiceTest(unittest.TestCase):
