@@ -168,6 +168,13 @@ class CompareOcrTest(unittest.TestCase):
         self.assertIn("page 2: easyocr -> Tuba; vision -> Horn", printed)
         self.assertEqual(sorted(os.listdir(out)), ["Song.easyocr.json", "Song.vision.json"])
 
+        # --reuse reads the saved text instead of running the OCR again
+        with mock.patch.object(ppt, "read_pages", side_effect=AssertionError("should not read again")), \
+                mock.patch("sys.stdout") as stdout:
+            compare_ocr.main([pdf, "--save", out, "--reuse"])
+        self.assertIn("page 2: easyocr -> Tuba; vision -> Horn",
+                      "".join(call.args[0] for call in stdout.write.call_args_list))
+
 
 if __name__ == "__main__":
     unittest.main()

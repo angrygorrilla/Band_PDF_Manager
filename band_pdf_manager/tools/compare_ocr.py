@@ -55,14 +55,25 @@ def main(argv=None):
     parser.add_argument("--max-pages", type=int, default=None)
     parser.add_argument("--engines", default=",".join(ENGINES), help="comma-separated: easyocr,vision")
     parser.add_argument("--save", help="folder to write each engine's raw text and proposal to, as JSON")
+    parser.add_argument("--reuse", action="store_true",
+                        help="use an engine's text already saved in the --save folder instead of reading again")
     args = parser.parse_args(argv)
     engines = [e.strip() for e in args.engines.split(",") if e.strip()]
+    name = os.path.splitext(os.path.basename(args.pdf))[0]
+
+    def saved_path(engine):
+        return os.path.join(args.save, f"{name}.{engine}.json")
 
     texts, proposals, seconds = {}, {}, {}
     for engine in engines:
-        start = time.perf_counter()
-        texts[engine] = ppt.read_pages(args.pdf, max_pages=args.max_pages, engine=engine)
-        seconds[engine] = time.perf_counter() - start
+        if args.reuse and args.save and os.path.isfile(saved_path(engine)):
+            with open(saved_path(engine), encoding="utf-8") as f:
+                saved = json.load(f)
+            texts[engine], seconds[engine] = saved["page_text"], saved["seconds"]
+        else:
+            start = time.perf_counter()
+            texts[engine] = ppt.read_pages(args.pdf, max_pages=args.max_pages, engine=engine)
+            seconds[engine] = time.perf_counter() - start
         proposals[engine] = ppt.propose_split(texts[engine])
 
     print(f"{os.path.basename(args.pdf)}: {proposals[engines[0]]['page_count']} pages\n")
@@ -86,9 +97,8 @@ def main(argv=None):
 
     if args.save:
         os.makedirs(args.save, exist_ok=True)
-        name = os.path.splitext(os.path.basename(args.pdf))[0]
         for engine in engines:
-            with open(os.path.join(args.save, f"{name}.{engine}.json"), "w", encoding="utf-8") as f:
+            with open(saved_path(engine), "w", encoding="utf-8") as f:
                 json.dump({"seconds": seconds[engine], "page_text": texts[engine], "proposal": proposals[engine]},
                           f, indent=1, ensure_ascii=False)
         print(f"\nRaw text saved in {args.save}")
