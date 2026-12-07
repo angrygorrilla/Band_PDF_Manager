@@ -158,6 +158,223 @@ class UploadTests(ApiTestCase):
         self.assertNotEqual(job_files.job_dir(a), job_files.job_dir(b))
 
 
+class DirectUploadTests(ApiTestCase):
+    """POST /jobs, then the PDF (to the API here; to Cloud Storage in DirectUploadToCloudStorageTests), then
+    POST /jobs/<id>/uploaded (plan step G3)."""
+
+    def setUp(self):
+        super().setUp()
+        connect_drive()
+
+    def start(self, filename="My Score.pdf", size=1000, **kw):
+        return self.client.post("/jobs", json={"filename": filename, "size": size}, headers=bearer(**kw))
+
+    def send(self, job_id, data, **kw):
+        return self.client.put(f"/jobs/{job_id}/file", data=data, headers={**bearer(**kw),
+                                                                          "Content-Type": "application/pdf"})
+
+    def uploaded(self, job_id, **kw):
+        return self.client.post(f"/jobs/{job_id}/uploaded", headers=bearer(**kw))
+
+    def test_start_makes_a_job_waiting_for_its_file(self):
+        resp = self.start()
+        self.assertEqual(resp.status_code, 201)
+        body = resp.get_json()
+        job_id = body["job"]["id"]
+        self.assertEqual((body["job"]["filename"], body["job"]["status"]), ("My Score.pdf", "awaiting_file"))
+        self.assertEqual(body["upload"], {"url": f"/jobs/{job_id}/file", "method": "PUT", "api": True,
+                                          "headers": {"Content-Type": "application/pdf"}})
+        self.assertTrue(pdf_endpoint.data_queue.empty())
+
+    def test_full_upload_queues_the_read(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.assertEqual(self.send(job_id, b"%PDF-1.4 score").status_code, 200)
+        resp = self.uploaded(job_id)
+        self.assertEqual(resp.status_code, 202)
+        self.assertEqual(resp.get_json()["status"], "queued")
+        self.assertEqual(pdf_endpoint.data_queue.get_nowait(), (pdf_endpoint.READ, job_id))
+        with open(os.path.join(job_files.job_dir(job_id), pdf_endpoint.SCORE_NAME), "rb") as f:
+            self.assertEqual(f.read(), b"%PDF-1.4 score")
+
+    def test_uploaded_twice_queues_once(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.send(job_id, b"%PDF-1.4")
+        self.uploaded(job_id)
+        resp = self.uploaded(job_id)
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (409, "not_awaiting_file"))
+        self.assertEqual(pdf_endpoint.data_queue.qsize(), 1)
+
+    def test_start_checks_name_size_and_drive(self):
+        self.assertEqual(self.start(filename="").get_json()["code"], "no_file")
+        self.assertEqual(self.start(filename="notes.txt").get_json()["code"], "bad_file_type")
+        resp = self.start(size=pdf_endpoint.MAX_UPLOAD_BYTES + 1)
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (413, "file_too_large"))
+        resp = self.start(sub="auth0|bob", email="b@x.com")
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (409, "drive_not_connected"))
+        self.assertEqual(db.list_jobs("auth0|alice"), [])
+
+    def test_folder_path_in_filename_is_dropped(self):
+        self.assertEqual(self.start(filename="scores/Low Brass.pdf").get_json()["job"]["filename"], "Low Brass.pdf")
+
+    def test_uploaded_before_the_file_arrives_is_400_and_keeps_waiting(self):
+        job_id = self.start().get_json()["job"]["id"]
+        resp = self.uploaded(job_id)
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (400, "no_file"))
+        self.assertEqual(db.get_job(job_id)["status"], "awaiting_file")
+
+    def test_not_a_pdf_fails_the_job(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.send(job_id, b"PK\x03\x04 a zip")
+        resp = self.uploaded(job_id)
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (400, "bad_file_type"))
+        self.assertEqual((db.get_job(job_id)["status"], db.get_job(job_id)["error"]), ("error", "This file is not a PDF."))
+        self.assertFalse(os.path.exists(job_files.job_dir(job_id)))
+        self.assertTrue(pdf_endpoint.data_queue.empty())
+
+    def test_too_big_once_arrived_fails_the_job(self):
+        job_id = self.start(size=10).get_json()["job"]["id"]
+        self.send(job_id, b"%PDF-" + b"x" * 100)
+        with mock.patch.object(pdf_endpoint, "MAX_UPLOAD_BYTES", 50):
+            resp = self.uploaded(job_id)
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (413, "file_too_large"))
+        self.assertEqual(db.get_job(job_id)["status"], "error")
+
+    def test_other_users_cannot_send_or_finish(self):
+        connect_drive("auth0|bob")
+        job_id = self.start().get_json()["job"]["id"]
+        self.assertEqual(self.send(job_id, b"%PDF-", sub="auth0|bob", email="b@x.com").status_code, 404)
+        self.assertEqual(self.uploaded(job_id, sub="auth0|bob", email="b@x.com").status_code, 404)
+
+    def test_file_can_only_be_sent_while_waiting(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.send(job_id, b"%PDF-1.4")
+        self.uploaded(job_id)
+        resp = self.send(job_id, b"%PDF-1.4 again")
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (409, "not_awaiting_file"))
+
+    def test_browser_may_put_a_pdf_to_the_api(self):
+        resp = self.client.options("/jobs/x/file", headers={
+            "Origin": "http://localhost:5173", "Access-Control-Request-Method": "PUT",
+            "Access-Control-Request-Headers": "authorization,content-type"})
+        self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "http://localhost:5173")
+        self.assertIn("PUT", resp.headers.get("Access-Control-Allow-Methods", ""))
+
+    def test_needs_auth(self):
+        self.assertEqual(self.client.post("/jobs", json={"filename": "a.pdf"}).status_code, 401)
+        self.assertEqual(self.client.put("/jobs/x/file", data=b"%PDF").status_code, 401)
+        self.assertEqual(self.client.post("/jobs/x/uploaded").status_code, 401)
+
+    def test_cleanup_fails_uploads_that_never_arrive(self):
+        stale = self.start().get_json()["job"]["id"]
+        self.send(stale, b"%PDF-half")
+        fresh = self.start().get_json()["job"]["id"]
+        later = datetime.now(timezone.utc) + timedelta(minutes=30)
+        with mock.patch.object(db, "_now", return_value=later.isoformat()):
+            db.update_job(fresh, "awaiting_file")
+        with mock.patch.object(pdf_endpoint, "datetime", wraps=datetime) as fake_dt:
+            fake_dt.now.return_value = datetime.now(timezone.utc) + timedelta(hours=1, minutes=1)
+            pdf_endpoint.clean_up_work()
+        self.assertEqual((db.get_job(stale)["status"], db.get_job(stale)["error"]),
+                         ("error", pdf_endpoint.NEVER_ARRIVED_MESSAGE))
+        self.assertFalse(os.path.exists(job_files.job_dir(stale)))
+        self.assertEqual(db.get_job(fresh)["status"], "awaiting_file")
+
+    def test_cleanup_keeps_the_file_of_an_upload_in_progress(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.send(job_id, b"%PDF-1.4")
+        pdf_endpoint.clean_up_work()
+        self.assertTrue(os.path.exists(job_files.job_dir(job_id)))
+
+
+class DirectUploadToCloudStorageTests(DirectUploadTests):
+    """The same, with job files in a (fake) Cloud Storage bucket: the browser gets a signed URL."""
+
+    def setUp(self):
+        super().setUp()
+        from test_job_files import FakeBucket
+        self.bucket = FakeBucket()
+        patcher = mock.patch.dict(job_files._current, {"gcs": job_files.CloudStorageFiles(self.bucket)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ, {"BPM_FILES": "gcs"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def put_to_bucket(self, job_id, data):
+        self.bucket.objects[f"work/{job_id}/score.pdf"] = (data, "application/pdf")
+
+    def test_start_makes_a_job_waiting_for_its_file(self):
+        body = self.start().get_json()
+        job_id = body["job"]["id"]
+        self.assertEqual(body["upload"], {"url": f"https://storage.example/work/{job_id}/score.pdf?signed",
+                                          "method": "PUT", "api": False,
+                                          "headers": {"Content-Type": "application/pdf"}})
+
+    def test_full_upload_queues_the_read(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.put_to_bucket(job_id, b"%PDF-1.4 score")
+        self.assertEqual(self.uploaded(job_id).status_code, 202)
+        self.assertEqual(pdf_endpoint.data_queue.get_nowait(), (pdf_endpoint.READ, job_id))
+
+    def test_not_a_pdf_fails_the_job(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.put_to_bucket(job_id, b"PK zip")
+        self.assertEqual(self.uploaded(job_id).get_json()["code"], "bad_file_type")
+        self.assertEqual(self.bucket.objects, {})
+
+    def test_cleanup_fails_uploads_that_never_arrive(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.put_to_bucket(job_id, b"%PDF-half")
+        with mock.patch.object(pdf_endpoint, "datetime", wraps=datetime) as fake_dt:
+            fake_dt.now.return_value = datetime.now(timezone.utc) + timedelta(hours=1, minutes=1)
+            pdf_endpoint.clean_up_work()
+        self.assertEqual(db.get_job(job_id)["status"], "error")
+        self.assertEqual(self.bucket.objects, {})
+
+    def test_cleanup_keeps_the_file_of_an_upload_in_progress(self):
+        job_id = self.start().get_json()["job"]["id"]
+        self.put_to_bucket(job_id, b"%PDF-1.4")
+        pdf_endpoint.clean_up_work()
+        self.assertIn(f"work/{job_id}/score.pdf", self.bucket.objects)
+
+    def test_read_and_save_with_the_files_in_the_bucket(self):
+        """The worker reads from and writes page images to the bucket, and empties it once saved."""
+        job_id = self.start().get_json()["job"]["id"]
+        path = os.path.join(self.tmp, "score.pdf")
+        make_pdf(path, 3)
+        with open(path, "rb") as f:
+            self.put_to_bucket(job_id, f.read())
+        self.uploaded(job_id)
+        pdf_endpoint.data_queue.get_nowait()
+
+        def fake_read(pdf_path, pages_dir):
+            self.assertTrue(os.path.isfile(pdf_path))
+            os.makedirs(pages_dir)
+            for n in (1, 2, 3):
+                with open(os.path.join(pages_dir, f"{n}.png"), "wb") as f:
+                    f.write(b"png %d" % n)
+            return [["Tuba"], [], []]
+
+        with mock.patch.object(pdf_endpoint, "read_pages", side_effect=fake_read):
+            pdf_endpoint.run_task(pdf_endpoint.READ, job_id)
+        self.assertEqual(db.get_job(job_id)["status"], "review")
+        resp = self.client.get(f"/jobs/{job_id}/pages/2.png", headers=bearer())
+        self.assertEqual((resp.status_code, resp.data), (200, b"png 2"))
+
+        drive = FakeDrive()
+        with mock.patch.object(pdf_endpoint.google_auth, "get_credentials", return_value="creds"), \
+                mock.patch.object(pdf_endpoint.drive_client, "ensure_root_folder", return_value="root-id"), \
+                mock.patch.object(pdf_endpoint.drive_client, "build_service", return_value="service"), \
+                mock.patch.object(pdf_endpoint.drive_client, "create_folder", side_effect=drive.create_folder), \
+                mock.patch.object(pdf_endpoint.drive_client, "upload_file", side_effect=drive.upload_file):
+            split = self.client.get(f"/jobs/{job_id}/split", headers=bearer()).get_json()["proposed_split"]
+            self.assertEqual(self.client.put(f"/jobs/{job_id}/split", json=split, headers=bearer()).status_code, 200)
+            pdf_endpoint.run_task(*pdf_endpoint.data_queue.get_nowait())
+        self.assertEqual(db.get_job(job_id)["status"], "done")
+        self.assertEqual(len(drive.files), 2)  # the score and its one part
+        self.assertEqual(self.bucket.objects, {})
+
+
 class FakeDrive:
     """Records what the worker sends to Drive instead of calling Google."""
 

@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS google_accounts (
 );
 
 -- one row per uploaded score; status goes
---   queued -> reading -> review -> splitting -> uploading -> done
+--   (awaiting_file ->) queued -> reading -> review -> splitting -> uploading -> done
+-- awaiting_file: the job was made and the browser is sending the PDF straight to storage (plan step G3)
 -- review can also end in cancelled (by the librarian) or expired (not checked in time); any step can end in error
 CREATE TABLE IF NOT EXISTS jobs (
     id              TEXT PRIMARY KEY,
@@ -46,7 +47,7 @@ CREATE TABLE IF NOT EXISTS vision_usage (
 );
 """
 
-JOB_STATUSES = ("queued", "reading", "review", "splitting", "uploading", "done", "error", "cancelled", "expired")
+JOB_STATUSES = ("awaiting_file", "queued", "reading", "review", "splitting", "uploading", "done", "error", "cancelled", "expired")
 # jobs the worker is (or should be) busy with; "processing" is the old name for reading + splitting
 UNFINISHED_STATUSES = ("queued", "reading", "processing", "splitting", "uploading")
 JSON_FIELDS = ("proposed_split", "final_split")
@@ -133,14 +134,16 @@ def delete_google_account(auth0_sub):
         conn.execute("DELETE FROM google_accounts WHERE auth0_sub = ?", (auth0_sub,))
 
 
-def create_job(auth0_sub, filename):
+def create_job(auth0_sub, filename, status="queued"):
+    if status not in ("queued", "awaiting_file"):
+        raise ValueError(f"a job cannot start as {status!r}")
     job_id = uuid.uuid4().hex
     now = _now()
     with closing(_connect()) as conn, conn:
         conn.execute(
             "INSERT INTO jobs (id, auth0_sub, filename, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, 'queued', ?, ?)",
-            (job_id, auth0_sub, filename, now, now),
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job_id, auth0_sub, filename, status, now, now),
         )
     return job_id
 
@@ -184,11 +187,15 @@ def job_ids_with_status(*statuses):
         return {r["id"] for r in rows}
 
 
-#ids of jobs that have been waiting in review since before the given ISO time
-def review_jobs_older_than(cutoff):
+#ids of jobs that have been in the given status since before the given ISO time
+def jobs_older_than(status, cutoff):
     with closing(_connect()) as conn:
-        rows = conn.execute("SELECT id FROM jobs WHERE status = 'review' AND updated_at < ?", (cutoff,)).fetchall()
+        rows = conn.execute("SELECT id FROM jobs WHERE status = ? AND updated_at < ?", (status, cutoff)).fetchall()
         return [r["id"] for r in rows]
+
+
+def review_jobs_older_than(cutoff):
+    return jobs_older_than("review", cutoff)
 
 
 #jobs left unfinished by a server stop will never be picked up again, so mark them failed
@@ -240,7 +247,7 @@ def release_vision_pages(month, pages):
 STORES = ("sqlite", "firestore")
 PUBLIC_FUNCTIONS = ("get_google_account", "upsert_google_account", "set_root_folder_id", "delete_google_account",
                     "create_job", "get_job", "list_jobs", "update_job", "job_ids_with_status",
-                    "review_jobs_older_than", "fail_unfinished_jobs", "vision_pages_used", "reserve_vision_pages",
+                    "jobs_older_than", "review_jobs_older_than", "fail_unfinished_jobs", "vision_pages_used", "reserve_vision_pages",
                     "release_vision_pages")
 STORE = os.environ.get("BPM_STORE", "sqlite").strip().lower()
 if STORE not in STORES:

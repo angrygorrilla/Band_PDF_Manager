@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react"
+import { API_BASE } from "../config";
+import { putFile } from "../upload";
 import { useApi } from "../useApi";
 
 const POLL_MS = 3000
@@ -12,6 +14,7 @@ const SETTLED = ["review", "done", "error", "cancelled", "expired"]
 const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
   const [file, setFile] = useState(null)
   const [uploading, setUploading] = useState(false)
+  const [progress, setProgress] = useState(0)
   const [uploadError, setUploadError] = useState(null)
   const api = useApi()
 
@@ -52,17 +55,26 @@ const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
     }
   }
 
+  // three steps (plan step G3): start the job, send the PDF where the API says (a Cloud Storage URL,
+  // or the API itself), then tell the API it has arrived so it is read
   const handleUpload = async () => {
     if (!file) return
     setUploading(true)
+    setProgress(0)
     setUploadError(null)
     onJobChange(null)
     try {
-      const formData = new FormData()
-      formData.append("file", file)
-      onJobChange(await api.json("/", { method: "POST", body: formData }))
+      const { job: started, upload } = await api.json("/jobs", {
+        method: "POST", body: { filename: file.name, size: file.size },
+      })
+      onJobChange(started)
+      const url = upload.api ? `${API_BASE}${upload.url}` : upload.url
+      const headers = { ...upload.headers, ...(upload.api ? await api.authHeader() : {}) }
+      await putFile(url, file, headers, setProgress)
+      onJobChange(await api.json(`/jobs/${started.id}/uploaded`, { method: "POST" }))
     } catch (error) {
       console.error(error)
+      onJobChange(null)
       setUploadError(error.message)
     } finally {
       setUploading(false)
@@ -91,7 +103,7 @@ const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
         </button>
       )}
 
-      {uploading && <p>⏳ Uploading selected file...</p>}
+      {uploading && <p>⏳ Uploading selected file... {Math.round(progress * 100)}%</p>}
       {uploadError && <p role="alert">❌ Upload failed: {uploadError}</p>}
       {job && <JobStatus job={job} onReview={onReview} />}
     </>
@@ -100,6 +112,8 @@ const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
 
 const JobStatus = ({ job, onReview }) => {
   switch (job.status) {
+    case "awaiting_file":
+      return null // the upload message above says how far it has got
     case "queued":
       return <p>⏳ {job.filename}: waiting to be read…</p>
     case "reading":

@@ -13,7 +13,7 @@ export class ApiError extends Error {
 }
 
 // Calls to the Flask API with the user's Auth0 token.
-// json(path, options) returns the parsed body; blob(path) returns the response body as a Blob
+// json(path, options) returns the parsed body (a plain object body is sent as JSON); blob(path) returns the response body as a Blob
 // (for page images, which <img src> can't fetch because it can't send the token).
 export function useApi() {
   const { getAccessTokenSilently } = useAuth0();
@@ -38,6 +38,8 @@ export function useApi() {
         return res.json().catch(() => ({}));
       },
       blob: async (path) => (await request(path)).blob(),
+      // the Authorization header, for requests made without fetch (a file sent with progress)
+      authHeader: async () => ({ Authorization: `Bearer ${await getAccessTokenSilently(AUTH0_TOKEN_PARAMS)}` }),
     };
   }, [getAccessTokenSilently]);
 }
