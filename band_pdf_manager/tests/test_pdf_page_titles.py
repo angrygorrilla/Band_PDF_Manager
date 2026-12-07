@@ -270,6 +270,16 @@ class ProposeSplitTest(unittest.TestCase):
         segments = ppt.propose_split([[f"Horn {n}"] for n in range(1, 9)] + [["Tuba 9"]])["segments"]
         self.assertEqual(segments[-1]["name"], "Tuba")
 
+    def test_ninth_part_rule_works_for_every_instrument(self):
+        import helpers
+        for instrument in helpers.all_instruments:
+            name = instrument.title()
+            eight = [[f"{name} {n}"] for n in range(1, 9)]
+            with self.subTest(instrument):
+                self.assertEqual(ppt.propose_split(eight + [[f"{name} 9:"]])["segments"][-1]["name"], f"{name} 9")
+                self.assertEqual(ppt.propose_split(eight[:7] + [[f"{name} 9:"]])["segments"][-1]["name"], f"{name} 7")
+                self.assertEqual(ppt.propose_split([[f"{name} 9"]])["segments"][-1]["name"], name)
+
     def test_page_without_a_number_continues_the_numbered_part(self):
         segments = ppt.propose_split([["Horn 2"], ["Horn"], ["Horn - 3"]])["segments"]
         self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments], [("Horn 2", 1, 3)])
