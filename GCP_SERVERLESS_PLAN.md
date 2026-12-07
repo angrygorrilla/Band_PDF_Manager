@@ -134,7 +134,7 @@ Region: **us-east1**, where the free tiers for Cloud Run and Cloud Storage apply
 
 ## Running the container locally
 
-_Step G1. Docker Desktop must be running (on this PC that needed SVM Mode turned on in the BIOS)._
+_Step G1. Docker Desktop must be running._
 
 ```powershell
 docker build -t band-pdf-manager .
