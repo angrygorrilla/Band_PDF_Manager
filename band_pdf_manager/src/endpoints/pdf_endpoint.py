@@ -1,12 +1,13 @@
-"""Flask API: upload a full score, split it per instrument, and put the parts in the user's Google Drive."""
+"""Flask API: upload a full score, let the librarian check how it splits into parts, then put the parts in their Google Drive."""
 import logging
 import os
 import re
 import shutil
 import threading
+from datetime import datetime, timedelta, timezone
 from queue import Queue
 
-from flask import Flask, g, jsonify, request
+from flask import Flask, g, jsonify, request, send_file
 from flask_cors import CORS
 from google.auth.exceptions import RefreshError
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -14,6 +15,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 import db
 import drive_client
 import google_auth
+import splits
 from auth import register_auth_error_handler, requires_auth
 from google_auth import google_bp
 
@@ -22,8 +24,16 @@ log = logging.getLogger(__name__)
 
 # All paths are relative to this file, so the server works from any cwd.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-WORK_DIR = os.path.join(BASE_DIR, "work")  # per-job scratch folders, removed after each job
+WORK_DIR = os.path.join(BASE_DIR, "work")  # per-job scratch folders, kept while a job waits for review
 SCORE_NAME = "score.pdf"  # local name of the uploaded pdf inside its job folder
+PAGES_DIR = "pages"  # page images for the review screen, inside the job folder
+
+# the worker's two kinds of task
+READ = "read"  # OCR the score and propose a split, then wait for the librarian
+SAVE = "save"  # split the score as the librarian approved and upload it to Drive
+
+REVIEW_EXPIRY = timedelta(days=14)
+EXPIRED_MESSAGE = "Nobody checked the parts within 14 days, so this upload was removed. Upload the PDF again."
 
 ALLOWED_EXTENSIONS = {"pdf"}
 FRONTEND_ORIGINS = os.environ.get(
@@ -37,7 +47,9 @@ register_auth_error_handler(app)
 app.register_blueprint(google_bp)
 
 #setup queue for simple multithreading - could eventually be switched to celery
+#items are (READ or SAVE, job_id)
 data_queue = Queue()
+cleanup_stop = threading.Event()
 
 
 @app.errorhandler(RequestEntityTooLarge)
@@ -58,9 +70,9 @@ def score_title(filename):
     return os.path.splitext(filename)[0].strip() or "Score"
 
 
-#Drive name for one part, eg. "Hands of Mercy - Tuba.pdf"
-def part_name(title, instrument):
-    return f"{title} - {instrument.title() if instrument else 'Unlabelled pages'}.pdf"
+#Drive name for one part, eg. "Hands of Mercy - Tuba.pdf"; name is the part name the librarian approved
+def part_name(title, name):
+    return f"{title} - {name}.pdf"
 
 
 def job_dir_for(job_id):
@@ -83,9 +95,24 @@ def disconnect_if_revoked(error, auth0_sub):
     return False
 
 
-def split_parts(pdf_path, parts_dir):
+#OCR the score and save a small image of each page; returns the text found on each page
+def read_pages(pdf_path, pages_dir):
     import pdf_page_titles  # imported lazily: loading easyocr/torch is slow
-    return pdf_page_titles.split_score(pdf_path, parts_dir)
+    return pdf_page_titles.read_pages(pdf_path, pages_dir)
+
+
+def propose_split(page_texts):
+    import pdf_page_titles
+    return pdf_page_titles.propose_split(page_texts)
+
+
+#write one pdf per file of the approved split; returns [(name, path), ...]
+def split_pdf(pdf_path, files, parts_dir):
+    import pdf_page_titles
+    # files on disk are numbered, so names typed by the librarian never reach the file system
+    paths = pdf_page_titles.pdf_splitter([pages for _, pages in files], [str(i + 1) for i in range(len(files))],
+                                         pdf_path, parts_dir)
+    return [(name, path) for (name, _), path in zip(files, paths)]
 
 
 #put the original score and its parts in a new folder under the user's "Band PDF Manager" folder
@@ -105,9 +132,9 @@ def upload_to_drive(job, pdf_path, parts):
             service, title, root_id, {"bpm_kind": "job", "bpm_job_id": job["id"]})
         drive_client.upload_file(service, pdf_path, f"{title}.pdf", folder_id,
                                  {"bpm_kind": "score", "bpm_job_id": job["id"]})
-        for instrument, path in parts:
-            drive_client.upload_file(service, path, part_name(title, instrument), folder_id,
-                                     {"bpm_kind": "part", "bpm_job_id": job["id"], "bpm_instrument": instrument})
+        for name, path in parts:
+            drive_client.upload_file(service, path, part_name(title, name), folder_id,
+                                     {"bpm_kind": "part", "bpm_job_id": job["id"], "bpm_instrument": name})
         return folder_id
     except RefreshError as e:
         if disconnect_if_revoked(e, job["auth0_sub"]):
@@ -115,24 +142,32 @@ def upload_to_drive(job, pdf_path, parts):
         raise
 
 
-#split one uploaded score and upload the results, updating the job's status as it goes
-def process_job(job_id):
-    job = db.get_job(job_id)
-    if job is None:
-        log.warning("job %s vanished before it ran", job_id)
-        return
-    job_dir = job_dir_for(job_id)
-    pdf_path = os.path.join(job_dir, SCORE_NAME)
-
-    db.update_job(job_id, "processing")
+#step 1: read the score with OCR and propose a split for the librarian to check
+def read_job(job):
+    job_dir = job_dir_for(job["id"])
+    db.update_job(job["id"], "reading")
     try:
-        parts = split_parts(pdf_path, os.path.join(job_dir, "parts"))
+        page_texts = read_pages(os.path.join(job_dir, SCORE_NAME), os.path.join(job_dir, PAGES_DIR))
+        proposal = propose_split(page_texts)
     except Exception as e:
-        raise JobError("Could not split this PDF. Check that it is a valid, unencrypted PDF.") from e
-    if not parts:
+        raise JobError("Could not read this PDF. Check that it is a valid, unencrypted PDF.") from e
+    if not proposal["page_count"]:
         raise JobError("No pages were found in this PDF.")
+    db.update_job(job["id"], "review", page_count=proposal["page_count"], proposed_split=proposal)
+    log.info("job %s read: %d pages, waiting for review", job["id"], proposal["page_count"])
 
-    db.update_job(job_id, "uploading", parts_count=len(parts))
+
+#step 2: split the score the way the librarian approved and upload the parts
+def save_job(job):
+    job_dir = job_dir_for(job["id"])
+    pdf_path = os.path.join(job_dir, SCORE_NAME)
+    files = splits.split_to_files(job["final_split"]["segments"])
+    try:
+        parts = split_pdf(pdf_path, files, os.path.join(job_dir, "parts"))
+    except Exception as e:
+        raise JobError("Could not split this PDF. Upload it again.") from e
+
+    db.update_job(job["id"], "uploading", parts_count=len(parts))
     try:
         folder_id = upload_to_drive(job, pdf_path, parts)
     except JobError:
@@ -140,43 +175,105 @@ def process_job(job_id):
     except Exception as e:
         raise JobError("Could not upload the parts to Google Drive. Try again later.") from e
 
-    db.update_job(job_id, "done", drive_folder_id=folder_id)
-    log.info("job %s done: %d parts -> folder %s", job_id, len(parts), folder_id)
+    db.update_job(job["id"], "done", drive_folder_id=folder_id)
+    log.info("job %s done: %d parts -> folder %s", job["id"], len(parts), folder_id)
 
 
-#run one job; never raises, so one bad pdf can't stop the worker
-def run_job(job_id):
+TASKS = {READ: read_job, SAVE: save_job}
+
+
+#run one task; never raises, so one bad pdf can't stop the worker
+#the job folder is kept while the job waits for review, and deleted once it is saved or has failed
+def run_task(kind, job_id):
+    job = db.get_job(job_id)
+    if job is None:
+        log.warning("job %s vanished before it ran", job_id)
+        return
+    keep_folder = False
     try:
-        process_job(job_id)
+        TASKS[kind](job)
+        keep_folder = kind == READ
     except Exception as e:
-        log.exception("job %s failed", job_id)
+        log.exception("job %s failed during %s", job_id, kind)
         message = str(e) if isinstance(e, JobError) else "Something went wrong while processing this PDF."
         try:
             db.update_job(job_id, "error", error=message)
         except Exception:
             log.exception("could not record the failure of job %s", job_id)
     finally:
-        shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+        if not keep_folder:
+            shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
 
 
-#simple queue for now
+#simple queue for now; each item is (kind, job_id)
 def process_queue():
     while True:
-        job = data_queue.get()
-        run_job(job)
-        data_queue.task_done()
+        kind, job_id = data_queue.get()
+        try:
+            run_task(kind, job_id)
+        finally:
+            data_queue.task_done()
 
 
 def start_worker():
     threading.Thread(target=process_queue, daemon=True).start()
 
 
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+#review jobs nobody checked in time are expired, and folders no job needs any more are deleted
+def clean_up_work():
+    cutoff = (datetime.now(timezone.utc) - REVIEW_EXPIRY).isoformat()
+    expired = 0
+    for job_id in db.review_jobs_older_than(cutoff):
+        if db.update_job(job_id, "expired", from_status="review", error=EXPIRED_MESSAGE):
+            shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+            expired += 1
+    if expired:
+        log.info("expired %d job(s) that were not checked within %d days", expired, REVIEW_EXPIRY.days)
+
+    if not os.path.isdir(WORK_DIR):
+        return
+    # list the folders before asking which jobs need them: an upload creates its job before its folder,
+    # so a folder made after the listing is never deleted by mistake
+    folders = os.listdir(WORK_DIR)
+    needed = db.job_ids_with_status("review", *db.UNFINISHED_STATUSES)
+    for name in folders:
+        if name not in needed:
+            log.info("deleting leftover work folder %s", name)
+            shutil.rmtree(os.path.join(WORK_DIR, name), ignore_errors=True)
+
+
+#run clean_up_work every hour in the background until `stop` (by default cleanup_stop) is set
+def start_cleanup(interval_seconds=3600, stop=None):
+    stop = stop or cleanup_stop
+
+    def loop():
+        while not stop.wait(interval_seconds):
+            try:
+                clean_up_work()
+            except Exception:
+                log.exception("cleaning up old jobs failed")
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    return thread
+
+
 #the queue lives in memory, so jobs that were waiting when the server stopped are lost
+#jobs waiting for review need nothing from the worker, so they keep their folder and survive
 def recover_jobs():
     failed = db.fail_unfinished_jobs("The server restarted before this job finished. Upload the PDF again.")
     if failed:
         log.warning("marked %d unfinished job(s) as failed after restart", failed)
-    shutil.rmtree(WORK_DIR, ignore_errors=True)
+    clean_up_work()
+
+
+def expires_at(job):
+    if job["status"] != "review":
+        return None
+    return (datetime.fromisoformat(job["updated_at"]) + REVIEW_EXPIRY).isoformat()
 
 
 def job_json(job):
@@ -184,13 +281,34 @@ def job_json(job):
     return {
         "id": job["id"],
         "filename": job["filename"],
+        "title": score_title(job["filename"]),
         "status": job["status"],
         "parts_count": job["parts_count"],
+        "page_count": job["page_count"],
         "error": job["error"],
         "drive_folder_url": drive_client.folder_url(folder) if folder else None,
         "created_at": job["created_at"],
         "updated_at": job["updated_at"],
+        "reviewed_at": job["reviewed_at"],
+        "expires_at": expires_at(job),
     }
+
+
+def not_found():
+    return jsonify({"code": "not_found", "description": "Job not found"}), 404
+
+
+#the caller's own job, or None; another user's job looks the same as a missing one
+def own_job(job_id):
+    job = db.get_job(job_id)
+    if job is None or job["auth0_sub"] != g.auth0_sub:
+        return None
+    return job
+
+
+def not_in_review(job):
+    return jsonify({"code": "not_in_review", "status": job["status"],
+                    "description": "This upload is not waiting to be checked."}), 409
 
 
 @app.route("/jobs", methods=["GET"])
@@ -245,11 +363,81 @@ def list_files():
 @app.route("/jobs/<string:job_id>", methods=["GET"])
 @requires_auth
 def get_job(job_id):
-    job = db.get_job(job_id)
-    # another user's job looks the same as a missing one
-    if job is None or job["auth0_sub"] != g.auth0_sub:
-        return jsonify({"code": "not_found", "description": "Job not found"}), 404
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
     return jsonify(job_json(job))
+
+
+#the split OCR proposed, for the librarian to check
+@app.route("/jobs/<string:job_id>/split", methods=["GET"])
+@requires_auth
+def get_split(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "review":
+        return not_in_review(job)
+    proposal = job["proposed_split"]
+    return jsonify({
+        "job": job_json(job),
+        "page_count": job["page_count"],
+        "proposed_split": {"page_count": proposal["page_count"], "segments": proposal["segments"]},
+        "ocr_text_per_page": proposal["ocr_text_per_page"],
+    })
+
+
+#one page of the score as a PNG, numbered from 1
+@app.route("/jobs/<string:job_id>/pages/<int:page>.png", methods=["GET"])
+@requires_auth
+def get_page_image(job_id, page):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "review":
+        return not_in_review(job)
+    path = os.path.join(job_dir_for(job_id), PAGES_DIR, f"{page}.png")
+    if not 1 <= page <= (job["page_count"] or 0) or not os.path.isfile(path):
+        return jsonify({"code": "not_found", "description": "Page not found"}), 404
+    response = send_file(path, mimetype="image/png", max_age=3600)
+    response.cache_control.public = False
+    response.cache_control.private = True
+    return response
+
+
+#save the librarian's split; the score is then split and uploaded in the background
+@app.route("/jobs/<string:job_id>/split", methods=["PUT"])
+@requires_auth
+def save_split(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "review":
+        return not_in_review(job)
+    segments, problems = splits.validate_split(request.get_json(silent=True), job["page_count"])
+    if problems:
+        return jsonify({"code": "invalid_split", "description": "The split has problems. Fix them and save again.",
+                        "problems": problems}), 400
+    final = {"page_count": job["page_count"], "segments": segments}
+    # only the first save wins if the same job is saved twice at once
+    if not db.update_job(job_id, "splitting", from_status="review", final_split=final, reviewed_at=utc_now(),
+                         parts_count=len(splits.split_to_files(segments))):
+        return not_in_review(db.get_job(job_id))
+    data_queue.put((SAVE, job_id))
+    return jsonify(job_json(db.get_job(job_id)))
+
+
+#cancel an upload that is waiting to be checked
+@app.route("/jobs/<string:job_id>", methods=["DELETE"])
+@requires_auth
+def cancel_job(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if not db.update_job(job_id, "cancelled", from_status="review"):
+        return not_in_review(db.get_job(job_id))
+    shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+    return jsonify(job_json(db.get_job(job_id)))
 
 
 #upload the pdf for an entire song; it is split and put in the user's Drive in the background
@@ -272,11 +460,12 @@ def upload_file():
     job_dir = job_dir_for(job_id)
     os.makedirs(job_dir, exist_ok=True)
     file.save(os.path.join(job_dir, SCORE_NAME))
-    data_queue.put(job_id)
+    data_queue.put((READ, job_id))
     return jsonify(job_json(db.get_job(job_id))), 202
 
 
 if __name__ == '__main__':
     recover_jobs()
     start_worker()
+    start_cleanup()
     app.run(host='127.0.0.1', port=5002)

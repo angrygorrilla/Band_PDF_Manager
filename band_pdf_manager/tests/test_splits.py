@@ -1,0 +1,146 @@
+"""Tests for checking and using the split the librarian approves.
+
+Run from band_pdf_manager/:  python -m unittest discover -s tests -p "test_*.py"
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "endpoints"))
+
+import splits  # noqa: E402
+
+
+def seg(name, first, last, skip=False):
+    return {"name": name, "first": first, "last": last, "skip": skip}
+
+
+class CleanNameTest(unittest.TestCase):
+    def test_whitespace_collapsed_and_trimmed(self):
+        self.assertEqual(splits.clean_name("  Trumpet \t  1\n"), "Trumpet 1")
+
+    def test_allowed_punctuation_kept(self):
+        self.assertEqual(splits.clean_name("Horn in F (2nd & 4th), Cue's #3 - opt."),
+                         "Horn in F (2nd & 4th), Cue's #3 - opt.")
+
+    def test_other_characters_removed(self):
+        self.assertEqual(splits.clean_name('Tuba/Euph: "solo"*?<>|_\\'), "TubaEuph solo")
+        self.assertEqual(splits.clean_name("Flute / Piccolo"), "Flute Piccolo")
+
+    def test_letters_from_other_languages_kept(self):
+        self.assertEqual(splits.clean_name("Cor anglais – Hautbois d’amour"), "Cor anglais Hautbois damour")
+        self.assertEqual(splits.clean_name("Flûte"), "Flûte")
+
+    def test_accents_typed_as_two_characters_are_joined(self):
+        decomposed = "Flu" + chr(0x302) + "te"  # u followed by a combining circumflex
+        self.assertEqual(splits.clean_name(decomposed), "Fl" + chr(0xFB) + "te")
+        self.assertEqual(splits.clean_name("x" + chr(0x302)), "x")  # no single character for this: dropped
+
+    def test_capped_at_80_characters(self):
+        self.assertEqual(len(splits.clean_name("x" * 200)), 80)
+        self.assertEqual(splits.clean_name("a" * 79 + " b"), "a" * 79)
+
+    def test_not_a_string(self):
+        self.assertEqual(splits.clean_name(None), "")
+        self.assertEqual(splits.clean_name(7), "")
+
+    def test_name_key_ignores_case_and_ends(self):
+        self.assertEqual(splits.name_key(" TRUMPET  1 "), splits.name_key("trumpet 1"))
+
+
+class ValidateSplitTest(unittest.TestCase):
+    def check(self, segments, page_count=6):
+        return splits.validate_split({"segments": segments}, page_count)
+
+    def messages(self, segments, page_count=6):
+        cleaned, problems = self.check(segments, page_count)
+        self.assertIsNone(cleaned)
+        return [(p["segment"], p["message"]) for p in problems]
+
+    def test_valid_split_is_cleaned(self):
+        cleaned, problems = self.check([seg("Cover", 1, 1, True), seg("  Tuba ", 2, 5), seg("Horn", 6, 6)])
+        self.assertEqual(problems, [])
+        self.assertEqual(cleaned, [seg("Cover", 1, 1, True), seg("Tuba", 2, 5), seg("Horn", 6, 6)])
+
+    def test_skip_defaults_to_false_and_skipped_parts_need_no_name(self):
+        cleaned, problems = splits.validate_split(
+            {"segments": [{"first": 1, "last": 1, "skip": True}, {"name": "Tuba", "first": 2, "last": 6}]}, 6)
+        self.assertEqual(problems, [])
+        self.assertEqual(cleaned, [seg("", 1, 1, True), seg("Tuba", 2, 6)])
+
+    def test_gap(self):
+        self.assertEqual(self.messages([seg("Tuba", 1, 2), seg("Horn", 5, 6)]),
+                         [(1, "Pages 3–4 are not in any part.")])
+        self.assertEqual(self.messages([seg("Tuba", 1, 2), seg("Horn", 4, 6)]),
+                         [(1, "Page 3 is not in any part.")])
+
+    def test_must_start_at_page_1(self):
+        self.assertEqual(self.messages([seg("Tuba", 2, 6)]), [(0, "Page 1 is not in any part.")])
+
+    def test_overlap(self):
+        self.assertEqual(self.messages([seg("Tuba", 1, 3), seg("Horn", 3, 6)]),
+                         [(1, "This part starts at page 3, which is already in the part before it.")])
+
+    def test_empty_segment(self):
+        problems = self.messages([seg("Tuba", 1, 3), seg("Horn", 4, 3), seg("Flute", 4, 6)])
+        self.assertEqual(problems, [(1, "This part must cover at least one page.")])
+
+    def test_must_end_at_last_page(self):
+        self.assertEqual(self.messages([seg("Tuba", 1, 5)]),
+                         [(0, "The last part must end at page 6, the last page of the score.")])
+
+    def test_past_the_last_page(self):
+        self.assertEqual(self.messages([seg("Tuba", 1, 7)]),
+                         [(0, "This part ends at page 7, but the score has 6 pages.")])
+
+    def test_saved_part_needs_a_name(self):
+        self.assertEqual(self.messages([seg("Tuba", 1, 3), seg("  ?? ", 4, 6)]),
+                         [(1, "Give this part a name, or choose not to save its pages.")])
+
+    def test_one_problem_per_part_is_reported_with_its_index(self):
+        problems = self.messages([seg("", 1, 2), seg("Horn", 4, 6)])
+        self.assertEqual([index for index, _ in problems], [0, 1])
+
+    def test_at_least_one_part_saved(self):
+        self.assertEqual(self.messages([seg("Cover", 1, 6, True)]), [(None, "Choose at least one part to save.")])
+
+    def test_bad_shapes(self):
+        for body in [None, [], {}, {"segments": "x"}, {"segments": []}]:
+            cleaned, problems = splits.validate_split(body, 6)
+            self.assertIsNone(cleaned, body)
+            self.assertEqual(problems[0]["segment"], None, body)
+        for bad in ["x", {"name": "Tuba", "first": "1", "last": 6}, {"name": "Tuba", "first": True, "last": 6},
+                    {"name": "Tuba", "first": 1.0, "last": 6}, {"name": "Tuba", "first": 1, "last": 6, "skip": "no"}]:
+            cleaned, problems = splits.validate_split({"segments": [bad]}, 6)
+            self.assertIsNone(cleaned, bad)
+            self.assertEqual(problems[0]["segment"], 0, bad)
+
+
+class SplitToFilesTest(unittest.TestCase):
+    def test_one_file_per_segment_with_zero_based_pages(self):
+        self.assertEqual(splits.split_to_files([seg("Flute", 1, 2), seg("Tuba", 3, 3)]),
+                         [("Flute", [0, 1]), ("Tuba", [2])])
+
+    def test_skipped_segments_dropped(self):
+        self.assertEqual(splits.split_to_files([seg("Cover", 1, 1, True), seg("Tuba", 2, 3)]),
+                         [("Tuba", [1, 2])])
+
+    def test_same_name_joined_in_page_order(self):
+        files = splits.split_to_files([seg("Trumpet 1", 1, 2), seg("Horn", 3, 3), seg(" trumpet  1", 4, 5)])
+        self.assertEqual(files, [("Trumpet 1", [0, 1, 3, 4]), ("Horn", [2])])
+
+    def test_names_join_by_lower_case_like_the_browser_preview(self):
+        files = splits.split_to_files([seg("Stra" + chr(0xDF) + "e", 1, 1), seg("STRASSE", 2, 2)])
+        self.assertEqual(len(files), 2)
+
+    def test_skipped_segment_does_not_join_a_saved_one(self):
+        files = splits.split_to_files([seg("Tuba", 1, 1), seg("Tuba", 2, 2, True), seg("Tuba", 3, 3)])
+        self.assertEqual(files, [("Tuba", [0, 2])])
+
+    def test_numbered_parts_stay_separate(self):
+        files = splits.split_to_files([seg("Trumpet 1", 1, 1), seg("Trumpet 2", 2, 2), seg("Trumpet 3", 3, 3)])
+        self.assertEqual([name for name, _ in files], ["Trumpet 1", "Trumpet 2", "Trumpet 3"])
+
+
+if __name__ == "__main__":
+    unittest.main()

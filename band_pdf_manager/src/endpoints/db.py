@@ -1,4 +1,5 @@
 """Small SQLite store for server-side state (linked Google accounts and processing jobs)."""
+import json
 import os
 import sqlite3
 import uuid
@@ -18,7 +19,9 @@ CREATE TABLE IF NOT EXISTS google_accounts (
     connected_at      TEXT NOT NULL
 );
 
--- one row per uploaded score; status goes queued -> processing -> uploading -> done (or error)
+-- one row per uploaded score; status goes
+--   queued -> reading -> review -> splitting -> uploading -> done
+-- review can also end in cancelled (by the librarian) or expired (not checked in time); any step can end in error
 CREATE TABLE IF NOT EXISTS jobs (
     id              TEXT PRIMARY KEY,
     auth0_sub       TEXT NOT NULL,
@@ -28,13 +31,24 @@ CREATE TABLE IF NOT EXISTS jobs (
     parts_count     INTEGER,
     error           TEXT,
     created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    page_count      INTEGER,
+    proposed_split  TEXT,
+    final_split     TEXT,
+    reviewed_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_by_user ON jobs (auth0_sub, created_at);
 """
 
-JOB_STATUSES = ("queued", "processing", "uploading", "done", "error")
-UNFINISHED_STATUSES = ("queued", "processing", "uploading")
+JOB_STATUSES = ("queued", "reading", "review", "splitting", "uploading", "done", "error", "cancelled", "expired")
+# jobs the worker is (or should be) busy with; "processing" is the old name for reading + splitting
+UNFINISHED_STATUSES = ("queued", "reading", "processing", "splitting", "uploading")
+JSON_FIELDS = ("proposed_split", "final_split")
+JOB_FIELDS = {"drive_folder_id", "parts_count", "error", "page_count", "proposed_split", "final_split",
+              "reviewed_at"}
+# columns added after the first release; added to older databases when they are opened
+ADDED_JOB_COLUMNS = {"page_count": "INTEGER", "proposed_split": "TEXT", "final_split": "TEXT",
+                     "reviewed_at": "TEXT"}
 
 
 def _now():
@@ -46,7 +60,38 @@ def _connect():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _add_missing_columns(conn)
     return conn
+
+
+def _add_missing_columns(conn):
+    have = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+    for column, kind in ADDED_JOB_COLUMNS.items():
+        if column not in have:
+            try:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
+            except sqlite3.OperationalError as e:
+                # another connection added it between our check and now
+                if "duplicate column" not in str(e):
+                    raise
+    conn.commit()
+
+
+def _job(row):
+    if row is None:
+        return None
+    job = dict(row)
+    for field in JSON_FIELDS:
+        if job.get(field) is not None:
+            job[field] = json.loads(job[field])
+    return job
+
+
+def _job_values(fields):
+    unknown = set(fields) - JOB_FIELDS
+    if unknown:
+        raise ValueError(f"unknown job fields {sorted(unknown)}")
+    return {k: json.dumps(v) if k in JSON_FIELDS and v is not None else v for k, v in fields.items()}
 
 
 def get_google_account(auth0_sub):
@@ -96,8 +141,7 @@ def create_job(auth0_sub, filename):
 
 def get_job(job_id):
     with closing(_connect()) as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-        return dict(row) if row else None
+        return _job(conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
 
 
 def list_jobs(auth0_sub, limit=50):
@@ -106,21 +150,39 @@ def list_jobs(auth0_sub, limit=50):
             "SELECT * FROM jobs WHERE auth0_sub = ? ORDER BY created_at DESC LIMIT ?",
             (auth0_sub, limit),
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [_job(r) for r in rows]
 
 
-#change a job's status and any of drive_folder_id, parts_count, error
-def update_job(job_id, status, **fields):
+#change a job's status and any of the JOB_FIELDS (proposed_split and final_split are stored as JSON)
+#with from_status, only change it if the job is still in that status; returns True if it changed
+def update_job(job_id, status, from_status=None, **fields):
     if status not in JOB_STATUSES:
         raise ValueError(f"unknown job status {status!r}")
-    allowed = {"drive_folder_id", "parts_count", "error"}
-    unknown = set(fields) - allowed
-    if unknown:
-        raise ValueError(f"unknown job fields {sorted(unknown)}")
-    sets = ", ".join(["status = ?", "updated_at = ?"] + [f"{k} = ?" for k in fields])
+    values = _job_values(fields)
+    sets = ", ".join(["status = ?", "updated_at = ?"] + [f"{k} = ?" for k in values])
+    where, params = "id = ?", [job_id]
+    if from_status is not None:
+        where += " AND status = ?"
+        params.append(from_status)
     with closing(_connect()) as conn, conn:
-        conn.execute(f"UPDATE jobs SET {sets} WHERE id = ?",
-                     (status, _now(), *fields.values(), job_id))
+        cur = conn.execute(f"UPDATE jobs SET {sets} WHERE {where}",
+                           (status, _now(), *values.values(), *params))
+        return cur.rowcount == 1
+
+
+#ids of every job in one of the given statuses, for all users
+def job_ids_with_status(*statuses):
+    placeholders = ", ".join("?" for _ in statuses)
+    with closing(_connect()) as conn:
+        rows = conn.execute(f"SELECT id FROM jobs WHERE status IN ({placeholders})", statuses).fetchall()
+        return {r["id"] for r in rows}
+
+
+#ids of jobs that have been waiting in review since before the given ISO time
+def review_jobs_older_than(cutoff):
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT id FROM jobs WHERE status = 'review' AND updated_at < ?", (cutoff,)).fetchall()
+        return [r["id"] for r in rows]
 
 
 #jobs left unfinished by a server stop will never be picked up again, so mark them failed

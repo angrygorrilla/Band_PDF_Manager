@@ -1,43 +1,39 @@
-import React, { useCallback, useEffect, useState } from "react"
-import { useAuth0 } from "@auth0/auth0-react";
-import { API_BASE, AUTH0_TOKEN_PARAMS } from "../config";
+import { useEffect, useRef, useState } from "react"
+import { useApi } from "../useApi";
 
 const POLL_MS = 3000
-const FINISHED = ["done", "error"]
+// statuses where the worker has nothing more to do until the librarian acts (or ever)
+const SETTLED = ["review", "done", "error", "cancelled", "expired"]
 
-// onJobDone is called when an upload has finished and its parts are in Drive
-const SingleFileUploader = ({ onJobDone }) => {
+// Uploads a score and follows its job. The job lives in the parent, so it can also follow a job
+// the librarian has just saved from the review screen.
+// onReview(jobId) opens the review screen; it is called once when a followed job finishes reading.
+// onJobDone is called when a job's parts are in Drive.
+const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
   const [file, setFile] = useState(null)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState(null)
-  const [job, setJob] = useState(null) // the latest upload's job, as returned by the API
-  const { getAccessTokenSilently } = useAuth0();
+  const api = useApi()
 
-  const api = useCallback(
-    async (path, options = {}) => {
-      const token = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
-      const res = await fetch(`${API_BASE}${path}`, {
-        ...options,
-        headers: { ...options.headers, Authorization: `Bearer ${token}` },
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.description || `Request failed (${res.status})`);
-      return body;
-    },
-    [getAccessTokenSilently]
-  );
-
-  // check the job every few seconds until it is done or has failed
-  const jobId = job?.id
-  const jobFinished = job ? FINISHED.includes(job.status) : true
+  // keep the callbacks in a ref so a parent re-render doesn't restart the polling
+  const callbacks = useRef({ onJobChange, onReview, onJobDone })
   useEffect(() => {
-    if (!jobId || jobFinished) return
+    callbacks.current = { onJobChange, onReview, onJobDone }
+  })
+
+  // check the job every few seconds until the worker is finished with it
+  const jobId = job?.id
+  const jobSettled = job ? SETTLED.includes(job.status) : true
+  useEffect(() => {
+    if (!jobId || jobSettled) return
     let stopped = false
     const timer = setInterval(async () => {
       try {
-        const latest = await api(`/jobs/${jobId}`)
+        const latest = await api.json(`/jobs/${jobId}`)
         if (stopped) return
-        setJob(latest)
+        const { onJobChange, onReview, onJobDone } = callbacks.current
+        onJobChange(latest)
+        if (latest.status === "review") onReview?.(latest.id)
         if (latest.status === "done") onJobDone?.()
       } catch (error) {
         console.error("Could not check the job", error)
@@ -47,7 +43,7 @@ const SingleFileUploader = ({ onJobDone }) => {
       stopped = true
       clearInterval(timer)
     }
-  }, [api, jobId, jobFinished, onJobDone])
+  }, [api, jobId, jobSettled])
 
   const handleFileChange = e => {
     if (e.target.files) {
@@ -60,11 +56,11 @@ const SingleFileUploader = ({ onJobDone }) => {
     if (!file) return
     setUploading(true)
     setUploadError(null)
-    setJob(null)
+    onJobChange(null)
     try {
       const formData = new FormData()
       formData.append("file", file)
-      setJob(await api("/", { method: "POST", body: formData }))
+      onJobChange(await api.json("/", { method: "POST", body: formData }))
     } catch (error) {
       console.error(error)
       setUploadError(error.message)
@@ -90,24 +86,34 @@ const SingleFileUploader = ({ onJobDone }) => {
       )}
 
       {file && (
-        <button onClick={handleUpload} className="submit" disabled={uploading || !jobFinished}>
+        <button onClick={handleUpload} className="submit" disabled={uploading || !jobSettled}>
           Upload a file
         </button>
       )}
 
       {uploading && <p>⏳ Uploading selected file...</p>}
       {uploadError && <p role="alert">❌ Upload failed: {uploadError}</p>}
-      {job && <JobStatus job={job} />}
+      {job && <JobStatus job={job} onReview={onReview} />}
     </>
   )
 }
 
-const JobStatus = ({ job }) => {
+const JobStatus = ({ job, onReview }) => {
   switch (job.status) {
     case "queued":
-      return <p>⏳ {job.filename}: waiting to be split…</p>
+      return <p>⏳ {job.filename}: waiting to be read…</p>
+    case "reading":
     case "processing":
-      return <p>⏳ {job.filename}: reading pages and splitting into parts… (this can take a few minutes)</p>
+      return <p>⏳ {job.filename}: reading the pages… (this can take a few minutes)</p>
+    case "review":
+      return (
+        <p>
+          📝 {job.filename}: pages read. Waiting for you to check the parts.{" "}
+          <button onClick={() => onReview?.(job.id)}>Check parts</button>
+        </p>
+      )
+    case "splitting":
+      return <p>⏳ {job.filename}: splitting into {job.parts_count} parts…</p>
     case "uploading":
       return <p>⏳ {job.filename}: uploading {job.parts_count} parts to Google Drive…</p>
     case "done":
@@ -117,6 +123,9 @@ const JobStatus = ({ job }) => {
           <a href={job.drive_folder_url} target="_blank" rel="noreferrer">Open in Google Drive</a>
         </p>
       )
+    case "cancelled":
+      return <p>{job.filename}: upload cancelled. Nothing was saved to Google Drive.</p>
+    case "expired":
     case "error":
       return <p role="alert">❌ {job.filename}: {job.error}</p>
     default:

@@ -8,6 +8,17 @@ UI mockup to validate: https://claude.ai/artifact/6o5W9LKbtSkv7gpzyxy42m (intera
 
 _Snapshot of the mockup taken 2026-12-06. The link above has the interactive version._
 
+## Status (2026-12-06)
+
+R1, R2 and R3 are built on the `review-split` branch, one commit each, plus a commit of review fixes. The open questions at the end were answered with the recommendations: always review, server PNGs, 14 days, and part numbers in R3.
+
+- **Tested:** 120 backend tests and 52 Vitest tests pass, lint is clean, and the build works. Real OCR on a generated score stops with the expected proposal and page images. The review screen was checked in a browser against a faked API, in light and dark mode, including mouse dragging and the arrow keys.
+- **Not yet tested:** a real upload through Auth0 and Google Drive. This needs your sign-in.
+- **Beyond the plan:**
+  - R3 part-number guessing runs in two places. OCR proposes "Trumpet 1" and "Trumpet 2" as separate parts. "Start a new part here" also names the new part from the scan of its page.
+  - A page image that fails to load gets a **Try again** button.
+  - Files on disk are numbered, so typed part names never reach the file system.
+
 ## Goal
 
 Today the worker reads the score with OCR, splits it and uploads the parts in one go. Nobody can fix the split if OCR got it wrong. Add a review step in the middle:

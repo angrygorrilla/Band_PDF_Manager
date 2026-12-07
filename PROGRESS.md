@@ -2,6 +2,8 @@
 
 _Assessed 2026-12-01 at commit `31c4111` ("per-user file download working"), plus one uncommitted change to `download_button.jsx`._
 
+> **Update (2026-12-06):** [REVIEW_SPLIT_PLAN.md](REVIEW_SPLIT_PLAN.md) steps R1–R3 are built on the `review-split` branch. After OCR, an upload now stops in `review`. The librarian checks and adjusts the split on a new screen, then saves it to Drive. Leading pages with no instrument are no longer saved unless the librarian says so. OCR proposes Trumpet 1/2/3 as separate parts when the part number is printed. Frontend tests run from `band_pdf_manager/` with `npm test` (Vitest).
+>
 > **Update (2026-12-01, later):** Backend bugs B1, B2, B5, B6, B8 and B9 are fixed. The `App.jsx` import casing is fixed, and the uploader now reports server errors. `tests/test_api.py` adds 28 real API tests. Google Drive Phase 1 has started; see [DRIVE_STORAGE_PLAN.md](DRIVE_STORAGE_PLAN.md). Still open: the file-list rendering, and `download_button.jsx`.
 >
 > **Update (2026-12-05, later):** All four phases of [DRIVE_STORAGE_PLAN.md](DRIVE_STORAGE_PLAN.md) are done. Results now live in the user's Google Drive, not `hosted_files/`. The zip, local list/download, and old Drive experiment code is removed. The architecture table and several bugs below describe the old code and are kept for history.
