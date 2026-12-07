@@ -2,6 +2,8 @@
 
 _Assessed 2026-12-01 at commit `31c4111` ("per-user file download working"), plus one uncommitted change to `download_button.jsx`._
 
+> **Update (2026-12-06, later):** Google Cloud Vision is now the OCR, the first step of hosting on Google Cloud ([GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md), step G0). It reads a score in 10–15 seconds and needs no PyTorch. EasyOCR is kept unchanged as an alternate route: set `BPM_OCR=easyocr` to use it. To use Vision on a development machine, run `gcloud.cmd auth application-default login`, then `gcloud.cmd auth application-default set-quota-project band-pdf-manager`. `tools/compare_ocr.py` reads a score both ways and shows where the proposed splits differ.
+>
 > **Update (2026-12-06):** [REVIEW_SPLIT_PLAN.md](REVIEW_SPLIT_PLAN.md) steps R1–R3 are built on the `review-split` branch. After OCR, an upload now stops in `review`. The librarian checks and adjusts the split on a new screen, then saves it to Drive. Leading pages with no instrument are no longer saved unless the librarian says so. OCR proposes Trumpet 1/2/3 as separate parts when the part number is printed. Frontend tests run from `band_pdf_manager/` with `npm test` (Vitest).
 >
 > **Update (2026-12-01, later):** Backend bugs B1, B2, B5, B6, B8 and B9 are fixed. The `App.jsx` import casing is fixed, and the uploader now reports server errors. `tests/test_api.py` adds 28 real API tests. Google Drive Phase 1 has started; see [DRIVE_STORAGE_PLAN.md](DRIVE_STORAGE_PLAN.md). Still open: the file-list rendering, and `download_button.jsx`.

@@ -9,6 +9,11 @@ import os
 import time
 import logging
 
+#OCR: Google Cloud Vision (ocr_vision.py) is the chosen way to read the pages, and the default.
+#EasyOCR, below, is kept as it is as an alternate route (BPM_OCR=easyocr): it runs on this machine with no
+#Google account, but needs PyTorch and is slow. It is not part of the Google Cloud deployment; see
+#GCP_SERVERLESS_PLAN.md. pdf_to_image, get_reader and image_to_text are only used by this route.
+
 #generator function that returns all the images in a pdf file in numpy array format
 def pdf_to_image(pdf_file):
     
@@ -53,11 +58,12 @@ def pdf_to_instruments(pdf_file,max_pages=None):
     return assign_instruments(text_to_instrument(page_text))
 
 
-#which OCR reads the pages: "easyocr" (on this machine) or "vision" (Google Cloud Vision, see ocr_vision.py)
-#set with the BPM_OCR environment variable; easyocr is the default
-OCR_ENGINES = ("easyocr", "vision")
+#which OCR reads the pages: "vision" (Google Cloud Vision, see ocr_vision.py; the default) or
+#"easyocr" (on this machine, the alternate route). Set with the BPM_OCR environment variable
+OCR_ENGINES = ("vision", "easyocr")
+DEFAULT_OCR = "vision"
 def ocr_engine():
-    engine = os.environ.get("BPM_OCR", "easyocr").strip().lower()
+    engine = os.environ.get("BPM_OCR", DEFAULT_OCR).strip().lower()
     if engine not in OCR_ENGINES:
         raise ValueError(f"BPM_OCR must be one of {', '.join(OCR_ENGINES)}, not {engine!r}")
     return engine

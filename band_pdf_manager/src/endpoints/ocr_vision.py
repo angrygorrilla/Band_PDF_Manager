@@ -1,6 +1,7 @@
-"""Read the text on score pages with Google Cloud Vision, instead of EasyOCR.
+"""Read the text on score pages with Google Cloud Vision: the app's OCR.
 
-Picked with BPM_OCR=vision (see pdf_page_titles.read_pages). Part of plan step G0 in GCP_SERVERLESS_PLAN.md.
+Vision is the default (BPM_OCR=vision, see pdf_page_titles.read_pages); EasyOCR stays in pdf_page_titles.py
+as an alternate route (BPM_OCR=easyocr). Chosen in plan step G0 of GCP_SERVERLESS_PLAN.md.
 
 Credentials come from Application Default Credentials: on Cloud Run, the service's account; on a
 development machine, `gcloud auth application-default login` with a quota project set

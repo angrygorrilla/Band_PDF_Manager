@@ -123,14 +123,25 @@ class ReadPagesWithVisionTest(unittest.TestCase):
 
 
 class EngineChoiceTest(unittest.TestCase):
-    def test_default_is_easyocr(self):
+    def test_default_is_vision(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("BPM_OCR", None)
+            self.assertEqual(ppt.ocr_engine(), "vision")
+
+    def test_easyocr_is_the_alternate_route(self):
+        with mock.patch.dict(os.environ, {"BPM_OCR": " EasyOCR "}):
             self.assertEqual(ppt.ocr_engine(), "easyocr")
 
-    def test_vision_from_env(self):
-        with mock.patch.dict(os.environ, {"BPM_OCR": " Vision "}):
-            self.assertEqual(ppt.ocr_engine(), "vision")
+    def test_default_read_uses_vision(self):
+        pdf = os.path.join(tempfile.mkdtemp(), "score.pdf")
+        self.addCleanup(shutil.rmtree, os.path.dirname(pdf))
+        make_pdf(pdf, 2)
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(ocr_vision, "read_pdf_pages", return_value=[["Tuba"], []]) as vision, \
+                mock.patch.object(ppt, "image_to_text", side_effect=AssertionError("EasyOCR must not be used")):
+            os.environ.pop("BPM_OCR", None)
+            self.assertEqual(ppt.read_pages(pdf), [["Tuba"], []])
+        self.assertEqual(vision.call_count, 1)
 
     def test_unknown_engine(self):
         with mock.patch.dict(os.environ, {"BPM_OCR": "tesseract"}):
