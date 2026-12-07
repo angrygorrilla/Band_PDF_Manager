@@ -91,7 +91,9 @@ def propose_split(page_texts):
         page = index + 1
         #only a page naming just this instrument can start a new numbered part;
         #other pages carry on with the part before them
-        number = part_number(instrument, page_texts[index]) if references[index] == [instrument] else None
+        parts_before = len({seg["number"] for seg in segments if seg["instrument"] == instrument and seg["number"]})
+        number = (part_number(instrument, page_texts[index], parts_before)
+                  if references[index] == [instrument] else None)
         if number is None and segments and segments[-1]["instrument"] == instrument:
             number = segments[-1]["number"]
         if segments and (segments[-1]["instrument"], segments[-1]["number"]) == (instrument, number):
@@ -139,8 +141,10 @@ _number_before = re.compile(
     rf"\s+(?:{_KEY}\s+)?$")
 _ordinal_words = {"first": "1", "second": "2", "third": "3", "fourth": "4"}
 
-#the bass clef looks like "9:" and is often read as a 9 after the name ("Trombone 9:"); no band has a 9th part
-_not_part_numbers = ("0", "9")
+#the bass clef looks like "9:" and is often read as a 9 after the name ("Trombone 9:"), so a 9 there is
+#taken for the clef, unless the score already has 8 numbered parts of that instrument before this page
+BASS_CLEF = "9"
+PARTS_BEFORE_A_NINTH = 8
 
 
 def _ordinal(text):
@@ -155,9 +159,11 @@ def _shared(first, second):
 
 
 #the part number of an instrument named on a page, as text ("2", "1 & 2" or "Solo"), or None if none is given
-def part_number(instrument, page):
+#parts_before: how many numbered parts of this instrument the score has before this page
+def part_number(instrument, page, parts_before=0):
     if instrument == CONDUCTOR:
         return None
+    not_part_numbers = ("0",) if parts_before >= PARTS_BEFORE_A_NINTH else ("0", BASS_CLEF)
     pattern = _instrument_pattern[instrument]
     for text in page:
         text = text.lower()
@@ -170,9 +176,9 @@ def part_number(instrument, page):
             number = _part_number.match(text, match.end())
             if number:
                 value = _roman.get(number.group(1)) or str(int(number.group(1)))
-                if value not in _not_part_numbers:
+                if value not in not_part_numbers:
                     second = number.group(2) and str(int(number.group(2)))
-                    return _shared(value, second if second not in _not_part_numbers else None)
+                    return _shared(value, second if second not in not_part_numbers else None)
     return None
 
 

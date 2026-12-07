@@ -138,6 +138,12 @@ class PartNumberTest(unittest.TestCase):
         self.assertIsNone(ppt.part_number("trombone", ["Trombone 9:"]))
         self.assertEqual(ppt.part_number("trombone", ["3rd Trombone 9:"]), "3")
 
+    def test_9_is_a_part_number_after_8_parts(self):
+        self.assertIsNone(ppt.part_number("trombone", ["Trombone 9:"], parts_before=7))
+        self.assertEqual(ppt.part_number("trombone", ["Trombone 9:"], parts_before=8), "9")
+        self.assertEqual(ppt.part_number("horn", ["Horn 8 & 9"], parts_before=7), "8")
+        self.assertEqual(ppt.part_number("horn", ["Horn 8 & 9"], parts_before=8), "8 & 9")
+
     def test_number_before_the_name(self):
         cases = {"1st Bb CLARINET": "1", "2nd Bb Clarinet.": "2", "3rd Trombone": "3", "4th Horn": "4",
                  "2d Bb CLARINET": "2", "3d TROMBONE": "3", "Ist Bb Cornet": "1", "lst Cornet": "1",
@@ -252,6 +258,17 @@ class ProposeSplitTest(unittest.TestCase):
         self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments], [
             ("Clarinet Solo", 1, 1), ("Clarinet 1", 2, 2), ("Clarinet 2", 3, 3), ("Clarinet 3", 4, 5),
             ("Trombone 1 & 2", 6, 6), ("Trombone 3", 7, 7)])
+
+    def test_ninth_part_after_eight_numbered_parts(self):
+        eight = [[f"Trombone {n}"] for n in range(1, 9)]
+        segments = ppt.propose_split(eight + [["Trombone 9:"]])["segments"]
+        self.assertEqual(segments[-1]["name"], "Trombone 9")
+        # with only 7 before it, the 9 is the clef and the page carries on with Trombone 7
+        segments = ppt.propose_split(eight[:7] + [["Trombone 9:"]])["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments][-1], ("Trombone 7", 7, 8))
+        # other instruments' parts don't count
+        segments = ppt.propose_split([[f"Horn {n}"] for n in range(1, 9)] + [["Tuba 9"]])["segments"]
+        self.assertEqual(segments[-1]["name"], "Tuba")
 
     def test_page_without_a_number_continues_the_numbered_part(self):
         segments = ppt.propose_split([["Horn 2"], ["Horn"], ["Horn - 3"]])["segments"]

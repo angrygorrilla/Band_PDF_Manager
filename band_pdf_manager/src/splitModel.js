@@ -171,8 +171,10 @@ const NUMBER_BEFORE = new RegExp(
 const NUMBER_AFTER = new RegExp(`^\\s*(?:in\\s+${KEY}\\s*)?(\\d{1,2}|iv|i{1,3})\\b(?:\\s*(?:&|and)\\s*(\\d{1,2})\\b)?`);
 const ROMAN = { i: "1", ii: "2", iii: "3", iv: "4" };
 const ORDINAL_WORDS = { first: "1", second: "2", third: "3", fourth: "4" };
-// 0 is not a part number, and a 9 is the bass clef ("Trombone 9:"): no band has a 9th part
-const NOT_PART_NUMBERS = ["0", "9"];
+// 0 is not a part number. A 9 after the name is taken for the bass clef ("Trombone 9:"), unless the
+// score already has 8 numbered parts of that instrument before it
+const BASS_CLEF = "9";
+export const PARTS_BEFORE_A_NINTH = 8;
 
 const ordinal = (text) => {
   const t = text.replace(/[. ]/g, "");
@@ -181,7 +183,8 @@ const ordinal = (text) => {
 const shared = (first, second) => (second && second !== first ? `${first} & ${second}` : first);
 
 // the part number OCR read for `instrument` on one line: "2", "1 & 2", "Solo", or null
-function partNumberIn(instrument, line) {
+function partNumberIn(instrument, line, partsBefore) {
+  const NOT_PART_NUMBERS = partsBefore >= PARTS_BEFORE_A_NINTH ? ["0"] : ["0", BASS_CLEF];
   const lower = line.toLowerCase();
   const escaped = instrument.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   for (const match of lower.matchAll(new RegExp(`(?<![a-z])${escaped}s?(?![a-z])`, "g"))) {
@@ -204,11 +207,12 @@ function partNumberIn(instrument, line) {
 
 // a name for a part from what OCR read on its first page, eg. "Trumpet in Bb 2" -> "Trumpet 2",
 // "1st Bb Clarinet" -> "Clarinet 1". `instrument` is the name the server proposed (eg. "Trumpet");
-// returns it unchanged if no number is found.
-export function guessPartName(instrument, ocrLines = []) {
+// returns it unchanged if no number is found. partsBefore: how many numbered parts of this instrument
+// come before the page (a 9 counts as a part number only after 8 of them).
+export function guessPartName(instrument, ocrLines = [], partsBefore = 0) {
   if (!instrument) return instrument;
   for (const line of ocrLines) {
-    const number = partNumberIn(instrument, line);
+    const number = partNumberIn(instrument, line, partsBefore);
     if (number) return `${instrument} ${number}`;
   }
   return instrument;

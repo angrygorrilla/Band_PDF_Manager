@@ -283,9 +283,12 @@ describe("guessPartName", () => {
     expect(guessPartName("", ["Tuba 2"])).toBe("");
   });
   // the same cases as PartNumberTest in tests/test_pdf_page_titles.py
-  it("ignores a bass clef read as 9", () => {
+  it("ignores a bass clef read as 9, unless 8 numbered parts came before", () => {
     expect(guessPartName("Tuba", ["Tuba 9"])).toBe("Tuba");
     expect(guessPartName("Trombone", ["3rd Trombone 9:"])).toBe("Trombone 3");
+    expect(guessPartName("Trombone", ["Trombone 9:"], 7)).toBe("Trombone");
+    expect(guessPartName("Trombone", ["Trombone 9:"], 8)).toBe("Trombone 9");
+    expect(guessPartName("Horn", ["Horn 8 & 9"], 7)).toBe("Horn 8");
   });
   it("finds a number written before the name", () => {
     expect(guessPartName("Clarinet", ["1st Bb CLARINET"])).toBe("Clarinet 1");

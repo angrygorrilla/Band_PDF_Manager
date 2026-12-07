@@ -131,9 +131,13 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const splitPart = (index, page) => {
     const seg = segments[index];
     const base = baseName(seg.name);
-    const guess = guessPartName(base, ocr[page - 1]);
+    // numbered parts of this instrument in the first `count` parts (a 9 is a part only after 8 of them)
+    const numberedParts = (count) => new Set(segments.slice(0, count)
+      .filter((s) => !s.skip && baseName(s.name).toLowerCase() === base.toLowerCase() && s.name !== baseName(s.name))
+      .map((s) => nameKey(s.name))).size;
+    const guess = guessPartName(base, ocr[page - 1], numberedParts(index + 1));
     const newName = guess !== seg.name ? guess : "";
-    const oldName = guessPartName(base, ocr[seg.first - 1]);
+    const oldName = guessPartName(base, ocr[seg.first - 1], numberedParts(index));
     edit((prev) => {
       const next = splitAt(prev, page, newName);
       return newName && seg.name === base && oldName !== base && nameKey(oldName) !== nameKey(newName)
