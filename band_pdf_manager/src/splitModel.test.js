@@ -282,4 +282,26 @@ describe("guessPartName", () => {
     expect(guessPartName("Flute")).toBe("Flute");
     expect(guessPartName("", ["Tuba 2"])).toBe("");
   });
+  // the same cases as PartNumberTest in tests/test_pdf_page_titles.py
+  it("ignores a bass clef read as 9", () => {
+    expect(guessPartName("Tuba", ["Tuba 9"])).toBe("Tuba");
+    expect(guessPartName("Trombone", ["3rd Trombone 9:"])).toBe("Trombone 3");
+  });
+  it("finds a number written before the name", () => {
+    expect(guessPartName("Clarinet", ["1st Bb CLARINET"])).toBe("Clarinet 1");
+    expect(guessPartName("Clarinet", ["2d Bb CLARINET"])).toBe("Clarinet 2");
+    expect(guessPartName("Trombone", ["3d TROMBONE"])).toBe("Trombone 3");
+    expect(guessPartName("Cornet", ["Ist Bb Cornet"])).toBe("Cornet 1");
+    expect(guessPartName("Cornet", ["Second Cornet"])).toBe("Cornet 2");
+    expect(guessPartName("Clarinet", ["SOLO Bb CLARINET"])).toBe("Clarinet Solo");
+    expect(guessPartName("Clarinet", ["Solo or1 Bb Clarinet"])).toBe("Clarinet Solo");
+  });
+  it("names shared parts", () => {
+    expect(guessPartName("Trombone", ["1st & 2d TROMBONES"])).toBe("Trombone 1 & 2");
+    expect(guessPartName("Horn", ["Horn in F 3 & 4"])).toBe("Horn 3 & 4");
+  });
+  it("ignores numbers inside words", () => {
+    expect(guessPartName("Cornet", ["21st Cornet"])).toBe("Cornet");
+    expect(guessPartName("Horn", ["Flugelhorn 2"])).toBe("Horn");
+  });
 });

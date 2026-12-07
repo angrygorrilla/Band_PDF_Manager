@@ -17,11 +17,11 @@ key_signatures=flatten([[letter+'b',letter,letter+'#'] for letter in letter_rang
 #all common instruments - this can be a more inclusive list later
 all_instruments= [string.lower() for string in[
     # Woodwinds
-    "Flute", "Piccolo", "Clarinet", "Bass Clarinet", "Oboe", "English Horn", "Bassoon", "Contrabassoon", 
+    "Flute", "Piccolo", "Clarinet", "Eb Clarinet", "Bass Clarinet", "Oboe", "English Horn", "Bassoon", "Contrabassoon",
     "Soprano Saxophone", "Alto Saxophone", "Tenor Saxophone", "Baritone Saxophone",
     
     # Brass
-    "Trumpet", "French Horn", "Trombone", "Bass Trombone", "Euphonium", "Tuba", "Cornet", "Flugelhorn","horn",
+    "Trumpet", "French Horn", "Trombone", "Bass Trombone", "Euphonium", "Tuba", "Cornet", "Eb Cornet", "Flugelhorn","horn",
     
     # Percussion
     "Snare Drum", "Bass Drum", "Timpani", "Cymbals", "Glockenspiel", "Xylophone", "Marimba", "Vibraphone", 

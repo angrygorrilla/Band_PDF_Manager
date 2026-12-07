@@ -77,12 +77,14 @@ UNLABELLED_NAME = "Unlabelled pages"
 #returns {"page_count", "segments", "ocr_text_per_page"}:
 #  segments cover every page once, in order; pages are numbered from 1
 #  each run of pages with the same instrument and part number is one segment, eg. "Trumpet 2";
+#  conductor and full-score pages become "Conductor";
 #  an instrument whose pages are not next to each other gets several segments with the same name
 #  (merged into one file on save)
 #  leading pages with no instrument become "Unlabelled pages", not saved unless the librarian says so
 #  ocr_text_per_page holds the lines on each page that named an instrument, to show why
 def propose_split(page_texts):
-    references = text_to_instrument(page_texts)
+    references = [[CONDUCTOR] if is_conductor_page(page) else names
+                  for page, names in zip(page_texts, text_to_instrument(page_texts))]
     instruments = assign_instruments(references)
     segments = []
     for index, instrument in enumerate(instruments):
@@ -107,7 +109,7 @@ def propose_split(page_texts):
     for page in page_texts:
         lines = []
         for text in page:
-            if instruments_in_text(text) and text not in lines:
+            if (instruments_in_text(text) or _conductor_words.search(text.lower())) and text not in lines:
                 lines.append(text)
         ocr_text_per_page.append(lines)
     return {"page_count": len(page_texts), "segments": proposal, "ocr_text_per_page": ocr_text_per_page}
@@ -119,24 +121,86 @@ def part_title(instrument, number):
     return instrument.title() + (f" {number}" if number else "")
 
 
+_KEY = r"[a-g](?:b|#|♭|♯)?"
+
 #a part number written straight after the instrument's name and any key:
-#"Trumpet in Bb 2", "Horn 3", "Horn2", "Trombone II"
+#"Trumpet in Bb 2", "Horn 3", "Horn2", "Trombone II"; a shared part: "Horn in F 3 & 4"
 #in "Trumpet 1 - 2" the 2 after the dash is a page number, so only the number before it counts
-_part_number = re.compile(r"\s*(?:in\s+[a-g](?:b|#|♭|♯)?\s*)?(\d{1,2}|iv|i{1,3})\b")
+_part_number = re.compile(rf"\s*(?:in\s+{_KEY}\s*)?(\d{{1,2}}|iv|i{{1,3}})\b(?:\s*(?:&|and)\s*(\d{{1,2}})\b)?")
 _roman = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
 
-#the part number of an instrument named on a page, as text ("2"), or None if no number is given
+#a part number written before the instrument's name, as older band music does:
+#"1st Bb Clarinet", "3d Trombone", "Second Cornet", "Solo Bb Clarinet", "Solo or 1st Clarinet";
+#a shared part: "1st & 2d Trombones"; a key may sit between the number and the name.
+#OCR often reads the 1 of "1st" as an I or an l
+_ORD = r"(?:[1-4il]\s?(?:st|nd|rd|th|d)\.?|first|second|third|fourth)"
+_number_before = re.compile(
+    rf"(?<![a-z0-9])(?:(?P<solo>solo(?:\s+or\s*1\w*)?)|(?P<a>{_ORD})(?:\s*(?:&|and|/)\s*(?P<b>{_ORD}))?)"
+    rf"\s+(?:{_KEY}\s+)?$")
+_ordinal_words = {"first": "1", "second": "2", "third": "3", "fourth": "4"}
+
+#the bass clef looks like "9:" and is often read as a 9 after the name ("Trombone 9:"); no band has a 9th part
+_not_part_numbers = ("0", "9")
+
+
+def _ordinal(text):
+    text = text.strip(". ")
+    if text in _ordinal_words:
+        return _ordinal_words[text]
+    return "1" if text[0] in "il" else text[0]
+
+
+def _shared(first, second):
+    return f"{first} & {second}" if second and second != first else first
+
+
+#the part number of an instrument named on a page, as text ("2", "1 & 2" or "Solo"), or None if none is given
 def part_number(instrument, page):
+    if instrument == CONDUCTOR:
+        return None
     pattern = _instrument_pattern[instrument]
     for text in page:
         text = text.lower()
         for match in pattern.finditer(text):
+            before = _number_before.search(text, 0, match.start())
+            if before:
+                if before.group("solo"):
+                    return "Solo"
+                return _shared(_ordinal(before.group("a")), before.group("b") and _ordinal(before.group("b")))
             number = _part_number.match(text, match.end())
             if number:
                 value = _roman.get(number.group(1)) or str(int(number.group(1)))
-                if value != "0":
-                    return value
+                if value not in _not_part_numbers:
+                    second = number.group(2) and str(int(number.group(2)))
+                    return _shared(value, second if second not in _not_part_numbers else None)
     return None
+
+
+#conductor parts and full-score pages: a page saying "Conductor" or "Full Score", or one with the short
+#staff labels of a full score down the side ("Fl.", "Cl. 1-2", "A. Sx.", "Tpt. 1-2", "B. Dr.").
+#These pages name many instruments, or only one in full (eg. "Tuba"), so without this they are taken
+#for that instrument's part
+CONDUCTOR = "conductor"
+_conductor_words = re.compile(r"(?<![a-z])(conductor|full score|condensed score)(?![a-z])")
+_staff_abbreviations = {
+    "fl", "fi", "picc", "pic", "ob", "bsn", "bn", "cl", "bcl", "acl", "sx", "sax", "asx", "tsx", "bsx",
+    "asax", "tsax", "bsax", "barsx", "lr", "tpt", "tp", "cor", "cnt", "hn", "hrn", "mell", "tbn", "trb",
+    "btbn", "euph", "bar", "tba", "tu", "lb", "eb", "perc", "timp", "tmp", "mal", "mall", "glk", "xyl",
+    "sdr", "bdr", "tdr", "cym", "sd", "bd", "pno", "gtr", "vln", "vla", "vc", "db",
+}
+STAFF_LABELS_FOR_A_SCORE = 4
+
+def is_conductor_page(page):
+    labels = set()
+    for text in page:
+        text = text.strip().lower()
+        if _conductor_words.search(text):
+            return True
+        if "." in text and len(text) <= 14:
+            label = re.sub(r"[\s.\d\-&]", "", text)
+            if label in _staff_abbreviations:
+                labels.add(label)
+    return len(labels) >= STAFF_LABELS_FOR_A_SCORE
 
 
 #pick one instrument for each page

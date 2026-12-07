@@ -158,25 +158,58 @@ export function formatPages(pages) {
   return `${pages.length === 1 ? "page" : "pages"} ${text}`;
 }
 
-// a name for a part from what OCR read on its first page, eg. "Trumpet in Bb 2" -> "Trumpet 2".
-// `instrument` is the name the server proposed (eg. "Trumpet"); returns it unchanged if no number is found.
+// The part-number rules of the server (part_number in pdf_page_titles.py), for naming a part the
+// librarian starts by hand.
+const KEY = "[a-g](?:b|#|♭|♯)?";
+const ORD = "(?:[1-4il]\\s?(?:st|nd|rd|th|d)\\.?|first|second|third|fourth)";
+// before the name: "1st Bb Clarinet", "3d Trombone", "Solo Clarinet", "Solo or 1st Clarinet", "1st & 2d Trombones"
+const NUMBER_BEFORE = new RegExp(
+  `(?<![a-z0-9])(?:(?<solo>solo(?:\\s+or\\s*1\\w*)?)|(?<a>${ORD})(?:\\s*(?:&|and|/)\\s*(?<b>${ORD}))?)\\s+(?:${KEY}\\s+)?$`,
+);
+// after the name and any key: "Trumpet in Bb 2", "Horn2", "Trombone II", "Horn in F 3 & 4";
+// in "Trumpet 1 - 2" the 2 after the dash is a page number
+const NUMBER_AFTER = new RegExp(`^\\s*(?:in\\s+${KEY}\\s*)?(\\d{1,2}|iv|i{1,3})\\b(?:\\s*(?:&|and)\\s*(\\d{1,2})\\b)?`);
+const ROMAN = { i: "1", ii: "2", iii: "3", iv: "4" };
+const ORDINAL_WORDS = { first: "1", second: "2", third: "3", fourth: "4" };
+// 0 is not a part number, and a 9 is the bass clef ("Trombone 9:"): no band has a 9th part
+const NOT_PART_NUMBERS = ["0", "9"];
+
+const ordinal = (text) => {
+  const t = text.replace(/[. ]/g, "");
+  return ORDINAL_WORDS[t] ?? ("il".includes(t[0]) ? "1" : t[0]);
+};
+const shared = (first, second) => (second && second !== first ? `${first} & ${second}` : first);
+
+// the part number OCR read for `instrument` on one line: "2", "1 & 2", "Solo", or null
+function partNumberIn(instrument, line) {
+  const lower = line.toLowerCase();
+  const escaped = instrument.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const match of lower.matchAll(new RegExp(`(?<![a-z])${escaped}s?(?![a-z])`, "g"))) {
+    const before = lower.slice(0, match.index).match(NUMBER_BEFORE);
+    if (before) {
+      const { solo, a, b } = before.groups;
+      return solo ? "Solo" : shared(ordinal(a), b && ordinal(b));
+    }
+    const after = lower.slice(match.index + match[0].length).match(NUMBER_AFTER);
+    if (after) {
+      const value = ROMAN[after[1]] ?? String(Number(after[1])); // "01" -> "1"
+      if (!NOT_PART_NUMBERS.includes(value)) {
+        const second = after[2] && String(Number(after[2]));
+        return shared(value, NOT_PART_NUMBERS.includes(second) ? null : second);
+      }
+    }
+  }
+  return null;
+}
+
+// a name for a part from what OCR read on its first page, eg. "Trumpet in Bb 2" -> "Trumpet 2",
+// "1st Bb Clarinet" -> "Clarinet 1". `instrument` is the name the server proposed (eg. "Trumpet");
+// returns it unchanged if no number is found.
 export function guessPartName(instrument, ocrLines = []) {
   if (!instrument) return instrument;
-  const word = instrument.toLowerCase();
   for (const line of ocrLines) {
-    const lower = line.toLowerCase();
-    const at = lower.indexOf(word);
-    if (at < 0) continue;
-    // a part number straight after the name and any key ("in Bb", "in F"); in "Trumpet 1 - 2"
-    // the 2 after the dash is a page number, so only the first number counts
-    const rest = lower.slice(at + word.length);
-    const match = rest.match(/^s?\s*(?:in\s+[a-g](?:b|#|♭|♯)?\s*)?(\d{1,2}|i{1,3}|iv)\b/);
-    if (match) {
-      const roman = { i: "1", ii: "2", iii: "3", iv: "4" };
-      // "01" -> "1", and 0 is not a part number, as on the server
-      const number = roman[match[1]] ?? String(Number(match[1]));
-      if (number !== "0") return `${instrument} ${number}`;
-    }
+    const number = partNumberIn(instrument, line);
+    if (number) return `${instrument} ${number}`;
   }
   return instrument;
 }
