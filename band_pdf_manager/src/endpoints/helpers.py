@@ -15,6 +15,7 @@ def flatten(xss):
 key_signatures=flatten([[letter+'b',letter,letter+'#'] for letter in letter_range('a','h')])
 
 #all common instruments - this can be a more inclusive list later
+#write each name as the part should be called; singular and plural both match ("Cymbal" and "Cymbals")
 all_instruments= [string.lower() for string in[
     # Woodwinds
     "Flute", "Piccolo", "Clarinet", "Bass Clarinet", "Oboe", "English Horn", "Bassoon", "Contrabassoon", 
@@ -25,10 +26,13 @@ all_instruments= [string.lower() for string in[
     
     # Percussion
     "Snare Drum", "Bass Drum", "Timpani", "Cymbals", "Glockenspiel", "Xylophone", "Marimba", "Vibraphone", 
-    "Triangle", "Tambourine", "Wood Block", "Chimes", "Conga", "Bongo Drums",'bells',
-    
+    "Triangle", "Tambourine", "Wood Block", "Chimes", "Conga", "Bongo Drums",'bells', "Mallets",
+
     # Strings (Orchestra)
     "Violin", "Viola", "Cello", "Double Bass", "Harp",
+
+    # Bass (band)
+    "Bass", "Electric Bass",
     
     # Keyboard (Orchestra)
     "Piano", "Celesta",

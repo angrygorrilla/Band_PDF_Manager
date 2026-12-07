@@ -163,16 +163,19 @@ export function formatPages(pages) {
 export function guessPartName(instrument, ocrLines = []) {
   if (!instrument) return instrument;
   const word = instrument.toLowerCase();
+  // singular and plural both match, as on the server: "Cymbal" for "Cymbals", "Basses" for "Bass"
+  const stem = /[^s]s$/.test(word) ? word.slice(0, -1) : word;
+  const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // a part number straight after the name, any key ("in Bb", "in F") and "optional" / "opt.";
+  // in "Trumpet 1 - 2" the 2 after the dash is a page number, so only the first number counts
+  const pattern = new RegExp(
+    `(?<![\\p{L}])${escaped}(?:e?s)?(?![\\p{L}])\\s*(?:in\\s+[a-g](?:b|#|♭|♯)?\\s*)?` +
+      `(?:[(\\[]?\\s*opt(?:ional)?\\.?\\s*[)\\]]?\\s*)?(\\d{1,2}|i{1,3}|iv)\\b`,
+    "gu",
+  );
+  const roman = { i: "1", ii: "2", iii: "3", iv: "4" };
   for (const line of ocrLines) {
-    const lower = line.toLowerCase();
-    const at = lower.indexOf(word);
-    if (at < 0) continue;
-    // a part number straight after the name and any key ("in Bb", "in F"); in "Trumpet 1 - 2"
-    // the 2 after the dash is a page number, so only the first number counts
-    const rest = lower.slice(at + word.length);
-    const match = rest.match(/^s?\s*(?:in\s+[a-g](?:b|#|♭|♯)?\s*)?(\d{1,2}|i{1,3}|iv)\b/);
-    if (match) {
-      const roman = { i: "1", ii: "2", iii: "3", iv: "4" };
+    for (const match of line.toLowerCase().matchAll(pattern)) {
       // "01" -> "1", and 0 is not a part number, as on the server
       const number = roman[match[1]] ?? String(Number(match[1]));
       if (number !== "0") return `${instrument} ${number}`;

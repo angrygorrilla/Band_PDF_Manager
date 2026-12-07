@@ -268,6 +268,21 @@ describe("guessPartName", () => {
     expect(guessPartName("Trombone", ["Trombone II"])).toBe("Trombone 2");
     expect(guessPartName("Horn", ["Horn2"])).toBe("Horn 2");
   });
+  it("finds the number after a singular or plural name", () => {
+    expect(guessPartName("Cymbals", ["Cymbal 1"])).toBe("Cymbals 1");
+    expect(guessPartName("Mallets", ["Mallet Percussion 2"])).toBe("Mallets");
+    expect(guessPartName("Mallets", ["Mallets II"])).toBe("Mallets 2");
+    expect(guessPartName("Bass", ["Basses 2"])).toBe("Bass 2");
+  });
+  it("finds the number after optional or opt.", () => {
+    expect(guessPartName("Electric Bass", ["Electric Bass (optional) 1"])).toBe("Electric Bass 1");
+    expect(guessPartName("Bass", ["Bass opt. 2"])).toBe("Bass 2");
+    expect(guessPartName("Electric Bass", ["Electric Bass (optional)"])).toBe("Electric Bass");
+  });
+  it("does not find the name inside a longer word", () => {
+    expect(guessPartName("Bass", ["Contrabass 2"])).toBe("Bass");
+    expect(guessPartName("Horn", ["Flugelhorn 2", "Horn 3"])).toBe("Horn 3");
+  });
   it("writes numbers without leading zeros, and 0 is not a part number", () => {
     expect(guessPartName("Clarinet", ["Bb Clarinet 01"])).toBe("Clarinet 1");
     expect(guessPartName("Horn", ["Horn 0"])).toBe("Horn");
