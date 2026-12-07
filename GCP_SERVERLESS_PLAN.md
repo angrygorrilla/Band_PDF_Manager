@@ -14,6 +14,7 @@ Google Cloud fits best: the app already depends on Google for Drive, Cloud Run t
 - **Addresses:** the free `*.web.app` and `*.run.app` ones for now. A custom domain can come later.
 - **Deploying:** a `deploy` script run by hand.
 - **Cloud Vision first (G0).** Try Google Cloud Vision for the text before building anything else. If it reads real scores as well as EasyOCR, PyTorch and EasyOCR leave the app, and the architecture below gets simpler: see [If Vision is adopted](#if-vision-is-adopted).
+- **Vision adopted (later the same day).** Vision read three real scores (Humoreske, Randy Standy Stand Tunes, Three Star Polka) in 10–15 seconds each, with the headers read correctly. It is now the app's OCR and the default (branch `cloud-vision`). **EasyOCR stays in the code, unchanged, as an alternate route** (`BPM_OCR=easyocr`): it works on a development machine with no Google account, but it is not deployed. The rest of this plan follows [If Vision is adopted](#if-vision-is-adopted).
 
 ## Target architecture
 
@@ -43,6 +44,8 @@ Secret Manager: Google OAuth client, token encryption key
 | `src/endpoints/secrets/` | **Secret Manager**, mounted as files |
 
 ### If Vision is adopted
+
+_Adopted 2026-12-06: this is the architecture to build. The diagram and table above show the EasyOCR version; read `worker` as a route of `api`._
 
 Reading a page becomes one HTTP call to Vision, so the worker no longer needs PyTorch, EasyOCR or a large container:
 - **One small container image and one Cloud Run service.** The worker routes (`/tasks/read`, `/tasks/save`) live in the `api` service, and Cloud Tasks calls that same service. There is no `worker` service.
@@ -77,6 +80,8 @@ The work folder gets the same treatment: a `files` module with local-disk and Cl
 - `worker`: concurrency 1, 2 vCPU, 4 GiB, **maximum 2 instances**, which also caps the cost.
 
 ### 4. The OCR container is built to start fast
+
+_Not needed now that Vision is the OCR. Kept for the EasyOCR alternate route, in case it is ever deployed._
 - Install PyTorch's **CPU-only** build. The default build pulls in GPU libraries and makes the image several GB bigger.
 - **Bake the EasyOCR model files into the image.** Otherwise every cold start downloads them.
 - The first score after a quiet spell still waits roughly 20–60 seconds while the container and model load. That is acceptable because reading runs in the background.
@@ -120,8 +125,8 @@ Region: **us-east1**, where the free tiers for Cloud Run and Cloud Storage apply
 
 | Step | Contents | Done when |
 |---|---|---|
-| **G0 · Try Cloud Vision** | A Vision reader beside EasyOCR, picked by `BPM_OCR=easyocr\|vision`; a script that reads one score both ways and shows where the proposed splits differ; a Google Cloud project in us-east1 with the Vision API on | Both readers compared on 3–5 real scores. Adopt Vision if its proposals are at least as good; then remove EasyOCR and PyTorch, and follow [If Vision is adopted](#if-vision-is-adopted) in G1–G5 |
-| **G1 · Containers, still local** | With Vision: one Dockerfile, no torch. Without: Dockerfiles for `api` (no torch) and `worker` (CPU torch, model files baked in). Gunicorn, all settings from env, `TOKEN_KEY_PATH` | The containers run locally with Docker against SQLite and local disk, and the full flow works as it does now |
+| **G0 · Try Cloud Vision** | A Vision reader beside EasyOCR, picked by `BPM_OCR=easyocr\|vision`; a script that reads one score both ways and shows where the proposed splits differ; a Google Cloud project in us-east1 with the Vision API on | **Done.** Vision is the default OCR; EasyOCR is kept unchanged as the alternate route (`BPM_OCR=easyocr`). The full side-by-side comparison was stopped once Vision was chosen; the Vision results showed the part-matching rules needed work, done on branch `part-rules` |
+| **G1 · Containers, still local** | One Dockerfile, no torch: split `requirements.txt` so EasyOCR and PyTorch install only for the alternate route. Gunicorn, all settings from env, `TOKEN_KEY_PATH` | The container runs locally with Docker against SQLite and local disk, reads pages with Vision, and the full flow works as it does now |
 | **G2 · Storage interfaces** | `db` and `files` with a local version and a Google Cloud version; Firestore indexes; tests run against the Firestore emulator and a fake bucket | All current tests pass with each version |
 | **G3 · Direct uploads** | Signed upload URL, `POST /jobs/<id>/uploaded`, uploader changes, removal of uploads that never arrive | An upload over 32 MiB works locally against a real bucket |
 | **G4 · Cloud Tasks and cleanup** | Worker HTTP endpoints with OIDC checks, task creation, runs that are safe to repeat, cleanup endpoint, stuck-job sweep | A repeated task does nothing, and a killed worker leaves a failed job, not a stuck one |
