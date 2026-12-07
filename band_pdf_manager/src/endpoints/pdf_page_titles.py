@@ -53,22 +53,35 @@ def pdf_to_instruments(pdf_file,max_pages=None):
     return assign_instruments(text_to_instrument(page_text))
 
 
-#OCR every page of a score, one page at a time, and return the text found on each page
+#which OCR reads the pages: "easyocr" (on this machine) or "vision" (Google Cloud Vision, see ocr_vision.py)
+#set with the BPM_OCR environment variable; easyocr is the default
+OCR_ENGINES = ("easyocr", "vision")
+def ocr_engine():
+    engine = os.environ.get("BPM_OCR", "easyocr").strip().lower()
+    if engine not in OCR_ENGINES:
+        raise ValueError(f"BPM_OCR must be one of {', '.join(OCR_ENGINES)}, not {engine!r}")
+    return engine
+
+
+#OCR every page of a score and return the text found on each page, as a list of lines per page
 #if pages_dir is given, also save a small PNG of each page there as <page number>.png (from 1),
 #so the librarian can see the pages while checking the split
+#engine overrides BPM_OCR; easyocr reads one page at a time, so only one big rendered page is in memory
 PREVIEW_ZOOM = 1
-def read_pages(pdf_file, pages_dir=None, max_pages=None):
+def read_pages(pdf_file, pages_dir=None, max_pages=None, engine=None):
+    engine = engine or ocr_engine()
     if pages_dir is not None:
         os.makedirs(pages_dir, exist_ok=True)
     preview = fitz.Matrix(PREVIEW_ZOOM, PREVIEW_ZOOM)
-    page_text = []
     with fitz.open(pdf_file) as doc:
-        for index, image in enumerate(itertools.islice(pdf_to_image(doc), max_pages)):
-            page_text.append(image_to_text(image))
-            if pages_dir is not None:
-                doc.load_page(index).get_pixmap(matrix=preview).save(
-                    os.path.join(pages_dir, f"{index + 1}.png"))
-    return page_text
+        count = len(doc) if max_pages is None else min(len(doc), max_pages)
+        if pages_dir is not None:
+            for index in range(count):
+                doc.load_page(index).get_pixmap(matrix=preview).save(os.path.join(pages_dir, f"{index + 1}.png"))
+        if engine == "vision":
+            import ocr_vision
+            return ocr_vision.read_pdf_pages(doc, count)
+        return [image_to_text(image) for image in itertools.islice(pdf_to_image(doc), count)]
 
 
 UNLABELLED_NAME = "Unlabelled pages"

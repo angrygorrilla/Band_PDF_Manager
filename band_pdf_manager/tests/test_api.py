@@ -267,6 +267,15 @@ class ReadTaskTests(WorkerTestCase):
         self.assertIn("Could not read", job["error"])
         self.assertFalse(os.path.exists(pdf_endpoint.job_dir_for(job_id)))
 
+    def test_ocr_service_failure_says_so(self):
+        import ocr_vision
+        job_id = self.make_job()
+        with mock.patch.object(pdf_endpoint, "read_pages", side_effect=ocr_vision.VisionError("HTTP 503")), \
+                self.assertLogs(pdf_endpoint.log, "ERROR"):
+            job = self.read(job_id)
+        self.assertEqual(job["status"], "error")
+        self.assertEqual(job["error"], ocr_vision.VisionError.user_message)
+
     def test_empty_pdf_is_an_error(self):
         self.page_text = []
         with self.assertLogs(pdf_endpoint.log, "ERROR"):

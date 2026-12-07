@@ -1,0 +1,173 @@
+"""Tests for reading pages with Google Cloud Vision. Vision itself is faked: nothing is sent to Google.
+
+Run from band_pdf_manager/:  python -m unittest discover -s tests -p "test_*.py"
+"""
+import base64
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "endpoints"))
+
+import fitz  # noqa: E402
+import requests  # noqa: E402
+
+import ocr_vision  # noqa: E402
+import pdf_page_titles as ppt  # noqa: E402
+
+
+def make_pdf(path, n_pages):
+    doc = fitz.open()
+    for i in range(n_pages):
+        doc.new_page(width=100 + i, height=100)
+    doc.save(path)
+    doc.close()
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, body=None, text=""):
+        self.status_code, self._body, self.text = status_code, body, text
+
+    def json(self):
+        return self._body
+
+
+def answer(*page_texts):
+    """What Vision returns for some images: full text per image, None for an image with no text."""
+    return FakeResponse(body={"responses": [
+        {"textAnnotations": [{"description": text}, {"description": "word"}]} if text is not None else {}
+        for text in page_texts]})
+
+
+class LinesFromTest(unittest.TestCase):
+    def test_full_text_becomes_lines(self):
+        response = {"textAnnotations": [{"description": "Bb Trumpet 2\n  Allegro \n\nmf\n"}, {"description": "Bb"}]}
+        self.assertEqual(ocr_vision.lines_from(response), ["Bb Trumpet 2", "Allegro", "mf"])
+
+    def test_no_text(self):
+        self.assertEqual(ocr_vision.lines_from({}), [])
+        self.assertEqual(ocr_vision.lines_from({"textAnnotations": []}), [])
+
+    def test_error_for_one_image(self):
+        with self.assertRaisesRegex(ocr_vision.VisionError, "Bad image"):
+            ocr_vision.lines_from({"error": {"code": 3, "message": "Bad image data"}})
+
+
+class AnnotateTest(unittest.TestCase):
+    def setUp(self):
+        self.post = mock.Mock(return_value=answer("Tuba", None))
+        patcher = mock.patch.object(ocr_vision, "session", return_value=mock.Mock(post=self.post))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_sends_images_and_returns_lines_per_image(self):
+        self.assertEqual(ocr_vision.annotate([b"png-1", b"png-2"]), [["Tuba"], []])
+        body = self.post.call_args.kwargs["json"]
+        self.assertEqual(len(body["requests"]), 2)
+        self.assertEqual(base64.b64decode(body["requests"][0]["image"]["content"]), b"png-1")
+        self.assertEqual(body["requests"][0]["features"], [{"type": "TEXT_DETECTION"}])
+
+    def test_http_error(self):
+        self.post.return_value = FakeResponse(403, text="Cloud Vision API has not been used in project")
+        with self.assertRaisesRegex(ocr_vision.VisionError, "HTTP 403.*has not been used"):
+            ocr_vision.annotate([b"png"])
+
+    def test_network_error(self):
+        self.post.side_effect = requests.ConnectionError("no route")
+        with self.assertRaisesRegex(ocr_vision.VisionError, "Could not reach Vision"):
+            ocr_vision.annotate([b"png"])
+
+    def test_missing_answers(self):
+        self.post.return_value = answer("Tuba")
+        with self.assertRaisesRegex(ocr_vision.VisionError, "1 of 2"):
+            ocr_vision.annotate([b"a", b"b"])
+
+
+class ReadPagesWithVisionTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.pdf = os.path.join(self.dir, "score.pdf")
+        make_pdf(self.pdf, 6)
+
+    def test_pages_are_read_a_few_per_request_and_previews_saved(self):
+        texts = iter([["Tuba"], [], ["Horn"], ["Horn"], ["Flute"], []])
+        calls = []
+
+        def fake_annotate(images):
+            calls.append(len(images))
+            for image in images:
+                self.assertTrue(image.startswith(b"\x89PNG"))
+            return [next(texts) for _ in images]
+
+        pages_dir = os.path.join(self.dir, "pages")
+        with mock.patch.object(ocr_vision, "BATCH", 4), mock.patch.object(ocr_vision, "annotate", side_effect=fake_annotate), \
+                mock.patch.object(ppt, "image_to_text", side_effect=AssertionError("EasyOCR must not be used")):
+            result = ppt.read_pages(self.pdf, pages_dir, engine="vision")
+        self.assertEqual(result, [["Tuba"], [], ["Horn"], ["Horn"], ["Flute"], []])
+        self.assertEqual(calls, [4, 2])
+        self.assertEqual(len(os.listdir(pages_dir)), 6)
+
+    def test_page_images_are_twice_the_page_size_in_grey(self):
+        with fitz.open(self.pdf) as doc:
+            pixmap = fitz.Pixmap(ocr_vision.page_image(doc.load_page(2)))
+        self.assertEqual((pixmap.width, pixmap.n), (204, 1))  # page 3 is 102 points wide
+
+    def test_max_pages(self):
+        with mock.patch.object(ocr_vision, "annotate", side_effect=lambda images: [[] for _ in images]) as annotate:
+            self.assertEqual(ppt.read_pages(self.pdf, max_pages=2, engine="vision"), [[], []])
+        self.assertEqual(annotate.call_count, 1)
+
+
+class EngineChoiceTest(unittest.TestCase):
+    def test_default_is_easyocr(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BPM_OCR", None)
+            self.assertEqual(ppt.ocr_engine(), "easyocr")
+
+    def test_vision_from_env(self):
+        with mock.patch.dict(os.environ, {"BPM_OCR": " Vision "}):
+            self.assertEqual(ppt.ocr_engine(), "vision")
+
+    def test_unknown_engine(self):
+        with mock.patch.dict(os.environ, {"BPM_OCR": "tesseract"}):
+            with self.assertRaisesRegex(ValueError, "tesseract"):
+                ppt.ocr_engine()
+
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import compare_ocr  # noqa: E402
+
+
+class CompareOcrTest(unittest.TestCase):
+    def test_pages_put_in_different_parts(self):
+        easy = ppt.propose_split([["Score"], ["Tuba"], ["Tuba - 2"], ["Horn"]])
+        vision = ppt.propose_split([["Score"], ["Tuba"], ["Horn"], ["Horn"]])
+        self.assertEqual(compare_ocr.differences({"easyocr": easy, "vision": vision}),
+                         [(3, {"easyocr": "Tuba", "vision": "Horn"})])
+        self.assertEqual(compare_ocr.differences({"easyocr": easy, "vision": easy}), [])
+
+    def test_summary(self):
+        proposal = ppt.propose_split([["Score"], ["Tuba"], ["Tuba"]])
+        self.assertEqual(compare_ocr.summary(proposal), ["Unlabelled pages (not saved): 1", "Tuba: 2-3"])
+
+    def test_runs_both_engines_and_saves_raw_text(self):
+        pdf = os.path.join(tempfile.mkdtemp(), "Song.pdf")
+        self.addCleanup(shutil.rmtree, os.path.dirname(pdf))
+        make_pdf(pdf, 2)
+        out = os.path.join(os.path.dirname(pdf), "out")
+        fake = {"easyocr": [["Tuba"], ["Tuba"]], "vision": [["Tuba"], ["Horn"]]}
+        with mock.patch.object(ppt, "read_pages", side_effect=lambda path, max_pages, engine: fake[engine]), \
+                mock.patch("sys.stdout") as stdout:
+            compare_ocr.main([pdf, "--save", out])
+        printed = "".join(call.args[0] for call in stdout.write.call_args_list)
+        self.assertIn("1 page(s) put in different parts", printed)
+        self.assertIn("page 2: easyocr -> Tuba; vision -> Horn", printed)
+        self.assertEqual(sorted(os.listdir(out)), ["Song.easyocr.json", "Song.vision.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()
