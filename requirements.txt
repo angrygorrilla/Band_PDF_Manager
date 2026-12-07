@@ -1,4 +1,4 @@
-# Backend dependencies, pinned to the versions tested with Python 3.10.
+# Backend dependencies, pinned to the versions tested with Python 3.14.
 # Install into a venv at the project root:  python -m venv .venv  then  .venv\Scripts\python -m pip install -r requirements.txt
 # These are what the container image installs. For the EasyOCR alternate route (BPM_OCR=easyocr) on a
 # development machine, install requirements-easyocr.txt instead: it adds EasyOCR and PyTorch.
@@ -23,7 +23,7 @@ google-auth-oauthlib==1.5.0
 pymupdf==1.28.2
 PyPDF2==3.0.1
 pillow==12.3.0
-numpy==2.2.6
+numpy==2.5.5
 
 # Production web server (the container runs the app with it; not used on Windows)
 gunicorn==23.0.0
