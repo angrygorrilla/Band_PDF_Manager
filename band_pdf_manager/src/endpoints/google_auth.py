@@ -27,10 +27,12 @@ os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 log = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-SECRETS_DIR = os.path.join(BASE_DIR, "secrets")
+SECRETS_DIR = os.environ.get("BPM_SECRETS_DIR", os.path.join(BASE_DIR, "secrets"))
 CLIENT_SECRETS_PATH = os.environ.get(
     "GOOGLE_CLIENT_SECRETS", os.path.join(SECRETS_DIR, "google_web_client.json"))
-TOKEN_KEY_PATH = os.path.join(SECRETS_DIR, "token_enc.key")
+# Set TOKEN_KEY_PATH where the key is a mounted secret (hosting): the key must then exist, because a key
+# made on the spot would be lost on restart, and with it every saved Drive connection.
+TOKEN_KEY_PATH = os.environ.get("TOKEN_KEY_PATH", os.path.join(SECRETS_DIR, "token_enc.key"))
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email", DRIVE_SCOPE]
@@ -63,6 +65,8 @@ def _fernet():
     key = os.environ.get("TOKEN_ENC_KEY")
     if not key:
         if not os.path.isfile(TOKEN_KEY_PATH):
+            if os.environ.get("TOKEN_KEY_PATH"):
+                raise GoogleConfigError(f"The token encryption key is missing: TOKEN_KEY_PATH is {TOKEN_KEY_PATH}")
             os.makedirs(SECRETS_DIR, exist_ok=True)
             with open(TOKEN_KEY_PATH, "wb") as f:
                 f.write(Fernet.generate_key())

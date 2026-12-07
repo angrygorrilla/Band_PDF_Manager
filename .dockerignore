@@ -1,0 +1,7 @@
+# Only what the image needs goes into the build: everything is left out, then these are let back in.
+# Secrets, the local database, work folders, PDFs and node_modules can never reach the image.
+*
+!requirements.txt
+!band_pdf_manager/src/endpoints/*.py
+!band_pdf_manager/vision_recordings/
+**/__pycache__

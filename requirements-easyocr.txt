@@ -1,0 +1,8 @@
+# The EasyOCR alternate route (BPM_OCR=easyocr): everything in requirements.txt, plus EasyOCR and PyTorch.
+# For a development machine only; the container image leaves these out (Google Cloud Vision is the OCR).
+#   .venv\Scripts\python -m pip install -r requirements-easyocr.txt
+-r requirements.txt
+
+# easyocr pulls in PyTorch; the CPU build is enough
+easyocr==1.7.2
+torch==2.14.1
