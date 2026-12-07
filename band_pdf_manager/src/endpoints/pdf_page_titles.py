@@ -122,7 +122,8 @@ def part_title(instrument, number):
 #a part number written straight after the instrument's name and any key:
 #"Trumpet in Bb 2", "Horn 3", "Horn2", "Trombone II"
 #in "Trumpet 1 - 2" the 2 after the dash is a page number, so only the number before it counts
-_part_number = re.compile(r"\s*(?:in\s+[a-g](?:b|#|♭|♯)?\s*)?(\d{1,2}|iv|i{1,3})\b")
+#"optional" or "opt." may come before the number: "Electric Bass (optional) 1"
+_part_number = re.compile(r"\s*(?:in\s+[a-g](?:b|#|♭|♯)?\s*)?(?:[(\[]?\s*opt(?:ional)?\.?\s*[)\]]?\s*)?(\d{1,2}|iv|i{1,3})\b")
 _roman = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
 
 #the part number of an instrument named on a page, as text ("2"), or None if no number is given
@@ -163,9 +164,13 @@ def assign_instruments(page_instrument_references):
 #takes a list of lists as input
 #outputs a list of lists for each instrument referenced on each page
 #each instrument name must stand alone: not part of a longer word ("horn" in "flugelhorn")
-#a trailing "s" (plurals) or a digit straight after ("Horn2") is still allowed
-_instrument_patterns=[(instrument,re.compile(r'(?<![a-z])'+re.escape(instrument)+r's?(?![a-z])'))
-                      for instrument in helpers.all_instruments]
+#a digit straight after ("Horn2") is still allowed
+#singular and plural both match: "horns", "basses", and "cymbal" for "cymbals"
+def name_pattern(instrument):
+    stem=instrument[:-1] if instrument.endswith('s') and not instrument.endswith('ss') else instrument
+    return re.compile(r'(?<![a-z])'+re.escape(stem)+r'(?:e?s)?(?![a-z])')
+
+_instrument_patterns=[(instrument,name_pattern(instrument)) for instrument in helpers.all_instruments]
 _instrument_pattern=dict(_instrument_patterns)
 
 #find the instruments named in one piece of text
