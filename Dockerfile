@@ -3,7 +3,7 @@
 #   docker build -t band-pdf-manager .
 # Run locally (see the plan for mounting secrets and Google credentials):
 #   docker run --rm -p 5002:8080 -v bpm-data:/var/bpm band-pdf-manager
-FROM python:3.10-slim
+FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

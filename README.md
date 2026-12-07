@@ -13,7 +13,7 @@ The app has a React frontend (Vite, port 5173) and a Flask API (port 5002). Peop
 ### What to install
 
 - Git
-- Python 3.10
+- Python 3.14
 - Node.js 22
 - [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (on Windows, run it as `gcloud.cmd` if PowerShell blocks `gcloud.ps1`)
 - Docker Desktop: only to run the API as a container (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md))
