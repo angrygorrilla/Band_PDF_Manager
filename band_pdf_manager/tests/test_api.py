@@ -164,7 +164,8 @@ class FakeDrive:
 
     def create_folder(self, service, name, parent_id, app_props):
         self.folders.append((name, parent_id, app_props))
-        return "job-folder-id"
+        # the first folder is the job's; instrument folders made inside it get ids of their own
+        return "job-folder-id" if len(self.folders) == 1 else f"folder-{name}"
 
     def upload_file(self, service, local_path, name, parent_id, app_props, mime="application/pdf"):
         with open(local_path, "rb") as f:
@@ -319,6 +320,30 @@ class SaveTaskTests(WorkerTestCase):
         ])
         self.assertEqual(db.get_job(job_id)["parts_count"], 4)
         self.assertEqual(db.get_job(job_id)["final_split"]["segments"][0]["name"], "Conductor's note")
+        # Trumpet 1 and 2 share a folder; parts of an instrument with one part stay in the score's folder
+        self.assertEqual(self.drive.folders[1:], [
+            ("Trumpet", "job-folder-id", {"bpm_kind": "instrument", "bpm_job_id": job_id})])
+        parents = {name: parent for name, parent, props, _ in self.drive.files if props["bpm_kind"] == "part"}
+        self.assertEqual(parents, {
+            "Hands of Mercy - Conductor's note.pdf": "job-folder-id",
+            "Hands of Mercy - Trumpet 1.pdf": "folder-Trumpet",
+            "Hands of Mercy - Trumpet 2.pdf": "folder-Trumpet",
+            "Hands of Mercy - french horn.pdf": "job-folder-id",
+        })
+
+    def test_every_part_of_an_instrument_with_several_is_numbered(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.save(job_id, [seg("Clarinet 2", 1, 2), seg("Clarinet", 3, 4), seg("clarinet 3", 5, 5),
+                                  seg("Tuba", 6, 6)])
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.uploaded_parts(), [
+            ("Hands of Mercy - Clarinet 2.pdf", "Clarinet 2", [0, 1]),
+            ("Hands of Mercy - Clarinet 1.pdf", "Clarinet 1", [2, 3]),
+            ("Hands of Mercy - clarinet 3.pdf", "clarinet 3", [4]),
+            ("Hands of Mercy - Tuba.pdf", "Tuba", [5]),
+        ])
+        self.assertEqual([name for name, _, _ in self.drive.folders], ["Hands of Mercy", "Clarinet"])
 
     def test_new_root_folder_id_is_saved(self):
         job_id = self.make_job()

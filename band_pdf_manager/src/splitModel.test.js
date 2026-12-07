@@ -4,10 +4,13 @@ import {
   formatPages,
   fromProposal,
   guessPartName,
+  instrumentFolders,
+  instrumentOf,
   isChanged,
   joinWithNext,
   moveBoundary,
   nameKey,
+  numberParts,
   previewFiles,
   rename,
   segmentColours,
@@ -187,8 +190,17 @@ describe("previewFiles", () => {
   it("joins parts with the same name, ignoring case, in page order", () => {
     const files = previewFiles(fromProposal([seg("Tuba", 1, 1), seg("Horn", 2, 2), seg(" TUBA ", 3, 4)]));
     expect(files).toEqual([
-      { name: "Tuba", pages: [1, 3, 4] },
-      { name: "Horn", pages: [2] },
+      { name: "Tuba", folder: null, pages: [1, 3, 4] },
+      { name: "Horn", folder: null, pages: [2] },
+    ]);
+  });
+
+  it("numbers every part of an instrument with several, and puts them in its folder", () => {
+    const files = previewFiles(fromProposal([seg("Trumpet", 1, 1), seg("Trumpet 2", 2, 2), seg("Tuba", 3, 3)]));
+    expect(files).toEqual([
+      { name: "Trumpet 1", folder: "Trumpet", pages: [1] },
+      { name: "Trumpet 2", folder: "Trumpet", pages: [2] },
+      { name: "Tuba", folder: null, pages: [3] },
     ]);
   });
 
@@ -200,6 +212,33 @@ describe("previewFiles", () => {
   it("skippedPages lists the pages not saved in any part", () => {
     expect(skippedPages(fromProposal([seg("Cover", 1, 2, true), seg("Tuba", 3, 4), seg("x", 5, 5, true)])))
       .toEqual([1, 2, 5]);
+  });
+});
+
+// the same cases as NumberPartsTest in tests/test_splits.py, so the preview matches what is saved
+describe("numberParts and instrumentFolders", () => {
+  it("splits a name into instrument and number", () => {
+    expect(instrumentOf("Trumpet 2")).toEqual({ instrument: "Trumpet", number: 2 });
+    expect(instrumentOf("Horn in F 12")).toEqual({ instrument: "Horn in F", number: 12 });
+    expect(instrumentOf("Tuba")).toEqual({ instrument: "Tuba", number: null });
+    expect(instrumentOf("Suite 2019")).toEqual({ instrument: "Suite 2019", number: null });
+    expect(instrumentOf("2")).toEqual({ instrument: "2", number: null });
+  });
+  it("leaves single parts alone", () => {
+    expect(numberParts(["Flute", "Tuba", "Horn 2"])).toEqual(["Flute", "Tuba", "Horn 2"]);
+  });
+  it("gives the part without a number the lowest free one", () => {
+    expect(numberParts(["Trumpet", "Trumpet 2"])).toEqual(["Trumpet 1", "Trumpet 2"]);
+    expect(numberParts(["Trumpet 1", "Trumpet", "Trumpet 3"])).toEqual(["Trumpet 1", "Trumpet 2", "Trumpet 3"]);
+    expect(numberParts(["Horn 1", "Horn 2", "Horn"])).toEqual(["Horn 1", "Horn 2", "Horn 3"]);
+  });
+  it("matches instruments ignoring case, and only whole names", () => {
+    expect(numberParts(["clarinet", "Clarinet 2"])).toEqual(["clarinet 1", "Clarinet 2"]);
+    expect(numberParts(["Clarinet", "Bass Clarinet 2"])).toEqual(["Clarinet", "Bass Clarinet 2"]);
+  });
+  it("makes folders only for instruments with several parts", () => {
+    expect(instrumentFolders(["Trumpet 1", "Flute", "trumpet 2", "Horn 2"])).toEqual(["Trumpet", null, "Trumpet", null]);
+    expect(instrumentFolders([])).toEqual([]);
   });
 });
 

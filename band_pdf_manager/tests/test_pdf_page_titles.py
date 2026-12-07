@@ -189,6 +189,17 @@ class ProposeSplitTest(unittest.TestCase):
         self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments],
                          [("Trumpet 1", 1, 2), ("Trumpet 2", 3, 4), ("Trumpet 3", 5, 5), ("Tuba", 6, 6)])
 
+    def test_first_part_without_a_number_is_numbered_when_others_are(self):
+        # first trumpet part headed just "Bb Trumpet", the second "Bb Trumpet 2"
+        page_text = [["Bb Trumpet"], ["Bb Trumpet 2"], ["Tuba"], ["Bb Trumpet"]]
+        segments = ppt.propose_split(page_text)["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments],
+                         [("Trumpet 1", 1, 1), ("Trumpet 2", 2, 2), ("Tuba", 3, 3), ("Trumpet 1", 4, 4)])
+
+    def test_unlabelled_pages_are_not_numbered(self):
+        segments = ppt.propose_split([["Allegro"], ["Tuba"]])["segments"]
+        self.assertEqual([s["name"] for s in segments], ["Unlabelled pages", "Tuba"])
+
     def test_page_without_a_number_continues_the_numbered_part(self):
         segments = ppt.propose_split([["Horn 2"], ["Horn"], ["Horn - 3"]])["segments"]
         self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments], [("Horn 2", 1, 3)])
