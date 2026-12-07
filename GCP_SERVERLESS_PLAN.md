@@ -1,0 +1,118 @@
+# Plan: Host Band PDF Manager on Google Cloud, Serverless
+
+_Written 2026-12-06. Builds on the librarian review step ([REVIEW_SPLIT_PLAN.md](REVIEW_SPLIT_PLAN.md))._
+
+## Goal
+
+Run the app on the internet for a handful of librarians, at close to $0 a month, with nothing to look after when nobody is using it. Expected use: 1 librarian, 2–3 scores a month.
+
+Google Cloud fits best: the app already depends on Google for Drive, Cloud Run takes the OCR container as it is, and Cloud Run allows long OCR runs (up to 60 minutes per request).
+
+## Target architecture
+
+```
+Browser ──► Firebase Hosting (React build)
+   │
+   ├──► Cloud Run "api" (Flask, small, no OCR libraries)
+   │        │  Firestore: jobs, Google accounts
+   │        │  Cloud Storage: score PDFs and page images while a job waits for review
+   │        └─► Cloud Tasks queue ──► Cloud Run "worker" (OCR, split, upload to Drive)
+   │
+   └──► Cloud Storage, directly (score upload through a signed URL)
+
+Cloud Scheduler (hourly) ──► api /internal/cleanup
+Secret Manager: Google OAuth client, token encryption key
+```
+
+| Today (one server) | On Google Cloud |
+|---|---|
+| Vite dev server | **Firebase Hosting** serves `npm run build` |
+| Flask on port 5002 | **Cloud Run service `api`**: gunicorn, 512 MiB, scales to zero |
+| In-memory queue + worker thread | **Cloud Tasks** queue calling **Cloud Run service `worker`** (`/tasks/read`, `/tasks/save`) |
+| SQLite file | **Firestore** (Native mode) |
+| `work/<job>/` on local disk | **Cloud Storage** bucket, `work/<job>/score.pdf` and `work/<job>/pages/<n>.png` |
+| Hourly cleanup thread | **Cloud Scheduler** calling `/internal/cleanup`, plus a bucket lifecycle rule |
+| Restart recovery (`recover_jobs`) | Cloud Tasks retries, plus the cleanup marking stuck jobs as failed |
+| `src/endpoints/secrets/` | **Secret Manager**, mounted as files |
+
+## Things that must change
+
+### 1. Uploads go straight to Cloud Storage
+Cloud Run rejects request bodies over **32 MiB**, but scanned scores can be larger (the app allows 100 MB today). So the upload becomes three steps:
+1. `POST /jobs` with the filename creates the job and returns a short-lived **signed upload URL**.
+2. The browser `PUT`s the PDF to that URL.
+3. `POST /jobs/<id>/uploaded` checks that the file is there and is a PDF, then queues the **read** task.
+
+The uploader shows the same progress as now. A job whose file never arrives is removed by the cleanup.
+
+### 2. Job storage moves behind a small interface
+`db.py` already has a narrow set of functions (`create_job`, `get_job`, `list_jobs`, `update_job` with `from_status`, the Google account functions, and the cleanup queries). Add a Firestore version with the same functions:
+- `update_job(..., from_status=...)` becomes a Firestore transaction, so "only one save" still holds.
+- `list_jobs` and the cleanup queries need two composite indexes (`auth0_sub` + `created_at`, `status` + `updated_at`).
+- `BPM_STORE=sqlite|firestore` picks one. **Local development keeps SQLite.**
+
+The work folder gets the same treatment: a `files` module with local-disk and Cloud Storage versions (save the score, save and read page images, delete a job's files).
+
+### 3. The queue becomes Cloud Tasks
+- `api` creates a task (`kind`, `job_id`) with an OIDC token for the worker's service account. `worker` only accepts calls from Cloud Tasks.
+- Cloud Tasks waits **up to 30 minutes** for an HTTP task. At 3–5 seconds a page, that covers scores of several hundred pages.
+- **Tasks can run twice** (a retry after a timeout). Both tasks start with a conditional status change (`queued → reading`, `splitting` claimed once), so a repeated task stops at once.
+- **2 attempts at most.** A job stuck in `reading`, `splitting` or `uploading` for over an hour is marked as failed by the cleanup, with the same message as a restart gives today.
+- `worker`: concurrency 1, 2 vCPU, 4 GiB, **maximum 2 instances**, which also caps the cost.
+
+### 4. The OCR container is built to start fast
+- Install PyTorch's **CPU-only** build. The default build pulls in GPU libraries and makes the image several GB bigger.
+- **Bake the EasyOCR model files into the image.** Otherwise every cold start downloads them.
+- The first score after a quiet spell still waits roughly 20–60 seconds while the container and model load. That is acceptable because reading runs in the background.
+
+### 5. Cleanup
+- Cloud Scheduler calls `/internal/cleanup` hourly with an OIDC token. It expires review jobs after 14 days and fails stuck jobs, as now.
+- A bucket **lifecycle rule deletes anything under `work/` older than 15 days**, so files left by a lost task can't pile up.
+
+### 6. Configuration and secrets
+- The frontend already reads `VITE_API_BASE` and `VITE_GOOGLE_CLIENT_ID`. Move the Auth0 domain and client ID in `main.jsx` to env too.
+- The backend already reads `FRONTEND_ORIGINS`, `BPM_DB_PATH` and `GOOGLE_CLIENT_SECRETS`. Add `TOKEN_KEY_PATH`, `BPM_STORE`, the bucket name, the queue name and the worker URL.
+- Secret Manager holds `google_web_client.json` and `token_enc.key`, mounted as files into `api` and `worker`.
+- **The current encryption key must not be reused.** Production gets a new key, and you connect Drive once again there. No data needs moving from the local database.
+
+### 7. Outside Google Cloud
+- **Auth0:** add the production URL to the allowed callback, logout and web origins.
+- **Google OAuth client:** add the production URL to the authorised JavaScript origins (the popup code flow needs it).
+- **Publish the OAuth app.** In Testing mode, Drive access expires every 7 days. `drive.file` is a non-sensitive scope, so publishing needs brand verification only, not a security assessment.
+
+## Cost (one librarian, 2–3 scores a month)
+
+Prices are from memory as of 2026: check the pricing pages before relying on them.
+
+| Service | Use | Monthly |
+|---|---|---|
+| Firebase Hosting | a few MB | $0 |
+| Cloud Run (api + worker) | ~1,500 GiB-seconds for OCR; free tier is 360,000 | $0 |
+| Firestore | a few hundred reads and writes | $0 |
+| Cloud Storage | well under 1 GB, in a free-tier US region | $0 |
+| Cloud Tasks, Cloud Scheduler | under 100 tasks, 1 job (3 are free) | $0 |
+| Secret Manager | 2 secrets | $0 |
+| Artifact Registry | ~1.5–3 GB of images; 0.5 GB is free | ~$0.10–0.30 |
+| Optional custom domain | | ~$1 |
+
+**Guard rails:** a **$5 budget alert** on the billing account, maximum instances set on both Cloud Run services, and only the latest two images kept in Artifact Registry.
+
+Region: **us-east1** or **us-central1**, where the free tiers for Cloud Run and Cloud Storage apply.
+
+## Steps
+
+| Step | Contents | Done when |
+|---|---|---|
+| **G1 · Containers, still local** | Dockerfiles for `api` (no torch) and `worker` (CPU torch, model files baked in), gunicorn, all settings from env, `TOKEN_KEY_PATH` | Both containers run locally with Docker against SQLite and local disk, and the full flow works as it does now |
+| **G2 · Storage interfaces** | `db` and `files` with a local version and a Google Cloud version; Firestore indexes; tests run against the Firestore emulator and a fake bucket | All current tests pass with each version |
+| **G3 · Direct uploads** | Signed upload URL, `POST /jobs/<id>/uploaded`, uploader changes, removal of uploads that never arrive | An upload over 32 MiB works locally against a real bucket |
+| **G4 · Cloud Tasks and cleanup** | Worker HTTP endpoints with OIDC checks, task creation, runs that are safe to repeat, cleanup endpoint, stuck-job sweep | A repeated task does nothing, and a killed worker leaves a failed job, not a stuck one |
+| **G5 · Deploy** | Project, APIs, service accounts with only the roles they need, Secret Manager, bucket and lifecycle rule, queue, scheduler, Firebase Hosting, Auth0 and OAuth URLs, budget alert, a `deploy` script | A real score goes from upload through review to Drive on the production URL |
+| **G6 · Optional: Cloud Vision** | Try Google Cloud Vision for the text instead of EasyOCR, on the same real scores | Decide on the results: Vision would shrink the worker to a small container with no slow start, and stays free under 1,000 pages a month |
+
+## Open questions for you
+
+1. **Region:** us-east1 or us-central1? Both are in the free tier; pick the one closer to you.
+2. **Custom domain,** or the free `*.web.app` and `*.run.app` addresses to begin with? Recommendation: the free addresses first.
+3. **Deploying:** a `deploy` script you run, or automatic deploys from GitHub on merge to `main`? Recommendation: the script first, GitHub Actions later.
+4. **Cloud Vision (G6):** try it before G1? If it reads the scores as well as EasyOCR, the worker gets much simpler, and G1's OCR container work mostly goes away.
