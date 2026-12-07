@@ -234,3 +234,18 @@ def release_vision_pages(month, pages):
     """Give back pages reserved but never sent (Vision failed part way through a score)."""
     with closing(_connect()) as conn, conn:
         conn.execute("UPDATE vision_usage SET pages = MAX(0, pages - ?) WHERE month = ?", (pages, month))
+
+# Which store: "sqlite" (the default; this file) or "firestore" (db_firestore.py, for the hosted app).
+# With firestore, the public functions above are replaced by db_firestore's, so callers never change.
+STORES = ("sqlite", "firestore")
+PUBLIC_FUNCTIONS = ("get_google_account", "upsert_google_account", "set_root_folder_id", "delete_google_account",
+                    "create_job", "get_job", "list_jobs", "update_job", "job_ids_with_status",
+                    "review_jobs_older_than", "fail_unfinished_jobs", "vision_pages_used", "reserve_vision_pages",
+                    "release_vision_pages")
+STORE = os.environ.get("BPM_STORE", "sqlite").strip().lower()
+if STORE not in STORES:
+    raise ValueError(f"BPM_STORE must be one of {', '.join(STORES)}, not {STORE!r}")
+if STORE == "firestore":
+    import db_firestore
+
+    globals().update({name: getattr(db_firestore, name) for name in PUBLIC_FUNCTIONS})

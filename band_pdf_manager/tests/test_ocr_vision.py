@@ -92,8 +92,9 @@ def use_temp_db_and_no_metric(test):
     tmp = tempfile.mkdtemp()
     test.addCleanup(shutil.rmtree, tmp)
     test.reported = []
-    for patcher in [mock.patch.object(db, "DB_PATH", os.path.join(tmp, "test.sqlite3")),
-                    mock.patch.object(ocr_vision.usage_metric, "report", side_effect=test.reported.append),
+    from fresh_store import use_fresh_store
+    use_fresh_store(test, os.path.join(tmp, "test.sqlite3"))
+    for patcher in [mock.patch.object(ocr_vision.usage_metric, "report", side_effect=test.reported.append),
                     mock.patch.object(ocr_vision, "this_month", return_value="2026-12")]:
         patcher.start()
         test.addCleanup(patcher.stop)

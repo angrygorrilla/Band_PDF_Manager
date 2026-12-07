@@ -1,8 +1,8 @@
 """Flask API: upload a full score, let the librarian check how it splits into parts, then put the parts in their Google Drive."""
+import io
 import logging
 import os
 import re
-import shutil
 import threading
 from datetime import datetime, timedelta, timezone
 from queue import Queue
@@ -15,6 +15,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 import db
 import drive_client
 import google_auth
+import job_files
 import splits
 from auth import register_auth_error_handler, requires_auth
 from google_auth import google_bp
@@ -22,12 +23,10 @@ from google_auth import google_bp
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
 
-# All paths are relative to this file, so the server works from any cwd.
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-# per-job scratch folders, kept while a job waits for review
-WORK_DIR = os.environ.get("BPM_WORK_DIR", os.path.join(BASE_DIR, "work"))
-SCORE_NAME = "score.pdf"  # local name of the uploaded pdf inside its job folder
-PAGES_DIR = "pages"  # page images for the review screen, inside the job folder
+# a job's score and page images are kept (job_files.py: on this machine, or in Cloud Storage) while it
+# waits for review, and deleted once it is saved or has failed
+SCORE_NAME = job_files.SCORE_NAME
+PAGES_DIR = job_files.PAGES_DIR
 
 # the worker's two kinds of task
 READ = "read"  # OCR the score and propose a split, then wait for the librarian
@@ -74,10 +73,6 @@ def score_title(filename):
 #Drive name for one part, eg. "Hands of Mercy - Tuba.pdf"; name is the part name the librarian approved
 def part_name(title, name):
     return f"{title} - {name}.pdf"
-
-
-def job_dir_for(job_id):
-    return os.path.join(WORK_DIR, job_id)
 
 
 class JobError(Exception):
@@ -145,10 +140,10 @@ def upload_to_drive(job, pdf_path, parts):
 
 #step 1: read the score with OCR and propose a split for the librarian to check
 def read_job(job):
-    job_dir = job_dir_for(job["id"])
     db.update_job(job["id"], "reading")
     try:
-        page_texts = read_pages(os.path.join(job_dir, SCORE_NAME), os.path.join(job_dir, PAGES_DIR))
+        with job_files.current().workspace(job["id"]) as work:
+            page_texts = read_pages(os.path.join(work, SCORE_NAME), os.path.join(work, PAGES_DIR))
         proposal = propose_split(page_texts)
     except Exception as e:
         # an OCR service that failed (eg. Cloud Vision) says so, rather than blaming the PDF
@@ -162,21 +157,21 @@ def read_job(job):
 
 #step 2: split the score the way the librarian approved and upload the parts
 def save_job(job):
-    job_dir = job_dir_for(job["id"])
-    pdf_path = os.path.join(job_dir, SCORE_NAME)
     files = splits.split_to_files(job["final_split"]["segments"])
-    try:
-        parts = split_pdf(pdf_path, files, os.path.join(job_dir, "parts"))
-    except Exception as e:
-        raise JobError("Could not split this PDF. Upload it again.") from e
+    with job_files.current().workspace(job["id"]) as work:
+        pdf_path = os.path.join(work, SCORE_NAME)
+        try:
+            parts = split_pdf(pdf_path, files, os.path.join(work, "parts"))
+        except Exception as e:
+            raise JobError("Could not split this PDF. Upload it again.") from e
 
-    db.update_job(job["id"], "uploading", parts_count=len(parts))
-    try:
-        folder_id = upload_to_drive(job, pdf_path, parts)
-    except JobError:
-        raise
-    except Exception as e:
-        raise JobError("Could not upload the parts to Google Drive. Try again later.") from e
+        db.update_job(job["id"], "uploading", parts_count=len(parts))
+        try:
+            folder_id = upload_to_drive(job, pdf_path, parts)
+        except JobError:
+            raise
+        except Exception as e:
+            raise JobError("Could not upload the parts to Google Drive. Try again later.") from e
 
     db.update_job(job["id"], "done", drive_folder_id=folder_id)
     log.info("job %s done: %d parts -> folder %s", job["id"], len(parts), folder_id)
@@ -205,7 +200,10 @@ def run_task(kind, job_id):
             log.exception("could not record the failure of job %s", job_id)
     finally:
         if not keep_folder:
-            shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+            try:
+                job_files.current().delete(job_id)
+            except Exception:
+                log.exception("could not delete the files of job %s", job_id)
 
 
 #simple queue for now; each item is (kind, job_id)
@@ -226,27 +224,26 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
-#review jobs nobody checked in time are expired, and folders no job needs any more are deleted
+#review jobs nobody checked in time are expired, and files no job needs any more are deleted
 def clean_up_work():
+    files = job_files.current()
     cutoff = (datetime.now(timezone.utc) - REVIEW_EXPIRY).isoformat()
     expired = 0
     for job_id in db.review_jobs_older_than(cutoff):
         if db.update_job(job_id, "expired", from_status="review", error=EXPIRED_MESSAGE):
-            shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+            files.delete(job_id)
             expired += 1
     if expired:
         log.info("expired %d job(s) that were not checked within %d days", expired, REVIEW_EXPIRY.days)
 
-    if not os.path.isdir(WORK_DIR):
-        return
-    # list the folders before asking which jobs need them: an upload creates its job before its folder,
-    # so a folder made after the listing is never deleted by mistake
-    folders = os.listdir(WORK_DIR)
+    # list the files before asking which jobs need them: an upload creates its job before its files,
+    # so files saved after the listing are never deleted by mistake
+    with_files = files.job_ids()
     needed = db.job_ids_with_status("review", *db.UNFINISHED_STATUSES)
-    for name in folders:
-        if name not in needed:
-            log.info("deleting leftover work folder %s", name)
-            shutil.rmtree(os.path.join(WORK_DIR, name), ignore_errors=True)
+    for job_id in with_files:
+        if job_id not in needed:
+            log.info("deleting the leftover files of job %s", job_id)
+            files.delete(job_id)
 
 
 #run clean_up_work every hour in the background until `stop` (by default cleanup_stop) is set
@@ -399,10 +396,10 @@ def get_page_image(job_id, page):
         return not_found()
     if job["status"] != "review":
         return not_in_review(job)
-    path = os.path.join(job_dir_for(job_id), PAGES_DIR, f"{page}.png")
-    if not 1 <= page <= (job["page_count"] or 0) or not os.path.isfile(path):
+    image = job_files.current().read_page(job_id, page) if 1 <= page <= (job["page_count"] or 0) else None
+    if image is None:
         return jsonify({"code": "not_found", "description": "Page not found"}), 404
-    response = send_file(path, mimetype="image/png", max_age=3600)
+    response = send_file(io.BytesIO(image), mimetype="image/png", max_age=3600)
     response.cache_control.public = False
     response.cache_control.private = True
     return response
@@ -439,7 +436,7 @@ def cancel_job(job_id):
         return not_found()
     if not db.update_job(job_id, "cancelled", from_status="review"):
         return not_in_review(db.get_job(job_id))
-    shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+    job_files.current().delete(job_id)
     return jsonify(job_json(db.get_job(job_id)))
 
 
@@ -460,9 +457,7 @@ def upload_file():
                         "description": "Connect Google Drive before uploading"}), 409
 
     job_id = db.create_job(g.auth0_sub, filename)
-    job_dir = job_dir_for(job_id)
-    os.makedirs(job_dir, exist_ok=True)
-    file.save(os.path.join(job_dir, SCORE_NAME))
+    job_files.current().save_score(job_id, file)
     data_queue.put((READ, job_id))
     return jsonify(job_json(db.get_job(job_id))), 202
 
