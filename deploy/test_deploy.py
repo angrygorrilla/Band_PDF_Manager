@@ -1,0 +1,113 @@
+"""Checks the commands deploy.py would run, without running any (plan step G5).
+
+Run from the repository root: .venv\\Scripts\\python -m unittest discover -s deploy
+"""
+import contextlib
+import io
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import deploy  # noqa: E402
+
+
+def plan(*argv):
+    with contextlib.redirect_stdout(io.StringIO()):
+        runner = deploy.main([*argv, "--dry-run", "--tag", "abc123"])
+    return runner.commands
+
+
+def find(commands, *words):
+    return [c for c in commands if all(w in c for w in words)]
+
+
+def flag(command, name):
+    return next(a.split("=", 1)[1] for a in command if a.startswith(name + "="))
+
+
+class SetupTest(unittest.TestCase):
+    def setUp(self):
+        self.commands = plan("setup", "--project", "p1")
+
+    def test_everything_is_in_the_project(self):
+        for command in self.commands:
+            if command[0] == "gcloud" and command[1] != "projects":
+                self.assertIn("p1", command[command.index("--project") + 1:], command)
+
+    def test_service_accounts_and_roles(self):
+        self.assertEqual(len(find(self.commands, "service-accounts", "create")), 2)
+        api = "serviceAccount:bpm-api@p1.iam.gserviceaccount.com"
+        roles = {c[c.index("--role") + 1] for c in self.commands if api in c}
+        self.assertTrue({"roles/datastore.user", "roles/cloudtasks.enqueuer", "roles/storage.objectAdmin",
+                         "roles/iam.serviceAccountTokenCreator", "roles/iam.serviceAccountUser",
+                         "roles/secretmanager.secretAccessor"} <= roles)
+        token_creator = find(self.commands, "roles/iam.serviceAccountTokenCreator")[0]
+        self.assertIn("bpm-api@p1.iam.gserviceaccount.com", token_creator[:5])  # on itself, to sign upload URLs
+
+    def test_bucket_and_indexes(self):
+        self.assertTrue(find(self.commands, "buckets", "create", "gs://p1-jobs", "--public-access-prevention"))
+        self.assertEqual(len(find(self.commands, "indexes", "composite", "create")), 2)
+
+    def test_secrets_are_never_on_the_command_line(self):
+        creates = find(self.commands, "secrets", "create")
+        self.assertEqual({c[3] for c in creates}, {"bpm-google-client", "bpm-token-key"})
+        for c in creates:
+            self.assertIn("--data-file=-", c)
+
+    def test_queue_tries_twice(self):
+        queue = find(self.commands, "tasks", "queues", "create")[0]
+        self.assertIn("--max-attempts=2", queue)
+
+
+class DeployTest(unittest.TestCase):
+    def setUp(self):
+        self.commands = plan("deploy", "--project", "p1")
+
+    def test_image_is_built_and_pushed(self):
+        image = "us-east1-docker.pkg.dev/p1/bpm/api:abc123"
+        self.assertEqual(find(self.commands, "docker", "build")[0][3], image)
+        self.assertTrue(find(self.commands, "docker", "push", image))
+
+    def test_cloud_run_settings(self):
+        run = find(self.commands, "run", "deploy")[0]
+        self.assertEqual(flag(run, "--service-account"), "bpm-api@p1.iam.gserviceaccount.com")
+        self.assertEqual(flag(run, "--timeout"), "1800")
+        self.assertEqual(flag(run, "--max-instances"), "2")
+        env = dict(pair.split("=", 1) for pair in flag(run, "--set-env-vars")[len("^|^"):].split("|"))
+        self.assertEqual(env["BPM_STORE"], "firestore")
+        self.assertEqual(env["BPM_FILES"], "gcs")
+        self.assertEqual(env["BPM_BUCKET"], "p1-jobs")
+        self.assertEqual(env["BPM_QUEUE"], "cloudtasks")
+        self.assertEqual(env["BPM_TASKS_QUEUE"], "projects/p1/locations/us-east1/queues/bpm-tasks")
+        self.assertEqual(env["BPM_TASKS_INVOKER"], "bpm-tasks@p1.iam.gserviceaccount.com")
+        self.assertEqual(env["BPM_VISION_MODE"], "live")
+        self.assertEqual(env["FRONTEND_ORIGINS"], "https://p1.web.app,https://p1.firebaseapp.com")
+        secrets = flag(run, "--set-secrets")
+        self.assertIn(env["TOKEN_KEY_PATH"] + "=bpm-token-key:latest", secrets)
+        self.assertIn(env["GOOGLE_CLIENT_SECRETS"] + "=bpm-google-client:latest", secrets)
+        # Cloud Run mounts each secret in its own folder
+        self.assertNotEqual(os.path.dirname(env["TOKEN_KEY_PATH"]), os.path.dirname(env["GOOGLE_CLIENT_SECRETS"]))
+
+    def test_service_url_and_schedule_follow_the_deploy(self):
+        order = [" ".join(c[:4]) for c in self.commands]
+        self.assertLess(order.index("gcloud run deploy api"), order.index("gcloud run services update"))
+        update = find(self.commands, "run", "services", "update")[0]
+        self.assertTrue(flag(update, "--update-env-vars").startswith("BPM_SERVICE_URL=https://"))
+        job = find(self.commands, "scheduler", "jobs", "create")[0]
+        self.assertEqual(flag(job, "--schedule"), "0 * * * *")
+        self.assertTrue(flag(job, "--uri").endswith("/internal/cleanup"))
+        self.assertEqual(flag(job, "--oidc-service-account-email"), "bpm-tasks@p1.iam.gserviceaccount.com")
+
+    def test_frontend_last(self):
+        self.assertEqual(self.commands[-1][:4], ["npx", "--yes", "firebase-tools", "deploy"])
+        self.assertIn(["npm", "--prefix", "band_pdf_manager", "run", "build"], self.commands)
+
+    def test_test_mode_uses_recordings(self):
+        run = find(plan("deploy", "--project", "p1", "--test-mode"), "run", "deploy")[0]
+        self.assertIn("BPM_VISION_MODE=recorded", flag(run, "--set-env-vars"))
+
+
+if __name__ == "__main__":
+    unittest.main()
