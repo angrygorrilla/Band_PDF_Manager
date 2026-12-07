@@ -8,6 +8,13 @@ Run the app on the internet for a handful of librarians, at close to $0 a month,
 
 Google Cloud fits best: the app already depends on Google for Drive, Cloud Run takes the OCR container as it is, and Cloud Run allows long OCR runs (up to 60 minutes per request).
 
+## Decisions (2026-12-06)
+
+- **Region:** us-east1.
+- **Addresses:** the free `*.web.app` and `*.run.app` ones for now. A custom domain can come later.
+- **Deploying:** a `deploy` script run by hand.
+- **Cloud Vision first (G0).** Try Google Cloud Vision for the text before building anything else. If it reads real scores as well as EasyOCR, PyTorch and EasyOCR leave the app, and the architecture below gets simpler: see [If Vision is adopted](#if-vision-is-adopted).
+
 ## Target architecture
 
 ```
@@ -34,6 +41,15 @@ Secret Manager: Google OAuth client, token encryption key
 | Hourly cleanup thread | **Cloud Scheduler** calling `/internal/cleanup`, plus a bucket lifecycle rule |
 | Restart recovery (`recover_jobs`) | Cloud Tasks retries, plus the cleanup marking stuck jobs as failed |
 | `src/endpoints/secrets/` | **Secret Manager**, mounted as files |
+
+### If Vision is adopted
+
+Reading a page becomes one HTTP call to Vision, so the worker no longer needs PyTorch, EasyOCR or a large container:
+- **One small container image and one Cloud Run service.** The worker routes (`/tasks/read`, `/tasks/save`) live in the `api` service, and Cloud Tasks calls that same service. There is no `worker` service.
+- No model to load, so no slow first start. A 30-page score reads in well under a minute.
+- Section 4 below (building a fast-starting OCR container) is no longer needed.
+- Cloud Tasks stays: reading still takes longer than a browser should wait, and it keeps retries and the "only once" rules in one place.
+- The service account needs access to the Vision API. Nothing else changes.
 
 ## Things that must change
 
@@ -92,27 +108,21 @@ Prices are from memory as of 2026: check the pricing pages before relying on the
 | Cloud Storage | well under 1 GB, in a free-tier US region | $0 |
 | Cloud Tasks, Cloud Scheduler | under 100 tasks, 1 job (3 are free) | $0 |
 | Secret Manager | 2 secrets | $0 |
-| Artifact Registry | ~1.5–3 GB of images; 0.5 GB is free | ~$0.10–0.30 |
+| Artifact Registry | ~1.5–3 GB of images with EasyOCR, ~0.2 GB with Vision; 0.5 GB is free | $0 with Vision, ~$0.10–0.30 without |
+| Cloud Vision (if adopted) | ~90 pages; the first 1,000 a month are free, then $1.50 per 1,000 | $0 |
 | Optional custom domain | | ~$1 |
 
 **Guard rails:** a **$5 budget alert** on the billing account, maximum instances set on both Cloud Run services, and only the latest two images kept in Artifact Registry.
 
-Region: **us-east1** or **us-central1**, where the free tiers for Cloud Run and Cloud Storage apply.
+Region: **us-east1**, where the free tiers for Cloud Run and Cloud Storage apply.
 
 ## Steps
 
 | Step | Contents | Done when |
 |---|---|---|
-| **G1 · Containers, still local** | Dockerfiles for `api` (no torch) and `worker` (CPU torch, model files baked in), gunicorn, all settings from env, `TOKEN_KEY_PATH` | Both containers run locally with Docker against SQLite and local disk, and the full flow works as it does now |
+| **G0 · Try Cloud Vision** | A Vision reader beside EasyOCR, picked by `BPM_OCR=easyocr\|vision`; a script that reads one score both ways and shows where the proposed splits differ; a Google Cloud project in us-east1 with the Vision API on | Both readers compared on 3–5 real scores. Adopt Vision if its proposals are at least as good; then remove EasyOCR and PyTorch, and follow [If Vision is adopted](#if-vision-is-adopted) in G1–G5 |
+| **G1 · Containers, still local** | With Vision: one Dockerfile, no torch. Without: Dockerfiles for `api` (no torch) and `worker` (CPU torch, model files baked in). Gunicorn, all settings from env, `TOKEN_KEY_PATH` | The containers run locally with Docker against SQLite and local disk, and the full flow works as it does now |
 | **G2 · Storage interfaces** | `db` and `files` with a local version and a Google Cloud version; Firestore indexes; tests run against the Firestore emulator and a fake bucket | All current tests pass with each version |
 | **G3 · Direct uploads** | Signed upload URL, `POST /jobs/<id>/uploaded`, uploader changes, removal of uploads that never arrive | An upload over 32 MiB works locally against a real bucket |
 | **G4 · Cloud Tasks and cleanup** | Worker HTTP endpoints with OIDC checks, task creation, runs that are safe to repeat, cleanup endpoint, stuck-job sweep | A repeated task does nothing, and a killed worker leaves a failed job, not a stuck one |
 | **G5 · Deploy** | Project, APIs, service accounts with only the roles they need, Secret Manager, bucket and lifecycle rule, queue, scheduler, Firebase Hosting, Auth0 and OAuth URLs, budget alert, a `deploy` script | A real score goes from upload through review to Drive on the production URL |
-| **G6 · Optional: Cloud Vision** | Try Google Cloud Vision for the text instead of EasyOCR, on the same real scores | Decide on the results: Vision would shrink the worker to a small container with no slow start, and stays free under 1,000 pages a month |
-
-## Open questions for you
-
-1. **Region:** us-east1 or us-central1? Both are in the free tier; pick the one closer to you.
-2. **Custom domain,** or the free `*.web.app` and `*.run.app` addresses to begin with? Recommendation: the free addresses first.
-3. **Deploying:** a `deploy` script you run, or automatic deploys from GitHub on merge to `main`? Recommendation: the script first, GitHub Actions later.
-4. **Cloud Vision (G6):** try it before G1? If it reads the scores as well as EasyOCR, the worker gets much simpler, and G1's OCR container work mostly goes away.
