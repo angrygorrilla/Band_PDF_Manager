@@ -467,6 +467,9 @@ def upload_file():
 
 
 if __name__ == '__main__':
+    import dev_config
+    for name, value in dev_config.load().items():
+        log.warning('development setting from config/development.env: %s=%s', name, value)
     recover_jobs()
     start_worker()
     start_cleanup()

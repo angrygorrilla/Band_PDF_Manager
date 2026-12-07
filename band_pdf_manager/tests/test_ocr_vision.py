@@ -290,3 +290,100 @@ class CompareOcrTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import record_vision  # noqa: E402
+import dev_config  # noqa: E402
+
+
+class RecordedModeTest(unittest.TestCase):
+    """BPM_VISION_MODE=recorded answers from recordings, sends nothing to Google and uses none of the quota."""
+
+    def setUp(self):
+        self.db = use_temp_db_and_no_metric(self)
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.pdf = os.path.join(self.dir, "score.pdf")
+        make_pdf(self.pdf, 5)
+        recording = record_vision.record(self.pdf, [["Flute 1", "Allegro"], [], ["Tuba"], ["Horn in F 2"], ["Tuba"]])
+        self.recordings = os.path.join(self.dir, "recordings")
+        os.makedirs(self.recordings)
+        with open(os.path.join(self.recordings, "score.json"), "w", encoding="utf-8") as f:
+            import json
+            json.dump(recording, f)
+        for patcher in [mock.patch.dict(os.environ, {"BPM_VISION_MODE": "recorded"}),
+                        mock.patch.object(ocr_vision, "RECORDINGS_DIR", self.recordings),
+                        mock.patch.dict(ocr_vision._recorded_sessions, clear=True),
+                        mock.patch.object(ocr_vision, "session", side_effect=AssertionError("must not call Google"))]:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_answers_as_recorded(self):
+        self.assertEqual(ppt.read_pages(self.pdf, engine="vision"),
+                         [["Flute 1", "Allegro"], [], ["Tuba"], ["Horn in F 2"], ["Tuba"]])
+
+    def test_uses_no_quota_and_reports_nothing(self):
+        ppt.read_pages(self.pdf, engine="vision")
+        self.assertEqual(self.db.vision_pages_used("2026-12"), 0)
+        self.assertEqual(self.reported, [])
+
+    def test_a_score_not_recorded_says_so(self):
+        other = os.path.join(self.dir, "other.pdf")
+        doc = fitz.open()
+        doc.new_page(width=300, height=300).insert_text((10, 50), "Not recorded")
+        doc.save(other)
+        doc.close()
+        with self.assertRaises(ocr_vision.RecordingMissing) as caught:
+            ppt.read_pages(other, engine="vision")
+        self.assertIn("Test mode", caught.exception.user_message)
+
+    def test_the_test_scores_are_recorded(self):
+        answers = ocr_vision.RecordedSession(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                                                          "vision_recordings")).answers
+        self.assertEqual(len(answers), 31 + 27 + 48)
+
+
+class VisionModeTest(unittest.TestCase):
+    def test_live_by_default(self):
+        with mock.patch.dict(os.environ, clear=True):
+            self.assertEqual(ocr_vision.vision_mode(), "live")
+            self.assertFalse(ocr_vision.recorded())
+
+    def test_recorded(self):
+        with mock.patch.dict(os.environ, {"BPM_VISION_MODE": " Recorded "}):
+            self.assertTrue(ocr_vision.recorded())
+
+    def test_unknown_mode(self):
+        with mock.patch.dict(os.environ, {"BPM_VISION_MODE": "mock"}), self.assertRaises(ValueError):
+            ocr_vision.vision_mode()
+
+
+class DevConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.path = os.path.join(self.dir, "development.env")
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("# a comment\n\nBPM_TEST_A=one\nBPM_TEST_B = \"two\"\nnot a setting\n")
+
+    def test_sets_what_the_environment_does_not(self):
+        with mock.patch.dict(os.environ, {"BPM_TEST_B": "mine"}):
+            self.assertEqual(dev_config.load(self.path), {"BPM_TEST_A": "one"})
+            self.assertEqual((os.environ["BPM_TEST_A"], os.environ["BPM_TEST_B"]), ("one", "mine"))
+
+    def test_missing_file(self):
+        self.assertEqual(dev_config.load(os.path.join(self.dir, "none.env")), {})
+
+    def test_the_development_file_turns_on_recorded_mode(self):
+        with mock.patch.dict(os.environ, clear=True):
+            dev_config.load()
+            self.assertTrue(ocr_vision.recorded())
+
+
+def setUpModule():
+    # the live-mode tests above expect the default, whatever the shell running them has set
+    patcher = mock.patch.dict(os.environ)
+    patcher.start()
+    os.environ.pop("BPM_VISION_MODE", None)
+    unittest.addModuleCleanup(patcher.stop)

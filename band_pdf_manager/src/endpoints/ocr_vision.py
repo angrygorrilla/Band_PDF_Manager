@@ -6,8 +6,16 @@ as an alternate route (BPM_OCR=easyocr). Chosen in plan step G0 of GCP_SERVERLES
 Credentials come from Application Default Credentials: on Cloud Run, the service's account; on a
 development machine, `gcloud auth application-default login` with a quota project set
 (`gcloud auth application-default set-quota-project <project>`), or GOOGLE_APPLICATION_CREDENTIALS.
+
+Recorded mode, for development and testing: with BPM_VISION_MODE=recorded, Vision's answers come from
+answers recorded earlier for the test scores (band_pdf_manager/vision_recordings/), so nothing is sent to
+Google and none of the monthly quota is used. Unset, or "live", calls the real API: that is the default,
+and what hosting uses. The local dev server turns recorded mode on from config/development.env.
 """
 import base64
+import glob
+import hashlib
+import json
 import os
 
 import fitz
@@ -23,6 +31,73 @@ class VisionError(Exception):
     """Vision could not read a page. user_message is safe to show the librarian."""
 
     user_message = "Google Cloud Vision could not read the pages. Try again later."
+
+
+VISION_MODES = ("live", "recorded")
+RECORDINGS_DIR = os.environ.get("BPM_VISION_RECORDINGS", os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "vision_recordings")))
+
+
+def vision_mode():
+    """"live" (the default: the real API) or "recorded" (answers recorded for the test scores)."""
+    mode = os.environ.get("BPM_VISION_MODE", "live").strip().lower()
+    if mode not in VISION_MODES:
+        raise ValueError(f"BPM_VISION_MODE must be one of {', '.join(VISION_MODES)}, not {mode!r}")
+    return mode
+
+
+def recorded():
+    return vision_mode() == "recorded"
+
+
+class RecordingMissing(VisionError):
+    user_message = ("Test mode: Google Cloud Vision answers are recorded only for the test scores, and this "
+                    "score is not one of them. To read it for real, set BPM_VISION_MODE=live.")
+
+
+def image_key(image):
+    """What a recorded answer is filed under: the SHA-256 of the page image sent to Vision."""
+    return hashlib.sha256(image).hexdigest()
+
+
+class _Response:
+    def __init__(self, status_code, body):
+        self.status_code, self._body = status_code, body
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+
+class RecordedSession:
+    """Answers Vision requests from recordings (vision_recordings/*.json), the way the API would."""
+
+    def __init__(self, folder):
+        self.answers = {}
+        for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
+            with open(path, encoding="utf-8") as f:
+                for page in json.load(f)["pages"]:
+                    self.answers[page["image_sha256"]] = page["text"]
+
+    def post(self, url, json=None, timeout=None):
+        responses = []
+        for request in json["requests"]:
+            key = image_key(base64.b64decode(request["image"]["content"]))
+            if key not in self.answers:
+                raise RecordingMissing(f"no recorded Vision answer for page image {key[:12]}")
+            text = self.answers[key]
+            responses.append({"textAnnotations": [{"description": text}]} if text else {})
+        return _Response(200, {"responses": responses})
+
+
+_recorded_sessions = {}
+
+
+def recorded_session():
+    folder = RECORDINGS_DIR
+    if folder not in _recorded_sessions:
+        _recorded_sessions[folder] = RecordedSession(folder)
+    return _recorded_sessions[folder]
 
 
 _session = None
@@ -76,7 +151,8 @@ def annotate(images):
     import requests
 
     try:
-        resp = session().post(ENDPOINT, json=body, timeout=TIMEOUT)
+        http = recorded_session() if recorded() else session()
+        resp = http.post(ENDPOINT, json=body, timeout=TIMEOUT)
     except (google.auth.exceptions.GoogleAuthError, requests.RequestException) as e:
         raise VisionError(f"Could not reach Vision: {e}") from e
     if resp.status_code != 200:
@@ -105,7 +181,12 @@ def this_month():
 def read_pdf_pages(doc, count):
     """Text lines for each of the first `count` pages of an open PDF, a few pages per request.
 
-    The pages are counted against this month's limit before any is sent."""
+    The pages are counted against this month's limit before any is sent (not in recorded mode, which
+    sends nothing)."""
+    if recorded():
+        return [lines for start in range(0, count, BATCH)
+                for lines in annotate([page_image(doc.load_page(i)) for i in range(start, min(start + BATCH, count))])]
+
     import db
 
     month = this_month()
