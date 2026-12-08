@@ -25,5 +25,10 @@ PyPDF2==3.0.1
 pillow==12.3.0
 numpy==2.5.5
 
+# Hosting on Google Cloud: Firestore for jobs (BPM_STORE=firestore) and Cloud Storage for job files
+# (BPM_FILES=gcs). Development uses SQLite and local folders, and never loads these.
+google-cloud-firestore==2.34.2
+google-cloud-storage==3.17.3
+
 # Production web server (the container runs the app with it; not used on Windows)
 gunicorn==23.0.0

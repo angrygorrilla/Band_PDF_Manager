@@ -105,3 +105,9 @@ To run the tests:
 ```powershell
 npm --prefix band_pdf_manager test
 ```
+
+To run the backend tests against Firestore instead of SQLite (needs Docker Desktop running):
+
+```powershell
+.venv\Scripts\python band_pdf_manager\tools\test_with_firestore.py
+```
