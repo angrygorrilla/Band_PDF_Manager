@@ -35,12 +35,18 @@ SAVE = "save"  # split the score as the librarian approved and upload it to Driv
 REVIEW_EXPIRY = timedelta(days=14)
 EXPIRED_MESSAGE = "Nobody checked the parts within 14 days, so this upload was removed. Upload the PDF again."
 
+# the browser sends a score straight to storage (plan step G3); one that never arrives is failed after this
+UPLOAD_WAIT = timedelta(hours=1)
+NEVER_ARRIVED_MESSAGE = "The PDF never finished uploading. Upload it again."
+MAX_UPLOAD_MB = int(os.environ.get("BPM_MAX_UPLOAD_MB", "100"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+
 ALLOWED_EXTENSIONS = {"pdf"}
 FRONTEND_ORIGINS = os.environ.get(
     "FRONTEND_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB per upload
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 # flask_cors answers OPTIONS pre-flights and adds the CORS headers to every response.
 CORS(app, origins=FRONTEND_ORIGINS, allow_headers=["Authorization", "Content-Type"])
 register_auth_error_handler(app)
@@ -54,7 +60,11 @@ cleanup_stop = threading.Event()
 
 @app.errorhandler(RequestEntityTooLarge)
 def handle_too_large(_ex):
-    return jsonify({"code": "file_too_large", "description": "Upload is larger than 100 MB"}), 413
+    return too_large()
+
+
+def too_large():
+    return jsonify({"code": "file_too_large", "description": f"Upload is larger than {MAX_UPLOAD_MB} MB"}), 413
 
 
 def allowed_file(filename):
@@ -236,10 +246,16 @@ def clean_up_work():
     if expired:
         log.info("expired %d job(s) that were not checked within %d days", expired, REVIEW_EXPIRY.days)
 
+    upload_cutoff = (datetime.now(timezone.utc) - UPLOAD_WAIT).isoformat()
+    for job_id in db.jobs_older_than("awaiting_file", upload_cutoff):
+        if db.update_job(job_id, "error", from_status="awaiting_file", error=NEVER_ARRIVED_MESSAGE):
+            files.delete(job_id)
+            log.info("job %s: the PDF never arrived", job_id)
+
     # list the files before asking which jobs need them: an upload creates its job before its files,
     # so files saved after the listing are never deleted by mistake
     with_files = files.job_ids()
-    needed = db.job_ids_with_status("review", *db.UNFINISHED_STATUSES)
+    needed = db.job_ids_with_status("review", "awaiting_file", *db.UNFINISHED_STATUSES)
     for job_id in with_files:
         if job_id not in needed:
             log.info("deleting the leftover files of job %s", job_id)
@@ -440,14 +456,8 @@ def cancel_job(job_id):
     return jsonify(job_json(db.get_job(job_id)))
 
 
-#upload the pdf for an entire song; it is split and put in the user's Drive in the background
-@app.route('/', methods=['POST'])
-@requires_auth
-def upload_file():
-    file = request.files.get('file')
-    if file is None:
-        return jsonify({"code": "no_file", "description": "Request must include a 'file' field"}), 400
-    filename = display_filename(file.filename or "")
+#why a new upload with this name can't start, as a response; None if it can
+def new_upload_problem(filename):
     if filename == '':
         return jsonify({"code": "no_file", "description": "No file selected"}), 400
     if not allowed_file(filename):
@@ -455,6 +465,90 @@ def upload_file():
     if db.get_google_account(g.auth0_sub) is None:
         return jsonify({"code": "drive_not_connected",
                         "description": "Connect Google Drive before uploading"}), 409
+    return None
+
+
+#start an upload (plan step G3): make the job, and say where the browser sends the PDF. With Cloud Storage
+#that is a signed URL to the bucket; otherwise the API itself (PUT /jobs/<id>/file). Then the browser
+#calls POST /jobs/<id>/uploaded. Body: {"filename": ..., "size": bytes}
+@app.route("/jobs", methods=["POST"])
+@requires_auth
+def start_upload():
+    body = request.get_json(silent=True) or {}
+    filename = display_filename(str(body.get("filename") or ""))
+    problem = new_upload_problem(filename)
+    if problem:
+        return problem
+    size = body.get("size")
+    if isinstance(size, int) and size > MAX_UPLOAD_BYTES:
+        return too_large()
+    job_id = db.create_job(g.auth0_sub, filename, status="awaiting_file")
+    target = job_files.current().upload_target(job_id)
+    if target is None:
+        target = {"url": f"/jobs/{job_id}/file", "method": "PUT", "headers": {"Content-Type": "application/pdf"},
+                  "api": True}
+    return jsonify({"job": job_json(db.get_job(job_id)), "upload": {"api": False, **target}}), 201
+
+
+def not_awaiting_file(job):
+    return jsonify({"code": "not_awaiting_file", "status": job["status"],
+                    "description": "This upload is not waiting for its PDF."}), 409
+
+
+#the PDF of an upload, sent to the API (when job files are not in Cloud Storage)
+@app.route("/jobs/<string:job_id>/file", methods=["PUT"])
+@requires_auth
+def receive_file(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "awaiting_file":
+        return not_awaiting_file(job)
+    job_files.current().save_score(job_id, request)
+    return jsonify(job_json(job))
+
+
+#the browser has sent the PDF: check it arrived, is a PDF and is not too big, then read it in the background
+@app.route("/jobs/<string:job_id>/uploaded", methods=["POST"])
+@requires_auth
+def file_uploaded(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "awaiting_file":
+        return not_awaiting_file(job)
+    files = job_files.current()
+    size = files.score_size(job_id)
+    if size is None:
+        return jsonify({"code": "no_file", "description": "The PDF has not arrived. Upload it again."}), 400
+    if size > MAX_UPLOAD_BYTES:
+        problem = too_large()
+    elif files.score_head(job_id, 5) != b"%PDF-":
+        problem = jsonify({"code": "bad_file_type", "description": "This file is not a PDF."}), 400
+    else:
+        problem = None
+    if problem:
+        db.update_job(job_id, "error", from_status="awaiting_file", error=problem[0].get_json()["description"])
+        files.delete(job_id)
+        return problem
+    if not db.update_job(job_id, "queued", from_status="awaiting_file"):
+        return not_awaiting_file(db.get_job(job_id))
+    data_queue.put((READ, job_id))
+    return jsonify(job_json(db.get_job(job_id))), 202
+
+
+#upload the pdf for an entire song in one request; it is split and put in the user's Drive in the background.
+#Kept for small files and older clients: Cloud Run refuses requests over 32 MiB, so the app uses POST /jobs
+@app.route('/', methods=['POST'])
+@requires_auth
+def upload_file():
+    file = request.files.get('file')
+    if file is None:
+        return jsonify({"code": "no_file", "description": "Request must include a 'file' field"}), 400
+    filename = display_filename(file.filename or "")
+    problem = new_upload_problem(filename)
+    if problem:
+        return problem
 
     job_id = db.create_job(g.auth0_sub, filename)
     job_files.current().save_score(job_id, file)
