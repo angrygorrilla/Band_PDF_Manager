@@ -141,6 +141,44 @@ class SplitToFilesTest(unittest.TestCase):
         files = splits.split_to_files([seg("Trumpet 1", 1, 1), seg("Trumpet 2", 2, 2), seg("Trumpet 3", 3, 3)])
         self.assertEqual([name for name, _ in files], ["Trumpet 1", "Trumpet 2", "Trumpet 3"])
 
+    def test_unnumbered_part_beside_numbered_ones_gets_a_number(self):
+        files = splits.split_to_files([seg("Trumpet", 1, 1), seg("Trumpet 2", 2, 2), seg("Tuba", 3, 3),
+                                       seg("trumpet", 4, 4)])
+        self.assertEqual(files, [("Trumpet 1", [0, 3]), ("Trumpet 2", [1]), ("Tuba", [2])])
+
+    def test_skipped_part_does_not_make_an_instrument_need_numbers(self):
+        files = splits.split_to_files([seg("Trumpet", 1, 1), seg("Trumpet 2", 2, 2, True)])
+        self.assertEqual(files, [("Trumpet", [0])])
+
+
+class NumberPartsTest(unittest.TestCase):
+    def test_instrument_of(self):
+        self.assertEqual(splits.instrument_of("Trumpet 2"), ("Trumpet", 2))
+        self.assertEqual(splits.instrument_of("Horn in F 12"), ("Horn in F", 12))
+        self.assertEqual(splits.instrument_of("Tuba"), ("Tuba", None))
+        self.assertEqual(splits.instrument_of("Suite 2019"), ("Suite 2019", None))  # not a part number
+        self.assertEqual(splits.instrument_of("2"), ("2", None))
+
+    def test_single_parts_are_left_alone(self):
+        self.assertEqual(splits.number_parts(["Flute", "Tuba", "Horn 2"]), ["Flute", "Tuba", "Horn 2"])
+
+    def test_the_part_without_a_number_gets_the_lowest_free_one(self):
+        self.assertEqual(splits.number_parts(["Trumpet", "Trumpet 2"]), ["Trumpet 1", "Trumpet 2"])
+        self.assertEqual(splits.number_parts(["Trumpet 1", "Trumpet", "Trumpet 3"]),
+                         ["Trumpet 1", "Trumpet 2", "Trumpet 3"])
+        self.assertEqual(splits.number_parts(["Horn 1", "Horn 2", "Horn"]), ["Horn 1", "Horn 2", "Horn 3"])
+
+    def test_instruments_match_ignoring_case(self):
+        self.assertEqual(splits.number_parts(["clarinet", "Clarinet 2"]), ["clarinet 1", "Clarinet 2"])
+
+    def test_names_that_only_start_alike_are_different_instruments(self):
+        self.assertEqual(splits.number_parts(["Clarinet", "Bass Clarinet 2"]), ["Clarinet", "Bass Clarinet 2"])
+
+    def test_folders_only_for_instruments_with_several_parts(self):
+        self.assertEqual(splits.instrument_folders(["Trumpet 1", "Flute", "trumpet 2", "Horn 2"]),
+                         ["Trumpet", None, "Trumpet", None])
+        self.assertEqual(splits.instrument_folders([]), [])
+
 
 if __name__ == "__main__":
     unittest.main()

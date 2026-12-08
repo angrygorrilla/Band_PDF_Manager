@@ -5,6 +5,7 @@ import {
   formatPages,
   fromProposal,
   guessPartName,
+  instrumentOf,
   isChanged,
   joinWithNext,
   moveBoundary,
@@ -32,7 +33,7 @@ function unique(lists) {
 }
 
 // "Trumpet 2" -> "Trumpet": the instrument a numbered part name is for
-const baseName = (name) => name.replace(/\s+\d+$/, "");
+const baseName = (name) => instrumentOf(name).instrument;
 
 // The screen where the librarian checks and adjusts how OCR split the score, then saves it to Drive.
 // onClose() goes back without saving; onSaved(job) and onCancelled(job) get the job as the API returned it.
@@ -263,11 +264,12 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
             <h3 id="files-title">Files that will be saved</h3>
             <p className="hint">
               In Google Drive › Band PDF Manager › {title}. Parts with the same name are joined into one file.
+              An instrument with several parts gets a folder of its own, and every part is numbered.
             </p>
             <ul className="files">
               {files.map((f) => (
                 <li key={f.name.toLowerCase()}>
-                  <span>{driveFileName(title, f.name)}</span>
+                  <span>{f.folder && <span className="hint">{f.folder} › </span>}{driveFileName(title, f.name)}</span>
                   <span className="hint">{formatPages(f.pages)}</span>
                 </li>
               ))}

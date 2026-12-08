@@ -86,8 +86,49 @@ export function setSkip(segments, index, skip) {
   return segments.map((s, i) => (i === index ? { ...s, skip } : s));
 }
 
-// the files that will be saved: [{ name, pages: [1-based] }], in the order their name first appears.
-// Skipped parts are left out, and parts with the same name are joined, as the server does.
+// "Trumpet 2" -> { instrument: "Trumpet", number: 2 }; number is null when the name doesn't end in one
+export function instrumentOf(name) {
+  const match = name.match(/^(.*\S)\s+([0-9]{1,2})$/);
+  return match ? { instrument: match[1], number: Number(match[2]) } : { instrument: name, number: null };
+}
+
+// when an instrument has more than one part, every part gets a number: ["Trumpet", "Trumpet 2"] ->
+// ["Trumpet 1", "Trumpet 2"]. The part without one gets the lowest number its instrument's other parts
+// don't use. names are distinct file names; instruments match ignoring case. Same as the server.
+export function numberParts(names) {
+  const numbers = new Map();
+  for (const name of names) {
+    const { instrument, number } = instrumentOf(name);
+    const key = instrument.toLowerCase();
+    numbers.set(key, [...(numbers.get(key) ?? []), number]);
+  }
+  return names.map((name) => {
+    const { instrument, number } = instrumentOf(name);
+    const used = numbers.get(instrument.toLowerCase());
+    if (number !== null || used.length < 2) return name;
+    let n = 1;
+    while (used.includes(n)) n++;
+    return `${instrument} ${n}`;
+  });
+}
+
+// the Drive folder each file goes in: its instrument's name when the instrument has more than one part,
+// else null. ["Trumpet 1", "Trumpet 2", "Flute"] -> ["Trumpet", "Trumpet", null]. Same as the server.
+export function instrumentFolders(names) {
+  const bases = names.map((name) => instrumentOf(name).instrument);
+  const counts = new Map();
+  const spelling = new Map();
+  for (const base of bases) {
+    const key = base.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!spelling.has(key)) spelling.set(key, base);
+  }
+  return bases.map((base) => (counts.get(base.toLowerCase()) > 1 ? spelling.get(base.toLowerCase()) : null));
+}
+
+// the files that will be saved: [{ name, folder, pages: [1-based] }], in the order their name first
+// appears. Skipped parts are left out, parts with the same name are joined, the parts of an instrument
+// with several are all numbered, and folder is the instrument folder they go in (or null), as on the server.
 export function previewFiles(segments) {
   const files = new Map();
   for (const s of segments) {
@@ -98,7 +139,10 @@ export function previewFiles(segments) {
     if (!files.has(key)) files.set(key, { name, pages: [] });
     for (let p = s.first; p <= s.last; p++) files.get(key).pages.push(p);
   }
-  return [...files.values()].map((f) => ({ ...f, pages: f.pages.sort((a, b) => a - b) }));
+  const list = [...files.values()];
+  const names = numberParts(list.map((f) => f.name));
+  const folders = instrumentFolders(names);
+  return list.map((f, i) => ({ name: names[i], folder: folders[i], pages: f.pages.sort((a, b) => a - b) }));
 }
 
 export function skippedPages(segments) {

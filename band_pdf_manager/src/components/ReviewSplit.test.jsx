@@ -117,8 +117,8 @@ describe("ReviewSplit", () => {
     expect(screen.getByLabelText("Name of part 3").value).toBe("Trumpet 1");
     expect(files()).toEqual([
       "Hands of Mercy - Flute.pdfpages 2–3",
-      "Hands of Mercy - Trumpet 1.pdfpages 4–5",
-      "Hands of Mercy - Trumpet 2.pdfpage 6",
+      "Trumpet › Hands of Mercy - Trumpet 1.pdfpages 4–5",
+      "Trumpet › Hands of Mercy - Trumpet 2.pdfpage 6",
     ]);
   });
 
@@ -130,8 +130,8 @@ describe("ReviewSplit", () => {
     // split at page 6; the scan read "Trumpet in Bb 2" there
     expect(files()).toEqual([
       "Hands of Mercy - Flute.pdfpages 2–3",
-      "Hands of Mercy - Trumpet 1.pdfpages 4–5",
-      "Hands of Mercy - Trumpet 2.pdfpage 6",
+      "Trumpet › Hands of Mercy - Trumpet 1.pdfpages 4–5",
+      "Trumpet › Hands of Mercy - Trumpet 2.pdfpage 6",
     ]);
     // the new part is selected; it has one page, so it can't be split again
     expect(screen.getByRole("button", { name: "+ Split the selected part in two" }).disabled).toBe(true);
