@@ -1,15 +1,55 @@
 import { useCallback, useState } from 'react';
+import { useAuth0 } from '@auth0/auth0-react';
 import './App.css';
 
+import Header from './components/Header';
+import HowItWorks from './components/HowItWorks';
 import SingleFileUploader from './components/SingleFileUploader';
 import FileList from './components/FileList';
-import LoginButton from './components/LoginButton';
-import LogoutButton from './components/Logout_Button';
-import Profile from './components/Profile';
 import ConnectDriveButton from './components/ConnectDriveButton';
 import ReviewSplit from './components/ReviewSplit';
 
+// The page before logging in: what the app does, and how.
+const Welcome = () => {
+  const { loginWithRedirect } = useAuth0();
+  return (
+    <>
+      <section className="hero">
+        <h1>Split a band score into parts, straight into Google Drive</h1>
+        <p className="lead">
+          Upload one scanned PDF with every part in it. Band PDF Manager reads the part names on the pages,
+          lets you check where each part starts and ends, and saves one PDF per instrument to your Google Drive.
+        </p>
+        <button className="primary large" onClick={() => loginWithRedirect()}>Log in to get started</button>
+      </section>
+      <HowItWorks />
+    </>
+  );
+};
+
+// The tools once logged in: connect Drive, upload a score, then the scores waiting and saved.
+const Home = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => (
+  <>
+    <div className="tools">
+      <section className="card" aria-labelledby="drive-step">
+        <h2 id="drive-step"><span className="step-number">1</span> Google Drive</h2>
+        <ConnectDriveButton onChange={refreshFiles} />
+      </section>
+      <section className="card" aria-labelledby="upload-step">
+        <h2 id="upload-step"><span className="step-number">2</span> Upload a full score</h2>
+        <SingleFileUploader job={job} onJobChange={setJob} onReview={setReviewJobId} onJobDone={refreshFiles} />
+      </section>
+    </div>
+    <FileList refreshKey={filesVersion} onReview={setReviewJobId} />
+    <details className="help">
+      <summary>How it works, and what it puts in your Drive</summary>
+      <HowItWorks />
+    </details>
+  </>
+);
+
 function App() {
+  const { isAuthenticated, isLoading } = useAuth0();
   // bumped whenever the files in Drive or the list of jobs may have changed, so the list reloads
   const [filesVersion, setFilesVersion] = useState(0);
   const refreshFiles = useCallback(() => setFilesVersion((v) => v + 1), []);
@@ -27,8 +67,13 @@ function App() {
     closeReview();
   }, [closeReview]);
 
-  if (reviewJobId) {
-    return (
+  let content;
+  if (isLoading) {
+    content = <p className="hint">Loading…</p>;
+  } else if (!isAuthenticated) {
+    content = <Welcome />;
+  } else if (reviewJobId) {
+    content = (
       <ReviewSplit
         key={reviewJobId}
         jobId={reviewJobId}
@@ -37,17 +82,24 @@ function App() {
         onCancelled={reviewDone}
       />
     );
+  } else {
+    content = (
+      <Home job={job} setJob={setJob} setReviewJobId={setReviewJobId}
+            filesVersion={filesVersion} refreshFiles={refreshFiles} />
+    );
   }
 
   return (
     <>
-      <Profile/>
-      <h1>Band PDF Scanner</h1>
-      <LoginButton/>
-      <LogoutButton/>
-      <ConnectDriveButton onChange={refreshFiles}/>
-      <SingleFileUploader job={job} onJobChange={setJob} onReview={setReviewJobId} onJobDone={refreshFiles}/>
-      <FileList refreshKey={filesVersion} onReview={setReviewJobId}/>
+      <Header />
+      <main>{content}</main>
+      <footer className="app-footer">
+        <a href="/privacy.html">Privacy policy</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/angrygorrilla/Band_PDF_Manager/issues" target="_blank" rel="noreferrer">
+          Report a problem
+        </a>
+      </footer>
     </>
   );
 }
