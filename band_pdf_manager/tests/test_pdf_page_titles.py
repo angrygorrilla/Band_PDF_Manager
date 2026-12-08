@@ -175,6 +175,59 @@ class PartNumberTest(unittest.TestCase):
     def test_looks_at_every_line_on_the_page(self):
         self.assertEqual(ppt.part_number("trumpet", ["Trumpet", "Allegro", "Trumpet in Bb 2"]), "2")
 
+    def test_bass_clef_read_as_9_is_not_a_part_number(self):
+        self.assertIsNone(ppt.part_number("tuba", ["Tuba 9"]))
+        self.assertIsNone(ppt.part_number("trombone", ["Trombone 9:"]))
+        self.assertEqual(ppt.part_number("trombone", ["3rd Trombone 9:"]), "3")
+
+    def test_9_is_a_part_number_after_8_parts(self):
+        self.assertIsNone(ppt.part_number("trombone", ["Trombone 9:"], parts_before=7))
+        self.assertEqual(ppt.part_number("trombone", ["Trombone 9:"], parts_before=8), "9")
+        self.assertEqual(ppt.part_number("horn", ["Horn 8 & 9"], parts_before=7), "8")
+        self.assertEqual(ppt.part_number("horn", ["Horn 8 & 9"], parts_before=8), "8 & 9")
+
+    def test_number_before_the_name(self):
+        cases = {"1st Bb CLARINET": "1", "2nd Bb Clarinet.": "2", "3rd Trombone": "3", "4th Horn": "4",
+                 "2d Bb CLARINET": "2", "3d TROMBONE": "3", "Ist Bb Cornet": "1", "lst Cornet": "1",
+                 "1st. Cornet": "1", "Second Cornet": "2", "SOLO Bb CLARINET": "Solo", "Solo or1 Bb Clarinet": "Solo",
+                 "Solo or 1st Cornet": "Solo", "1st Eb Alto Saxophone": "1"}
+        for text, number in cases.items():
+            instrument = ppt.instruments_in_text(text)[0]
+            self.assertEqual(ppt.part_number(instrument, [text]), number, text)
+
+    def test_shared_parts(self):
+        self.assertEqual(ppt.part_number("trombone", ["1st & 2d TROMBONES"]), "1 & 2")
+        self.assertEqual(ppt.part_number("cornet", ["2nd & 3rd Bb CORNETS."]), "2 & 3")
+        self.assertEqual(ppt.part_number("horn", ["Horn in F 3 & 4"]), "3 & 4")
+        self.assertEqual(ppt.part_number("horn", ["Horn 1 and 2"]), "1 & 2")
+
+    def test_numbers_inside_words_or_far_from_the_name_do_not_count(self):
+        self.assertIsNone(ppt.part_number("trombone", ["Waltz 1st movement - Trombone"]))
+        self.assertIsNone(ppt.part_number("cornet", ["21st Cornet"]))
+
+    def test_eb_clarinet_and_cornet_are_their_own_instruments(self):
+        self.assertEqual(ppt.instruments_in_text("Eb CLARINET."), ["eb clarinet"])
+        self.assertEqual(ppt.instruments_in_text("Eb CORNET"), ["eb cornet"])
+        self.assertEqual(ppt.instruments_in_text("1st Bb Clarinet"), ["clarinet"])
+
+
+class ConductorPageTest(unittest.TestCase):
+    def test_says_conductor_or_score(self):
+        for page in [["CONDUCTOR", "(Bb Cornet)"], ["1st Bb Cornet", "(Conductor)"], ["Full Score"],
+                     ["Condensed Score", "Allegro"]]:
+            self.assertTrue(ppt.is_conductor_page(page), page)
+
+    def test_full_score_staff_labels(self):
+        # what OCR read down the side of a full-score page
+        page = ["FI.", "Cl. 1-2", "A. Sx. 1-2", "T. Sx.", "Tpt. 1-2", "Mell.", "Tuba 9", "B. Dr.", "Cym."]
+        self.assertTrue(ppt.is_conductor_page(page))
+
+    def test_a_part_with_tempo_marks_is_not_a_score(self):
+        page = ["Bb Trumpet 2", "rall.", "cresc.", "dim.", "rit.", "a tempo", "accel.", "Cl.", "Fl."]
+        self.assertFalse(ppt.is_conductor_page(page))
+        self.assertFalse(ppt.is_conductor_page(["Tuba", "Allegro"]))
+        self.assertFalse(ppt.is_conductor_page([]))
+
 
 class ReadPagesTest(unittest.TestCase):
     def setUp(self):
@@ -231,6 +284,44 @@ class ProposeSplitTest(unittest.TestCase):
         segments = ppt.propose_split(page_text)["segments"]
         self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments],
                          [("Trumpet 1", 1, 2), ("Trumpet 2", 3, 4), ("Trumpet 3", 5, 5), ("Tuba", 6, 6)])
+
+    def test_conductor_and_full_score_pages_become_conductor(self):
+        score_page = ["Fl.", "Cl. 1-2", "A. Sx.", "Tpt. 1-2", "Tuba 9", "B. Dr."]
+        page_text = [["Cover"], ["CONDUCTOR", "(Bb Cornet)"], score_page, ["mf"], ["1st Bb Cornet"], ["2d Bb Cornet"]]
+        proposal = ppt.propose_split(page_text)
+        self.assertEqual([(s["name"], s["first"], s["last"], s["skip"]) for s in proposal["segments"]], [
+            ("Unlabelled pages", 1, 1, True), ("Conductor", 2, 4, False), ("Cornet 1", 5, 5, False),
+            ("Cornet 2", 6, 6, False)])
+        self.assertEqual(proposal["ocr_text_per_page"][1], ["CONDUCTOR", "(Bb Cornet)"])
+
+    def test_numbers_before_names_split_old_style_parts(self):
+        page_text = [["SOLO Bb CLARINET"], ["1st Bb CLARINET"], ["2d Bb CLARINET"], ["3d Bb CLARINET"], [],
+                     ["1st & 2d TROMBONES"], ["3rd Trombone 9:"]]
+        segments = ppt.propose_split(page_text)["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments], [
+            ("Clarinet Solo", 1, 1), ("Clarinet 1", 2, 2), ("Clarinet 2", 3, 3), ("Clarinet 3", 4, 5),
+            ("Trombone 1 & 2", 6, 6), ("Trombone 3", 7, 7)])
+
+    def test_ninth_part_after_eight_numbered_parts(self):
+        eight = [[f"Trombone {n}"] for n in range(1, 9)]
+        segments = ppt.propose_split(eight + [["Trombone 9:"]])["segments"]
+        self.assertEqual(segments[-1]["name"], "Trombone 9")
+        # with only 7 before it, the 9 is the clef and the page carries on with Trombone 7
+        segments = ppt.propose_split(eight[:7] + [["Trombone 9:"]])["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments][-1], ("Trombone 7", 7, 8))
+        # other instruments' parts don't count
+        segments = ppt.propose_split([[f"Horn {n}"] for n in range(1, 9)] + [["Tuba 9"]])["segments"]
+        self.assertEqual(segments[-1]["name"], "Tuba")
+
+    def test_ninth_part_rule_works_for_every_instrument(self):
+        import helpers
+        for instrument in helpers.all_instruments:
+            name = instrument.title()
+            eight = [[f"{name} {n}"] for n in range(1, 9)]
+            with self.subTest(instrument):
+                self.assertEqual(ppt.propose_split(eight + [[f"{name} 9:"]])["segments"][-1]["name"], f"{name} 9")
+                self.assertEqual(ppt.propose_split(eight[:7] + [[f"{name} 9:"]])["segments"][-1]["name"], f"{name} 7")
+                self.assertEqual(ppt.propose_split([[f"{name} 9"]])["segments"][-1]["name"], name)
 
     def test_first_part_without_a_number_is_numbered_when_others_are(self):
         # first trumpet part headed just "Bb Trumpet", the second "Bb Trumpet 2"
