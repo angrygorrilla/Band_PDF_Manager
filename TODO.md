@@ -12,6 +12,19 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
 
 ## Running the app
 
+- [ ] **A dev branch and a test deployment**, so changes can be tried on Google Cloud before they reach the live site. Today `deploy.py` deploys whatever is checked out, from any branch, straight to the live app.
+  - Branches: work goes into `dev` (or feature branches merged into it). `main` holds only what is live, and is merged from `dev` once tested.
+  - A test environment beside the live one, in the same project to start with:
+    - a Cloud Run service `api-test`, with `BPM_VISION_MODE=recorded` by default, so testing uses no Vision quota;
+    - its own Firestore collection prefix and bucket folder (or its own bucket), so test jobs never mix with real ones;
+    - a second Firebase Hosting site, such as `band-pdf-manager-test.web.app`, pointing at `api-test`;
+    - its URL added to the Auth0 and Google OAuth allowed origins and redirects.
+  - `deploy.py`: an `--env test|live` option choosing the service, site and settings. Refuse to deploy to live from anything but `main`, with no uncommitted changes.
+  - Later, with GitHub Actions (roadmap, "Finish going live"):
+    - run the tests on every pull request;
+    - publish each pull request's frontend to a Firebase preview channel;
+    - deploy `dev` to test on every push, and `main` to live on merge, signing in to Google Cloud with Workload Identity Federation (no stored key).
+
 - [ ] **Telemetry, so I can see when things fail.** Today a failure only shows in the Cloud Run logs, if I go looking.
   - Alerts in Cloud Monitoring, sent to me by email:
     - a job that ends `failed`: log a structured line with the job id, the step (upload, read, save) and the reason, and alert on a log-based metric;
