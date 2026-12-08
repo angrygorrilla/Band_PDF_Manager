@@ -28,10 +28,19 @@ class FakeBlob:
         with open(path, "rb") as f:
             self.upload_from_file(f, content_type)
 
-    def download_as_bytes(self):
+    def download_as_bytes(self, start=None, end=None):
         if self.name not in self.bucket.objects:
             raise NotFound(self.name)
-        return self.bucket.objects[self.name][0]
+        data = self.bucket.objects[self.name][0]
+        return data[start or 0:None if end is None else end + 1]
+
+    @property
+    def size(self):
+        return len(self.bucket.objects[self.name][0])
+
+    def generate_signed_url(self, **kwargs):
+        self.bucket.signed.append((self.name, kwargs))
+        return f"https://storage.example/{self.name}?signed"
 
     def download_to_filename(self, path):
         data = self.download_as_bytes()
@@ -58,9 +67,13 @@ class FakeBucket:
 
     def __init__(self):
         self.objects = {}  # name -> (bytes, content type)
+        self.signed = []  # (object name, arguments) for each signed URL made
 
     def blob(self, name):
         return FakeBlob(self, name)
+
+    def get_blob(self, name):
+        return FakeBlob(self, name) if name in self.objects else None
 
     def list_blobs(self, prefix="", delimiter=None):
         names = sorted(n for n in self.objects if n.startswith(prefix))
@@ -123,6 +136,12 @@ class JobFilesContract:
         if isinstance(self.files, job_files.CloudStorageFiles):  # locally the job's folder is the workspace
             self.assertIsNone(self.files.read_page("job1", 1))
 
+    def test_size_and_head_of_the_uploaded_score(self):
+        self.assertIsNone(self.files.score_size("job1"))
+        self.files.save_score("job1", Upload(b"%PDF-1.7 score"))
+        self.assertEqual(self.files.score_size("job1"), 14)
+        self.assertEqual(self.files.score_head("job1", 5), b"%PDF-")
+
     def test_job_ids_and_delete(self):
         self.assertEqual(sorted(self.files.job_ids()), [])
         for job_id in ("a", "b"):
@@ -137,6 +156,9 @@ class JobFilesContract:
 
 
 class LocalFilesTest(JobFilesContract, unittest.TestCase):
+    def test_no_upload_target(self):
+        self.assertIsNone(self.files.upload_target("job1"))
+
     def make_files(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
@@ -156,6 +178,33 @@ class CloudStorageFilesTest(JobFilesContract, unittest.TestCase):
         self.write_pages("job1", 1)
         self.assertEqual({name: kind for name, (_, kind) in self.bucket.objects.items()},
                          {"work/job1/score.pdf": "application/pdf", "work/job1/pages/1.png": "image/png"})
+
+    def test_upload_target_is_a_signed_put_for_a_pdf(self):
+        target = self.files.upload_target("job1")
+        self.assertEqual(target, {"url": "https://storage.example/work/job1/score.pdf?signed", "method": "PUT",
+                                  "headers": {"Content-Type": "application/pdf"}})
+        name, kwargs = self.bucket.signed[0]
+        self.assertEqual((name, kwargs["version"], kwargs["method"], kwargs["content_type"]),
+                         ("work/job1/score.pdf", "v4", "PUT", "application/pdf"))
+        self.assertEqual(kwargs["expiration"].total_seconds(), job_files.UPLOAD_MINUTES * 60)
+
+    def test_signing_without_a_private_key_uses_a_cloud_platform_token(self):
+        # the storage client's token is scoped to Cloud Storage, which the IAM signing API refuses
+        storage_credentials = mock.Mock(spec=["valid", "refresh", "service_account_email", "token"], valid=True,
+                                        service_account_email="api@project.iam.gserviceaccount.com",
+                                        token="storage-only")
+        self.bucket.client = mock.Mock(_credentials=storage_credentials)
+        signer = mock.Mock(spec=["valid", "refresh", "service_account_email", "token"], valid=False,
+                           service_account_email="api@project.iam.gserviceaccount.com", token="cloud-platform")
+        with mock.patch("google.auth.default", return_value=(signer, "project")) as default:
+            self.files.upload_target("job1")
+            self.files.upload_target("job2")
+        self.assertEqual(default.call_args.kwargs["scopes"], [job_files.CLOUD_PLATFORM_SCOPE])
+        default.assert_called_once()  # the signer is kept, and refreshed when its token runs out
+        signer.refresh.assert_called()
+        kwargs = self.bucket.signed[0][1]
+        self.assertEqual((kwargs["service_account_email"], kwargs["access_token"]),
+                         ("api@project.iam.gserviceaccount.com", "cloud-platform"))
 
     def test_workspace_is_temporary(self):
         self.files.save_score("job1", Upload(b"%PDF"))

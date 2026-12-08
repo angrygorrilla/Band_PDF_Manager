@@ -68,11 +68,13 @@ def delete_google_account(auth0_sub):
 
 # Jobs
 
-def create_job(auth0_sub, filename):
+def create_job(auth0_sub, filename, status="queued"):
+    if status not in ("queued", "awaiting_file"):
+        raise ValueError(f"a job cannot start as {status!r}")
     job_id = uuid.uuid4().hex
     now = db._now()
     _col(JOBS).document(job_id).set({
-        "auth0_sub": auth0_sub, "filename": filename, "status": "queued", "created_at": now, "updated_at": now,
+        "auth0_sub": auth0_sub, "filename": filename, "status": status, "created_at": now, "updated_at": now,
         **{field: None for field in sorted(db.JOB_FIELDS)},
     })
     return job_id
@@ -114,9 +116,13 @@ def job_ids_with_status(*statuses):
     return set(_ids(_col(JOBS).where(filter=FieldFilter("status", "in", list(statuses)))))
 
 
-def review_jobs_older_than(cutoff):
-    return _ids(_col(JOBS).where(filter=FieldFilter("status", "==", "review"))
+def jobs_older_than(status, cutoff):
+    return _ids(_col(JOBS).where(filter=FieldFilter("status", "==", status))
                 .where(filter=FieldFilter("updated_at", "<", cutoff)))
+
+
+def review_jobs_older_than(cutoff):
+    return jobs_older_than("review", cutoff)
 
 
 def fail_unfinished_jobs(message):

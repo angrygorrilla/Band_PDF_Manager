@@ -6,6 +6,10 @@ BPM_FILES picks where (plan step G2 in GCP_SERVERLESS_PLAN.md):
 - "gcs": a Cloud Storage bucket (BPM_BUCKET), objects work/<job>/score.pdf and work/<job>/pages/<n>.png.
   Cloud Run's disk does not last, so the hosted app keeps them there.
 
+The browser sends a score straight to where it is kept (plan step G3): upload_target(job_id) says where.
+With Cloud Storage that is a signed URL to the bucket, so a big scan never passes through Cloud Run
+(which refuses requests over 32 MiB); locally there is none, and the browser sends it to the API.
+
 The worker reads and splits a score inside workspace(job_id): a folder holding score.pdf, where page
 images are written to pages/. Locally that is the job's own folder; with Cloud Storage it is a temporary
 copy, and the page images written there are uploaded when the work succeeds.
@@ -15,6 +19,7 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
+from datetime import timedelta
 
 SCORE_NAME = "score.pdf"
 PAGES_DIR = "pages"
@@ -32,7 +37,26 @@ def _stream(upload):
     return getattr(upload, "stream", upload)
 
 
+UPLOAD_MINUTES = 15  # how long a signed upload URL works
+CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"  # what the IAM signing API needs
+
+
 class LocalFiles:
+    def upload_target(self, job_id):
+        """None: the browser sends the score to the API (PUT /jobs/<id>/file)."""
+        return None
+
+    def _score(self, job_id):
+        return os.path.join(job_dir(job_id), SCORE_NAME)
+
+    def score_size(self, job_id):
+        """The uploaded score's size in bytes, or None if it has not arrived."""
+        return os.path.getsize(self._score(job_id)) if os.path.isfile(self._score(job_id)) else None
+
+    def score_head(self, job_id, count):
+        with open(self._score(job_id), "rb") as f:
+            return f.read(count)
+
     def save_score(self, job_id, upload):
         os.makedirs(job_dir(job_id), exist_ok=True)
         with open(os.path.join(job_dir(job_id), SCORE_NAME), "wb") as f:
@@ -63,6 +87,7 @@ class CloudStorageFiles:
 
     def __init__(self, bucket=None):
         self._bucket = bucket  # a google.cloud.storage Bucket, or a test's stand-in for one
+        self._signer = None  # credentials for signing upload URLs (see _signing)
 
     @property
     def bucket(self):
@@ -78,6 +103,39 @@ class CloudStorageFiles:
 
     def _name(self, job_id, *parts):
         return self.PREFIX + "/".join((job_id, *parts))
+
+    def upload_target(self, job_id):
+        """A signed URL the browser PUTs the score to, valid for UPLOAD_MINUTES."""
+        url = self.bucket.blob(self._name(job_id, SCORE_NAME)).generate_signed_url(
+            version="v4", method="PUT", content_type="application/pdf",
+            expiration=timedelta(minutes=UPLOAD_MINUTES), **self._signing())
+        return {"url": url, "method": "PUT", "headers": {"Content-Type": "application/pdf"}}
+
+    def _signing(self):
+        """On Cloud Run the credentials hold no private key, so the URL is signed through the IAM API with
+        the service account's access token (the account needs roles/iam.serviceAccountTokenCreator on itself).
+
+        The storage client's own token is scoped to Cloud Storage only, and the IAM API refuses it
+        ("insufficient authentication scopes"), so signing uses separate credentials scoped to cloud-platform."""
+        credentials = getattr(getattr(self.bucket, "client", None), "_credentials", None)
+        if credentials is None or hasattr(credentials, "sign_bytes"):
+            return {}
+        from google.auth.transport.requests import Request
+
+        if self._signer is None:
+            import google.auth
+
+            self._signer, _ = google.auth.default(scopes=[CLOUD_PLATFORM_SCOPE])
+        if not self._signer.valid:
+            self._signer.refresh(Request())
+        return {"service_account_email": self._signer.service_account_email, "access_token": self._signer.token}
+
+    def score_size(self, job_id):
+        blob = self.bucket.get_blob(self._name(job_id, SCORE_NAME))
+        return blob.size if blob is not None else None
+
+    def score_head(self, job_id, count):
+        return self.bucket.blob(self._name(job_id, SCORE_NAME)).download_as_bytes(start=0, end=count - 1)
 
     def save_score(self, job_id, upload):
         self.bucket.blob(self._name(job_id, SCORE_NAME)).upload_from_file(
