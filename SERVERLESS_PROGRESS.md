@@ -133,4 +133,5 @@ These can't be scripted, or need someone signed in.
 - [x] **Connect Drive again** on the hosted app: it has a new token key, so it can't read this PC's saved connection.
 - [x] **The whole flow:** 2026-12-08, Humoreske in test mode: uploaded to the bucket, read through Cloud Tasks (31 pages), reviewed, saved through Cloud Tasks (11 parts to Drive), and the bucket left empty.
 - [ ] **Still open:** the G3 check over 32 MiB, and the G4 retry check.
-- [ ] **Live Vision:** deployed 2026-12-08 without `--test-mode` (revision `api-00006`, `BPM_VISION_MODE=live`, limit 1,000 pages a month). Still to do: read one real score on the hosted app.
+- [x] **Live Vision:** deployed 2026-12-08 without `--test-mode` (revision `api-00006`, `BPM_VISION_MODE=live`, limit 1,000 pages a month). A real score was read on the hosted app after the part-rules deploy.
+- [x] **Who can log in:** only the addresses in the Auth0 "Login Allow List" Action, which runs first in the Login flow (README, step 2). Tightened 2026-12-08: addresses match whatever the letter case, an unverified address is refused (anyone can sign up with an address they don't own), and the refusal says why. The site now shows Auth0's reason on the welcome page. Tested on the local app: the Google login on the list gets in; an email-and-password login not on it sees the refusal.

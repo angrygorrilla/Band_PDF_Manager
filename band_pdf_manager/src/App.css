@@ -290,6 +290,13 @@ button.large {
   margin: 0.4rem 0;
 }
 
+/* a login Auth0 refused, above the welcome */
+.card.refused {
+  max-width: 40rem;
+  margin: 1.5rem auto 0;
+  border-color: var(--danger);
+}
+
 .drive-connect .connected {
   display: flex;
   flex-wrap: wrap;

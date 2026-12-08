@@ -10,10 +10,28 @@ import ConnectDriveButton from './components/ConnectDriveButton';
 import ReviewSplit from './components/ReviewSplit';
 
 // The page before logging in: what the app does, and how.
+// A login Auth0 refused: the "Login Allow List" Action turns away anyone not on its list, or whose
+// email address isn't verified, and Auth0 sends them back here with its reason.
+const LoginRefused = ({ error }) => (
+  <section className="card refused" role="alert" aria-labelledby="refused-title">
+    <h2 id="refused-title">
+      {error.error === "access_denied" ? "Band PDF Manager is invite-only for now" : "You couldn't be logged in"}
+    </h2>
+    <p>{error.message}</p>
+    {error.error === "access_denied" && (
+      <p className="hint">
+        If you were invited with another email address, log in with that one, or{" "}
+        <a href="https://github.com/angrygorrilla/Band_PDF_Manager/issues">ask for access</a>.
+      </p>
+    )}
+  </section>
+);
+
 const Welcome = () => {
-  const { loginWithRedirect } = useAuth0();
+  const { loginWithRedirect, error } = useAuth0();
   return (
     <>
+      {error && <LoginRefused error={error} />}
       <section className="hero">
         <h1>Split a band score into parts, straight into Google Drive</h1>
         <p className="lead">

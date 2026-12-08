@@ -42,6 +42,20 @@ The code already points at the project's development tenant. Skip this step if y
      api.accessToken.setCustomClaim("https://my-app.example.com/email", event.user.email);
    };
    ```
+   The project's tenant also runs a **Login Allow List** Action first in the Login flow. It lets in only the addresses written in its `allowList`, and only once Auth0 has verified the address; anyone else is sent back to the site, which explains why. To let someone in, add their address to that list and deploy the Action. The addresses are kept in Auth0, not in this repository.
+   ```js
+   exports.onExecutePostLogin = async (event, api) => {
+     const allowList = ['librarian@example.com'];
+     const email = (event.user.email || '').trim().toLowerCase();
+     if (!allowList.map((e) => e.toLowerCase()).includes(email)) {
+       api.access.deny("This account isn't on the list of people who can use Band PDF Manager.");
+       return;
+     }
+     if (event.user.email_verified !== true) {
+       api.access.deny('Verify your email address (Auth0 sent you an email), then log in again.');
+     }
+   };
+   ```
 4. Point the app at your tenant:
    - In `band_pdf_manager/.env.local` (copy `band_pdf_manager/.env.example`), set `VITE_AUTH0_DOMAIN` (for example `my-tenant.us.auth0.com`) and `VITE_AUTH0_CLIENT_ID`.
    - Before starting the API, set the same domain for it:
