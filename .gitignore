@@ -177,6 +177,8 @@ cython_debug/
 #testing files
 *.pdf
 *.png
+# the site's own images are not testing files
+!/band_pdf_manager/public/*.png
 *.txt
 *.zip
 
