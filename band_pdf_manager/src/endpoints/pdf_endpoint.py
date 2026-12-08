@@ -126,7 +126,8 @@ def split_pdf(pdf_path, files, parts_dir):
     return [(name, path) for (name, _), path in zip(files, paths)]
 
 
-#put the original score and its parts in a new folder under the user's "Band PDF Manager" folder
+#put the original score and its parts in a new folder under the user's "Band PDF Manager" folder;
+#an instrument with several parts gets a folder of its own there ("Trumpet" for Trumpet 1 and 2)
 def upload_to_drive(job, pdf_path, parts):
     creds = google_auth.get_credentials(job["auth0_sub"])
     if creds is None:
@@ -143,8 +144,15 @@ def upload_to_drive(job, pdf_path, parts):
             service, title, root_id, {"bpm_kind": "job", "bpm_job_id": job["id"]})
         drive_client.upload_file(service, pdf_path, f"{title}.pdf", folder_id,
                                  {"bpm_kind": "score", "bpm_job_id": job["id"]})
-        for name, path in parts:
-            drive_client.upload_file(service, path, part_name(title, name), folder_id,
+        instrument_folder_ids = {}
+        for (name, path), instrument in zip(parts, splits.instrument_folders([name for name, _ in parts])):
+            parent_id = folder_id
+            if instrument:
+                if instrument not in instrument_folder_ids:
+                    instrument_folder_ids[instrument] = drive_client.create_folder(
+                        service, instrument, folder_id, {"bpm_kind": "instrument", "bpm_job_id": job["id"]})
+                parent_id = instrument_folder_ids[instrument]
+            drive_client.upload_file(service, path, part_name(title, name), parent_id,
                                      {"bpm_kind": "part", "bpm_job_id": job["id"], "bpm_instrument": name})
         return folder_id
     except RefreshError as e:

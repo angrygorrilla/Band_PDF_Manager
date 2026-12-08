@@ -1,5 +1,6 @@
 import fitz
 import helpers
+import splits
 from PIL import Image
 import numpy as np
 import re
@@ -98,6 +99,7 @@ UNLABELLED_NAME = "Unlabelled pages"
 #  each run of pages with the same instrument and part number is one segment, eg. "Trumpet 2";
 #  an instrument whose pages are not next to each other gets several segments with the same name
 #  (merged into one file on save)
+#  when an instrument has several parts, all are numbered ("Trumpet 1", "Trumpet 2", never "Trumpet")
 #  leading pages with no instrument become "Unlabelled pages", not saved unless the librarian says so
 #  ocr_text_per_page holds the lines on each page that named an instrument, to show why
 def propose_split(page_texts):
@@ -121,6 +123,11 @@ def propose_split(page_texts):
         "last": seg["last"],
         "skip": not seg["instrument"],
     } for seg in segments]
+    #when an instrument has several parts, every one is numbered: "Trumpet" and "Trumpet 2" -> "Trumpet 1"
+    names = list(dict.fromkeys(seg["name"] for seg in proposal if not seg["skip"]))
+    numbered = dict(zip(names, splits.number_parts(names)))
+    for seg in proposal:
+        seg["name"] = numbered.get(seg["name"], seg["name"])
 
     ocr_text_per_page = []
     for page in page_texts:

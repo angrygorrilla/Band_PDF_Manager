@@ -87,11 +87,57 @@ def validate_split(data, page_count):
     return (None, problems) if problems else (segments, [])
 
 
+_NUMBERED = re.compile(r"^(.*\S)\s+([0-9]{1,2})$")
+
+
+def instrument_of(name):
+    """("Trumpet", 2) for "Trumpet 2"; (name, None) when the name does not end in a part number."""
+    match = _NUMBERED.match(name)
+    return (match.group(1), int(match.group(2))) if match else (name, None)
+
+
+def number_parts(names):
+    """When an instrument has more than one part, every part gets a number.
+
+    names are distinct file names. ["Trumpet", "Trumpet 2"] becomes ["Trumpet 1", "Trumpet 2"]:
+    the part without a number gets the lowest number no other part of that instrument has.
+    Instruments are matched ignoring case, as file names are. splitModel.js does the same.
+    """
+    numbers = {}
+    for name in names:
+        base, number = instrument_of(name)
+        numbers.setdefault(base.lower(), []).append(number)
+    numbered = []
+    for name in names:
+        base, number = instrument_of(name)
+        used = numbers[base.lower()]
+        if number is None and len(used) > 1:
+            number = next(n for n in range(1, len(used) + 2) if n not in used)
+            name = f"{base} {number}"
+        numbered.append(name)
+    return numbered
+
+
+def instrument_folders(names):
+    """The Drive folder each file goes in: the instrument's name when it has more than one part, else None.
+
+    ["Trumpet 1", "Trumpet 2", "Flute"] -> ["Trumpet", "Trumpet", None]. The folder takes the first
+    spelling of the instrument's name.
+    """
+    bases = [instrument_of(name)[0] for name in names]
+    counts, spelling = {}, {}
+    for base in bases:
+        counts[base.lower()] = counts.get(base.lower(), 0) + 1
+        spelling.setdefault(base.lower(), base)
+    return [spelling[base.lower()] if counts[base.lower()] > 1 else None for base in bases]
+
+
 def split_to_files(segments):
     """Turn an approved split into [(name, [0-based page indexes]), ...], one entry per file to save.
 
     Skipped segments are dropped. Segments with the same name are joined into one file, pages in order.
     Files are in the order their name first appears; the first spelling of a name is used.
+    When an instrument has several parts, all of them are numbered (see number_parts).
     """
     files = {}
     for seg in segments:
@@ -100,4 +146,5 @@ def split_to_files(segments):
         name = clean_name(seg["name"])
         entry = files.setdefault(name.lower(), (name, []))
         entry[1].extend(range(seg["first"] - 1, seg["last"]))
-    return [(name, sorted(pages)) for name, pages in files.values()]
+    names = number_parts([name for name, _ in files.values()])
+    return [(name, sorted(pages)) for name, (_, pages) in zip(names, files.values())]
