@@ -49,7 +49,7 @@ Nothing in these branches has created or changed anything in the Google Cloud pr
 - 62 frontend tests pass, including the uploader's two targets, its progress and its error message, and `putFile`.
 
 **Manual checks before merging:**
-- [ ] **Upload in the browser, locally:** run the dev API and frontend, log in, and upload a test score (for example Humoreske). Check that the percentage climbs, the score is read, and the review screen opens. I couldn't log in to the app, so this wasn't run in a browser.
+- [x] **Upload in the browser, locally:** done 2026-12-07 with Humoreske on `serverless-g5` (test mode). The browser used the three steps (`POST /jobs` 201, `PUT /jobs/<id>/file` 200, `POST /jobs/<id>/uploaded` 202). The score was read, the review screen showed the pages, and saving put 11 parts and the full score in Drive. Locally the file goes up too fast to watch the percentage; the frontend tests cover it.
 - [ ] **A real bucket (after G5 has created it):**
   - Upload a score over 32 MiB on the hosted app.
   - This needs the bucket's CORS rule, which lets the site's address send `PUT` with `Content-Type`. The G5 deploy script sets it.
