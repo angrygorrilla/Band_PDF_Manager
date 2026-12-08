@@ -50,7 +50,8 @@ Nothing in these branches has created or changed anything in the Google Cloud pr
 
 **Manual checks before merging:**
 - [x] **Upload in the browser, locally:** done 2026-12-07 with Humoreske on `serverless-g5` (test mode). The browser used the three steps (`POST /jobs` 201, `PUT /jobs/<id>/file` 200, `POST /jobs/<id>/uploaded` 202). The score was read, the review screen showed the pages, and saving put 11 parts and the full score in Drive. Locally the file goes up too fast to watch the percentage; the frontend tests cover it.
-- [ ] **A real bucket (after G5 has created it):**
+- [x] **A real bucket, normal size:** 2026-12-08 on the hosted app, Humoreske went straight to the bucket by its signed URL (`POST /jobs` 201, then `/uploaded` 202, with no `PUT` through the API). The first try failed (500): the storage client's token is scoped to Cloud Storage only, and the IAM signing API refused it. Signing now uses its own cloud-platform credentials (commit c3b13f6).
+- [ ] **A real bucket, over 32 MiB:**
   - Upload a score over 32 MiB on the hosted app.
   - This needs the bucket's CORS rule, which lets the site's address send `PUT` with `Content-Type`. The G5 deploy script sets it.
   - It also needs the API's service account to have `roles/iam.serviceAccountTokenCreator` on itself, to sign URLs. The G5 deploy script grants it.
@@ -76,9 +77,9 @@ Nothing in these branches has created or changed anything in the Google Cloud pr
 - The image starts in Cloud Tasks mode with no worker thread, and refuses a task call without a token (403).
 
 **Manual checks before merging (after G5 has deployed):**
-- [ ] **A real task:** an upload on the hosted app is read through Cloud Tasks. Its log shows `POST /tasks/read` with 200. This is the first time a real Google OIDC token meets `caller_allowed`.
+- [x] **A real task:** 2026-12-08, Cloud Tasks called `POST /tasks/read` (200, 31 pages read) and `POST /tasks/save` (200, 11 parts to Drive). Google's real OIDC token passed `caller_allowed`.
 - [ ] **A retry:** in Cloud Tasks, use "Force run" on a finished task (or create a copy). The job must not change.
-- [ ] **The scheduler:** "Force run" the cleanup job in Cloud Scheduler, and check the log shows `POST /internal/cleanup` with 200.
+- [x] **The scheduler:** its first hourly run, 2026-12-08 02:00 UTC, logged `POST /internal/cleanup` 200 from Google-Cloud-Scheduler.
 
 ## G5 · Deploy (branch `serverless-g5`, made from `serverless-g4`)
 
@@ -126,9 +127,10 @@ These can't be scripted, or need someone signed in.
   - Checked: the site loads, its code calls the Cloud Run API (not `127.0.0.1`), and the API allows the site's address (CORS preflight 200).
 
 **After (with those URLs):**
-- [ ] **Auth0:** add `https://band-pdf-manager.web.app` to the application's Allowed Callback URLs, Allowed Logout URLs and Allowed Web Origins.
-- [ ] **Google OAuth client:** add `https://band-pdf-manager.web.app` to its Authorized JavaScript origins.
-- [x] **OAuth consent screen:** published 2026-12-08, after filling in Branding (home page `https://band-pdf-manager.web.app`, privacy policy `https://band-pdf-manager.web.app/privacy.html`, which the site now serves). Until then, only listed test users can connect Drive, and their tokens expire after 7 days.
-- [ ] **Connect Drive again** on the hosted app: it has a new token key, so it can't read this PC's saved connection.
-- [ ] **The whole flow:** upload a recorded test score, review it, and save it to Drive. Then the G3 check (a score over 32 MiB) and the G4 checks (a real task, a retry, the scheduler).
+- [x] **Auth0:** add `https://band-pdf-manager.web.app` to the application's Allowed Callback URLs, Allowed Logout URLs and Allowed Web Origins.
+- [x] **Google OAuth client:** add `https://band-pdf-manager.web.app` to its Authorized JavaScript origins.
+- [x] **OAuth consent screen:** published 2026-12-08, after filling in Branding (home page `https://band-pdf-manager.web.app`, privacy policy `https://band-pdf-manager.web.app/privacy.html`, which the site now serves).
+- [x] **Connect Drive again** on the hosted app: it has a new token key, so it can't read this PC's saved connection.
+- [x] **The whole flow:** 2026-12-08, Humoreske in test mode: uploaded to the bucket, read through Cloud Tasks (31 pages), reviewed, saved through Cloud Tasks (11 parts to Drive), and the bucket left empty.
+- [ ] **Still open:** the G3 check over 32 MiB, and the G4 retry check.
 - [ ] **Live Vision:** deploy again without `--test-mode`, and read one real score.
