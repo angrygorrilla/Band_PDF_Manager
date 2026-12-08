@@ -56,6 +56,7 @@ The code already points at the project's development tenant. Skip this step if y
      }
    };
    ```
+   The project's login page is branded in Auth0, not in this repository. **Settings → General** sets the Friendly Name and logo; **Branding → Universal Login** sets the logo again (the branding theme's Widget → Logo url, which the login page uses) and the text under "Welcome" (**Edit text and translations**, prompts `login` and `signup`). Both logo settings point at `https://band-pdf-manager.web.app/logo.png`, which is `band_pdf_manager/public/logo.png`, so keep that file.
 4. Point the app at your tenant:
    - In `band_pdf_manager/.env.local` (copy `band_pdf_manager/.env.example`), set `VITE_AUTH0_DOMAIN` (for example `my-tenant.us.auth0.com`) and `VITE_AUTH0_CLIENT_ID`.
    - Before starting the API, set the same domain for it:
