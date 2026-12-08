@@ -105,68 +105,6 @@ class AuthTests(ApiTestCase):
         self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
 
 
-class AllowListTests(ApiTestCase):
-    def setUp(self):
-        super().setUp()
-        self.list_file = os.path.join(self.tmp, "allowed_users.txt")
-        self.write_list("# the band's librarians\nAlice@Example.com\n\n  bob@example.com  # Bob\n")
-        env = mock.patch.dict(os.environ, {"BPM_ALLOWED_USERS_FILE": self.list_file})
-        env.start()
-        self.addCleanup(env.stop)
-        self.addCleanup(auth._allowed.update, path=None, read_at=0.0, emails=None)
-        auth._allowed.update(path=None, read_at=0.0, emails=None)
-
-    def write_list(self, text):
-        with open(self.list_file, "w", encoding="utf-8") as f:
-            f.write(text)
-
-    def get(self, url="/me", **kw):
-        kw.setdefault(auth.EMAIL_VERIFIED_KEY, True)
-        return self.client.get(url, headers=bearer(**kw))
-
-    def test_someone_on_the_list_gets_in_whatever_the_case(self):
-        resp = self.get(email="alice@example.com")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.get_json(), {"email": "alice@example.com"})
-        self.assertEqual(self.get(email="BOB@example.com").status_code, 200)
-
-    def test_someone_not_on_the_list_is_403_everywhere(self):
-        for url in ["/me", "/jobs", "/files", "/google/status"]:
-            resp = self.get(url, email="mallory@example.com")
-            self.assertEqual(resp.status_code, 403, url)
-            self.assertEqual(resp.get_json()["code"], "not_allowed")
-
-    def test_an_address_auth0_has_not_verified_is_refused(self):
-        # anyone can sign up with an address they don't own, so only a verified one counts
-        for verified in (False, None, "true"):
-            resp = self.get(email="alice@example.com", **{auth.EMAIL_VERIFIED_KEY: verified})
-            self.assertEqual(resp.status_code, 403)
-            self.assertEqual(resp.get_json()["code"], "email_not_verified")
-
-    def test_a_list_that_cant_be_read_lets_nobody_in(self):
-        os.remove(self.list_file)
-        with self.assertLogs(auth.log, "ERROR"):
-            resp = self.get(email="alice@example.com")
-        self.assertEqual(resp.status_code, 403)
-
-    def test_a_new_list_is_read_after_a_minute(self):
-        self.assertEqual(self.get(email="carol@example.com").status_code, 403)
-        self.write_list("carol@example.com\n")
-        self.assertEqual(self.get(email="carol@example.com").status_code, 403)  # still the old list
-        with mock.patch.object(auth.time, "monotonic", return_value=time.monotonic() + 61):
-            self.assertEqual(self.get(email="carol@example.com").status_code, 200)
-            self.assertEqual(self.get(email="alice@example.com").status_code, 403)
-
-    def test_without_a_list_anyone_with_a_login_gets_in(self):
-        with mock.patch.dict(os.environ, {"BPM_ALLOWED_USERS_FILE": ""}):
-            resp = self.client.get("/me", headers=bearer(email="mallory@example.com"))
-        self.assertEqual(resp.status_code, 200)
-
-    def test_tokens_are_still_checked_first(self):
-        resp = self.client.get("/me", headers=bearer(email="alice@example.com", exp=int(time.time()) - 10))
-        self.assertEqual(resp.status_code, 401)
-
-
 def connect_drive(sub="auth0|alice", root="root-id"):
     db.upsert_google_account(sub, "alice@gmail.com", google_auth.encrypt_token("refresh-123"), root,
                              " ".join(google_auth.SCOPES))

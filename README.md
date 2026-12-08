@@ -36,11 +36,10 @@ The code already points at the project's development tenant. Skip this step if y
 
 1. Create a tenant at [auth0.com](https://auth0.com), then an application of type **Single Page Application**.
 2. In the application's settings, put `http://localhost:5173` in **Allowed Callback URLs**, **Allowed Logout URLs** and **Allowed Web Origins**.
-3. The API checks that each access token carries the user's email, and whether Auth0 has verified it (the hosted app's allow list trusts only a verified address). Add both with a post-login Action (**Actions → Library → Create Action**, trigger **Login / Post Login**), then deploy the Action and drag it into the Login flow:
+3. The API checks that each access token carries the user's email. Add it with a post-login Action (**Actions → Library → Create Action**, trigger **Login / Post Login**), then deploy the Action and drag it into the Login flow:
    ```js
    exports.onExecutePostLogin = async (event, api) => {
      api.accessToken.setCustomClaim("https://my-app.example.com/email", event.user.email);
-     api.accessToken.setCustomClaim("https://my-app.example.com/email_verified", event.user.email_verified === true);
    };
    ```
 4. Point the app at your tenant:
