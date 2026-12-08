@@ -1,8 +1,8 @@
 """Flask API: upload a full score, let the librarian check how it splits into parts, then put the parts in their Google Drive."""
+import io
 import logging
 import os
 import re
-import shutil
 import threading
 from datetime import datetime, timedelta, timezone
 from queue import Queue
@@ -15,32 +15,43 @@ from werkzeug.exceptions import RequestEntityTooLarge
 import db
 import drive_client
 import google_auth
+import job_files
 import splits
+import task_queue
 from auth import register_auth_error_handler, requires_auth
 from google_auth import google_bp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
 
-# All paths are relative to this file, so the server works from any cwd.
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-WORK_DIR = os.path.join(BASE_DIR, "work")  # per-job scratch folders, kept while a job waits for review
-SCORE_NAME = "score.pdf"  # local name of the uploaded pdf inside its job folder
-PAGES_DIR = "pages"  # page images for the review screen, inside the job folder
+# a job's score and page images are kept (job_files.py: on this machine, or in Cloud Storage) while it
+# waits for review, and deleted once it is saved or has failed
+SCORE_NAME = job_files.SCORE_NAME
+PAGES_DIR = job_files.PAGES_DIR
 
 # the worker's two kinds of task
 READ = "read"  # OCR the score and propose a split, then wait for the librarian
 SAVE = "save"  # split the score as the librarian approved and upload it to Drive
 
+# a job still being worked on after this was stopped part way (a lost task, or a stopped server): it fails
+STUCK_AFTER = timedelta(hours=1)
+STUCK_MESSAGE = "Something stopped this job before it finished. Upload the PDF again."
+
 REVIEW_EXPIRY = timedelta(days=14)
 EXPIRED_MESSAGE = "Nobody checked the parts within 14 days, so this upload was removed. Upload the PDF again."
+
+# the browser sends a score straight to storage (plan step G3); one that never arrives is failed after this
+UPLOAD_WAIT = timedelta(hours=1)
+NEVER_ARRIVED_MESSAGE = "The PDF never finished uploading. Upload it again."
+MAX_UPLOAD_MB = int(os.environ.get("BPM_MAX_UPLOAD_MB", "100"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
 ALLOWED_EXTENSIONS = {"pdf"}
 FRONTEND_ORIGINS = os.environ.get(
     "FRONTEND_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB per upload
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 # flask_cors answers OPTIONS pre-flights and adds the CORS headers to every response.
 CORS(app, origins=FRONTEND_ORIGINS, allow_headers=["Authorization", "Content-Type"])
 register_auth_error_handler(app)
@@ -54,7 +65,11 @@ cleanup_stop = threading.Event()
 
 @app.errorhandler(RequestEntityTooLarge)
 def handle_too_large(_ex):
-    return jsonify({"code": "file_too_large", "description": "Upload is larger than 100 MB"}), 413
+    return too_large()
+
+
+def too_large():
+    return jsonify({"code": "file_too_large", "description": f"Upload is larger than {MAX_UPLOAD_MB} MB"}), 413
 
 
 def allowed_file(filename):
@@ -73,10 +88,6 @@ def score_title(filename):
 #Drive name for one part, eg. "Hands of Mercy - Tuba.pdf"; name is the part name the librarian approved
 def part_name(title, name):
     return f"{title} - {name}.pdf"
-
-
-def job_dir_for(job_id):
-    return os.path.join(WORK_DIR, job_id)
 
 
 class JobError(Exception):
@@ -142,38 +153,45 @@ def upload_to_drive(job, pdf_path, parts):
         raise
 
 
-#step 1: read the score with OCR and propose a split for the librarian to check
+#step 1: read the score with OCR and propose a split for the librarian to check.
+#returns False, doing nothing, if the job is not queued: a repeated task (Cloud Tasks may run one twice)
 def read_job(job):
-    job_dir = job_dir_for(job["id"])
-    db.update_job(job["id"], "reading")
+    if not db.update_job(job["id"], "reading", from_status="queued"):
+        return False
     try:
-        page_texts = read_pages(os.path.join(job_dir, SCORE_NAME), os.path.join(job_dir, PAGES_DIR))
+        with job_files.current().workspace(job["id"]) as work:
+            page_texts = read_pages(os.path.join(work, SCORE_NAME), os.path.join(work, PAGES_DIR))
         proposal = propose_split(page_texts)
     except Exception as e:
-        raise JobError("Could not read this PDF. Check that it is a valid, unencrypted PDF.") from e
+        # an OCR service that failed (eg. Cloud Vision) says so, rather than blaming the PDF
+        message = getattr(e, "user_message", None) or "Could not read this PDF. Check that it is a valid, unencrypted PDF."
+        raise JobError(message) from e
     if not proposal["page_count"]:
         raise JobError("No pages were found in this PDF.")
     db.update_job(job["id"], "review", page_count=proposal["page_count"], proposed_split=proposal)
     log.info("job %s read: %d pages, waiting for review", job["id"], proposal["page_count"])
 
 
-#step 2: split the score the way the librarian approved and upload the parts
+#step 2: split the score the way the librarian approved and upload the parts.
+#returns False, doing nothing, if another run has already claimed it (splitting -> uploading)
 def save_job(job):
-    job_dir = job_dir_for(job["id"])
-    pdf_path = os.path.join(job_dir, SCORE_NAME)
+    if not db.update_job(job["id"], "uploading", from_status="splitting"):
+        return False
     files = splits.split_to_files(job["final_split"]["segments"])
-    try:
-        parts = split_pdf(pdf_path, files, os.path.join(job_dir, "parts"))
-    except Exception as e:
-        raise JobError("Could not split this PDF. Upload it again.") from e
+    with job_files.current().workspace(job["id"]) as work:
+        pdf_path = os.path.join(work, SCORE_NAME)
+        try:
+            parts = split_pdf(pdf_path, files, os.path.join(work, "parts"))
+        except Exception as e:
+            raise JobError("Could not split this PDF. Upload it again.") from e
 
-    db.update_job(job["id"], "uploading", parts_count=len(parts))
-    try:
-        folder_id = upload_to_drive(job, pdf_path, parts)
-    except JobError:
-        raise
-    except Exception as e:
-        raise JobError("Could not upload the parts to Google Drive. Try again later.") from e
+        db.update_job(job["id"], "uploading", parts_count=len(parts))
+        try:
+            folder_id = upload_to_drive(job, pdf_path, parts)
+        except JobError:
+            raise
+        except Exception as e:
+            raise JobError("Could not upload the parts to Google Drive. Try again later.") from e
 
     db.update_job(job["id"], "done", drive_folder_id=folder_id)
     log.info("job %s done: %d parts -> folder %s", job["id"], len(parts), folder_id)
@@ -191,8 +209,11 @@ def run_task(kind, job_id):
         return
     keep_folder = False
     try:
-        TASKS[kind](job)
-        keep_folder = kind == READ
+        if TASKS[kind](job) is False:
+            log.info("job %s: %s task skipped, the job is %s", job_id, kind, job["status"])
+            keep_folder = True  # another run has the job, or it is finished: its files are not ours to delete
+        else:
+            keep_folder = kind == READ
     except Exception as e:
         log.exception("job %s failed during %s", job_id, kind)
         message = str(e) if isinstance(e, JobError) else "Something went wrong while processing this PDF."
@@ -202,7 +223,18 @@ def run_task(kind, job_id):
             log.exception("could not record the failure of job %s", job_id)
     finally:
         if not keep_folder:
-            shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+            try:
+                job_files.current().delete(job_id)
+            except Exception:
+                log.exception("could not delete the files of job %s", job_id)
+
+
+#hand a task to the worker: the in-memory queue, or Cloud Tasks (task_queue.py)
+def enqueue(kind, job_id):
+    if task_queue.mode() == "cloudtasks":
+        task_queue.create(kind, job_id)
+    else:
+        data_queue.put((kind, job_id))
 
 
 #simple queue for now; each item is (kind, job_id)
@@ -223,27 +255,39 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
-#review jobs nobody checked in time are expired, and folders no job needs any more are deleted
+#review jobs nobody checked in time are expired, and files no job needs any more are deleted
 def clean_up_work():
+    files = job_files.current()
     cutoff = (datetime.now(timezone.utc) - REVIEW_EXPIRY).isoformat()
     expired = 0
     for job_id in db.review_jobs_older_than(cutoff):
         if db.update_job(job_id, "expired", from_status="review", error=EXPIRED_MESSAGE):
-            shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+            files.delete(job_id)
             expired += 1
     if expired:
         log.info("expired %d job(s) that were not checked within %d days", expired, REVIEW_EXPIRY.days)
 
-    if not os.path.isdir(WORK_DIR):
-        return
-    # list the folders before asking which jobs need them: an upload creates its job before its folder,
-    # so a folder made after the listing is never deleted by mistake
-    folders = os.listdir(WORK_DIR)
-    needed = db.job_ids_with_status("review", *db.UNFINISHED_STATUSES)
-    for name in folders:
-        if name not in needed:
-            log.info("deleting leftover work folder %s", name)
-            shutil.rmtree(os.path.join(WORK_DIR, name), ignore_errors=True)
+    stuck_cutoff = (datetime.now(timezone.utc) - STUCK_AFTER).isoformat()
+    for status in db.UNFINISHED_STATUSES:
+        for job_id in db.jobs_older_than(status, stuck_cutoff):
+            if db.update_job(job_id, "error", from_status=status, error=STUCK_MESSAGE):
+                files.delete(job_id)
+                log.warning("job %s was stuck in %s and has failed", job_id, status)
+
+    upload_cutoff = (datetime.now(timezone.utc) - UPLOAD_WAIT).isoformat()
+    for job_id in db.jobs_older_than("awaiting_file", upload_cutoff):
+        if db.update_job(job_id, "error", from_status="awaiting_file", error=NEVER_ARRIVED_MESSAGE):
+            files.delete(job_id)
+            log.info("job %s: the PDF never arrived", job_id)
+
+    # list the files before asking which jobs need them: an upload creates its job before its files,
+    # so files saved after the listing are never deleted by mistake
+    with_files = files.job_ids()
+    needed = db.job_ids_with_status("review", "awaiting_file", *db.UNFINISHED_STATUSES)
+    for job_id in with_files:
+        if job_id not in needed:
+            log.info("deleting the leftover files of job %s", job_id)
+            files.delete(job_id)
 
 
 #run clean_up_work every hour in the background until `stop` (by default cleanup_stop) is set
@@ -396,10 +440,10 @@ def get_page_image(job_id, page):
         return not_found()
     if job["status"] != "review":
         return not_in_review(job)
-    path = os.path.join(job_dir_for(job_id), PAGES_DIR, f"{page}.png")
-    if not 1 <= page <= (job["page_count"] or 0) or not os.path.isfile(path):
+    image = job_files.current().read_page(job_id, page) if 1 <= page <= (job["page_count"] or 0) else None
+    if image is None:
         return jsonify({"code": "not_found", "description": "Page not found"}), 404
-    response = send_file(path, mimetype="image/png", max_age=3600)
+    response = send_file(io.BytesIO(image), mimetype="image/png", max_age=3600)
     response.cache_control.public = False
     response.cache_control.private = True
     return response
@@ -423,7 +467,7 @@ def save_split(job_id):
     if not db.update_job(job_id, "splitting", from_status="review", final_split=final, reviewed_at=utc_now(),
                          parts_count=len(splits.split_to_files(segments))):
         return not_in_review(db.get_job(job_id))
-    data_queue.put((SAVE, job_id))
+    enqueue(SAVE, job_id)
     return jsonify(job_json(db.get_job(job_id)))
 
 
@@ -436,18 +480,12 @@ def cancel_job(job_id):
         return not_found()
     if not db.update_job(job_id, "cancelled", from_status="review"):
         return not_in_review(db.get_job(job_id))
-    shutil.rmtree(job_dir_for(job_id), ignore_errors=True)
+    job_files.current().delete(job_id)
     return jsonify(job_json(db.get_job(job_id)))
 
 
-#upload the pdf for an entire song; it is split and put in the user's Drive in the background
-@app.route('/', methods=['POST'])
-@requires_auth
-def upload_file():
-    file = request.files.get('file')
-    if file is None:
-        return jsonify({"code": "no_file", "description": "Request must include a 'file' field"}), 400
-    filename = display_filename(file.filename or "")
+#why a new upload with this name can't start, as a response; None if it can
+def new_upload_problem(filename):
     if filename == '':
         return jsonify({"code": "no_file", "description": "No file selected"}), 400
     if not allowed_file(filename):
@@ -455,17 +493,142 @@ def upload_file():
     if db.get_google_account(g.auth0_sub) is None:
         return jsonify({"code": "drive_not_connected",
                         "description": "Connect Google Drive before uploading"}), 409
+    return None
 
-    job_id = db.create_job(g.auth0_sub, filename)
-    job_dir = job_dir_for(job_id)
-    os.makedirs(job_dir, exist_ok=True)
-    file.save(os.path.join(job_dir, SCORE_NAME))
-    data_queue.put((READ, job_id))
+
+#start an upload (plan step G3): make the job, and say where the browser sends the PDF. With Cloud Storage
+#that is a signed URL to the bucket; otherwise the API itself (PUT /jobs/<id>/file). Then the browser
+#calls POST /jobs/<id>/uploaded. Body: {"filename": ..., "size": bytes}
+@app.route("/jobs", methods=["POST"])
+@requires_auth
+def start_upload():
+    body = request.get_json(silent=True) or {}
+    filename = display_filename(str(body.get("filename") or ""))
+    problem = new_upload_problem(filename)
+    if problem:
+        return problem
+    size = body.get("size")
+    if isinstance(size, int) and size > MAX_UPLOAD_BYTES:
+        return too_large()
+    job_id = db.create_job(g.auth0_sub, filename, status="awaiting_file")
+    target = job_files.current().upload_target(job_id)
+    if target is None:
+        target = {"url": f"/jobs/{job_id}/file", "method": "PUT", "headers": {"Content-Type": "application/pdf"},
+                  "api": True}
+    return jsonify({"job": job_json(db.get_job(job_id)), "upload": {"api": False, **target}}), 201
+
+
+def not_awaiting_file(job):
+    return jsonify({"code": "not_awaiting_file", "status": job["status"],
+                    "description": "This upload is not waiting for its PDF."}), 409
+
+
+#the PDF of an upload, sent to the API (when job files are not in Cloud Storage)
+@app.route("/jobs/<string:job_id>/file", methods=["PUT"])
+@requires_auth
+def receive_file(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "awaiting_file":
+        return not_awaiting_file(job)
+    job_files.current().save_score(job_id, request)
+    return jsonify(job_json(job))
+
+
+#the browser has sent the PDF: check it arrived, is a PDF and is not too big, then read it in the background
+@app.route("/jobs/<string:job_id>/uploaded", methods=["POST"])
+@requires_auth
+def file_uploaded(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "awaiting_file":
+        return not_awaiting_file(job)
+    files = job_files.current()
+    size = files.score_size(job_id)
+    if size is None:
+        return jsonify({"code": "no_file", "description": "The PDF has not arrived. Upload it again."}), 400
+    if size > MAX_UPLOAD_BYTES:
+        problem = too_large()
+    elif files.score_head(job_id, 5) != b"%PDF-":
+        problem = jsonify({"code": "bad_file_type", "description": "This file is not a PDF."}), 400
+    else:
+        problem = None
+    if problem:
+        db.update_job(job_id, "error", from_status="awaiting_file", error=problem[0].get_json()["description"])
+        files.delete(job_id)
+        return problem
+    if not db.update_job(job_id, "queued", from_status="awaiting_file"):
+        return not_awaiting_file(db.get_job(job_id))
+    enqueue(READ, job_id)
     return jsonify(job_json(db.get_job(job_id))), 202
 
 
-if __name__ == '__main__':
+#upload the pdf for an entire song in one request; it is split and put in the user's Drive in the background.
+#Kept for small files and older clients: Cloud Run refuses requests over 32 MiB, so the app uses POST /jobs
+@app.route('/', methods=['POST'])
+@requires_auth
+def upload_file():
+    file = request.files.get('file')
+    if file is None:
+        return jsonify({"code": "no_file", "description": "Request must include a 'file' field"}), 400
+    filename = display_filename(file.filename or "")
+    problem = new_upload_problem(filename)
+    if problem:
+        return problem
+
+    job_id = db.create_job(g.auth0_sub, filename)
+    job_files.current().save_score(job_id, file)
+    enqueue(READ, job_id)
+    return jsonify(job_json(db.get_job(job_id))), 202
+
+
+#Cloud Tasks runs a task by calling this (plan step G4). The reply is 200 once the task has run, even if
+#the job failed (run_task records that), so Cloud Tasks only retries a task whose run was cut short
+@app.route("/tasks/<string:kind>", methods=["POST"])
+def run_cloud_task(kind):
+    if not task_queue.caller_allowed(request.headers.get("Authorization")):
+        return jsonify({"code": "forbidden", "description": "Only Cloud Tasks may run tasks"}), 403
+    job_id = (request.get_json(silent=True) or {}).get("job_id")
+    if kind not in TASKS or not isinstance(job_id, str):
+        return jsonify({"code": "bad_task", "description": "Unknown task"}), 400
+    run_task(kind, job_id)
+    return jsonify({"kind": kind, "job_id": job_id})
+
+
+#Cloud Scheduler calls this hourly in place of the cleanup thread
+@app.route("/internal/cleanup", methods=["POST"])
+def run_cleanup():
+    if not task_queue.caller_allowed(request.headers.get("Authorization")):
+        return jsonify({"code": "forbidden", "description": "Only Cloud Scheduler may run the cleanup"}), 403
+    clean_up_work()
+    return jsonify({"done": True})
+
+
+_started = False
+
+
+#start the background work: fail jobs a restart interrupted, then the worker thread and the hourly cleanup.
+#the queue lives in this process, so the app must run as one process (gunicorn --workers 1, see wsgi.py)
+def start_background():
+    global _started
+    if _started:
+        return
+    _started = True
+    if task_queue.mode() == "cloudtasks":
+        # Cloud Tasks and Cloud Scheduler do this work, and other instances may be mid-task: a new
+        # instance must not fail their jobs as a restart would
+        log.info("tasks run through Cloud Tasks; no worker thread or cleanup timer in this process")
+        return
     recover_jobs()
     start_worker()
     start_cleanup()
+
+
+if __name__ == '__main__':
+    import dev_config
+    for name, value in dev_config.load().items():
+        log.warning('development setting from config/development.env: %s=%s', name, value)
+    start_background()
     app.run(host='127.0.0.1', port=5002)

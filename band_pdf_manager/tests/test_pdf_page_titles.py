@@ -33,8 +33,29 @@ class InstrumentsInTextTest(unittest.TestCase):
         self.assertEqual(ppt.instruments_in_text("Horn2"), ["horn"])
         self.assertEqual(ppt.instruments_in_text("TUBAS"), ["tuba"])
 
+    def test_singular_and_plural_both_match(self):
+        for text, instrument in [("Cymbal", "cymbals"), ("Suspended Cymbal", "cymbals"), ("Crash Cymbals", "cymbals"),
+                                 ("Mallet Percussion", "mallets"), ("Mallets", "mallets"),
+                                 ("Bell", "bells"), ("Chime", "chimes"),
+                                 ("Bass", "bass"), ("Basses", "bass"), ("String Bass", "bass"),
+                                 ("Bass Drum", "bass drum"), ("Bass Drums", "bass drum"),
+                                 ("Electric Bass", "electric bass"), ("Electric Basses", "electric bass")]:
+            self.assertEqual(ppt.instruments_in_text(text), [instrument], text)
+
+    def test_bass_does_not_take_other_instruments(self):
+        for text, instrument in [("Bass Clarinets", "bass clarinet"), ("Double Bass", "double bass"),
+                                 ("Bassoons", "bassoon"), ("Contrabass Clarinet", "contrabass clarinet")]:
+            self.assertEqual(ppt.instruments_in_text(text), [instrument], text)
+
+    def test_optional_does_not_get_in_the_way(self):
+        for text, instrument in [("Electric Bass (optional)", "electric bass"), ("Optional Electric Bass", "electric bass"),
+                                 ("Opt. Bass", "bass"), ("Bass (opt)", "bass"), ("Bass Drum (optional)", "bass drum"),
+                                 ("Crash Cymbals (opt.)", "cymbals"), ("Mallet Percussion (optional)", "mallets")]:
+            self.assertEqual(ppt.instruments_in_text(text), [instrument], text)
+
     def test_two_separate_instruments(self):
         self.assertEqual(ppt.instruments_in_text("Flute / Oboe"), ["flute", "oboe"])
+        self.assertEqual(ppt.instruments_in_text("Bass Drum & Cymbals"), ["bass drum", "cymbals"])
 
     def test_no_instrument(self):
         self.assertEqual(ppt.instruments_in_text("Allegro molto"), [])
@@ -84,8 +105,16 @@ def page_ids(path):
     return [int(p.mediabox.width) - 100 for p in PdfReader(path).pages]
 
 
+def use_easyocr(test):
+    """Read pages with EasyOCR (faked in these tests), the alternate route; Google Cloud Vision is the default."""
+    patcher = mock.patch.dict(os.environ, {"BPM_OCR": "easyocr"})
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
 class SplitterTest(unittest.TestCase):
     def setUp(self):
+        use_easyocr(self)
         self.dir = tempfile.mkdtemp()
         self.pdf = os.path.join(self.dir, "score.pdf")
         make_pdf(self.pdf, 4)
@@ -121,6 +150,19 @@ class PartNumberTest(unittest.TestCase):
             instrument = ppt.instruments_in_text(text)[0]
             self.assertEqual(ppt.part_number(instrument, [text]), number, text)
         self.assertEqual(ppt.part_number("french horn", ["French Horn in F 1"]), "1")
+
+    def test_number_after_a_plural_or_singular_name(self):
+        cases = {"Basses 2": "2", "Mallet 2": "2", "Mallets II": "2", "Cymbal 1": "1", "Electric Bass 2": "2"}
+        for text, number in cases.items():
+            instrument = ppt.instruments_in_text(text)[0]
+            self.assertEqual(ppt.part_number(instrument, [text]), number, text)
+
+    def test_number_after_optional(self):
+        cases = {"Electric Bass (optional) 1": "1", "Bass opt. 2": "2", "Mallets [Opt] 3": "3", "Opt. Bass 2": "2"}
+        for text, number in cases.items():
+            instrument = ppt.instruments_in_text(text)[0]
+            self.assertEqual(ppt.part_number(instrument, [text]), number, text)
+        self.assertIsNone(ppt.part_number("electric bass", ["Electric Bass (optional)"]))
 
     def test_page_number_after_a_dash_is_not_a_part_number(self):
         self.assertEqual(ppt.part_number("trumpet", ["Trumpet in Bb 1 - 2"]), "1")
@@ -189,6 +231,7 @@ class ConductorPageTest(unittest.TestCase):
 
 class ReadPagesTest(unittest.TestCase):
     def setUp(self):
+        use_easyocr(self)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.pdf = os.path.join(self.dir, "score.pdf")

@@ -5,4 +5,109 @@ The intended workflows are as follows:
 1. As a librarian, I want to upload a PDF of the entire score, which I want seperated into pages for each instrument/player (trumpet 2/trumpet 3 seperate)
 2. As a librarian, I want to share the drive links for sections of musics to the players provided in a spreadsheet
 3. As a player, I want to submit a google drive folder link and create 1 pdf with all of the relevent music for printing
-   
+
+## Setting up a development machine
+
+The app has a React frontend (Vite, port 5173) and a Flask API (port 5002). People log in with Auth0, the app saves parts to each librarian's Google Drive, and Google Cloud Vision reads the page headers.
+
+### What to install
+
+- Git
+- Python 3.14
+- Node.js 22
+- [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (on Windows, run it as `gcloud.cmd` if PowerShell blocks `gcloud.ps1`)
+- Docker Desktop: only to run the API as a container (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md))
+
+### 1. Get the code
+
+```powershell
+git clone https://github.com/angrygorrilla/Band_PDF_Manager.git
+cd Band_PDF_Manager
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+npm --prefix band_pdf_manager install
+```
+
+`requirements.txt` has everything the app needs. `requirements-easyocr.txt` adds EasyOCR and PyTorch, which are needed only for the offline OCR route (`BPM_OCR=easyocr`).
+
+### 2. Connect to Auth0 (login)
+
+The code already points at the project's development tenant. Skip this step if you use that tenant. To set up your own:
+
+1. Create a tenant at [auth0.com](https://auth0.com), then an application of type **Single Page Application**.
+2. In the application's settings, put `http://localhost:5173` in **Allowed Callback URLs**, **Allowed Logout URLs** and **Allowed Web Origins**.
+3. The API checks that each access token carries the user's email. Add it with a post-login Action (**Actions → Library → Create Action**, trigger **Login / Post Login**), then deploy the Action and drag it into the Login flow:
+   ```js
+   exports.onExecutePostLogin = async (event, api) => {
+     api.accessToken.setCustomClaim("https://my-app.example.com/email", event.user.email);
+   };
+   ```
+4. Point the app at your tenant:
+   - In `band_pdf_manager/.env.local` (copy `band_pdf_manager/.env.example`), set `VITE_AUTH0_DOMAIN` (for example `my-tenant.us.auth0.com`) and `VITE_AUTH0_CLIENT_ID`.
+   - Before starting the API, set the same domain for it:
+     ```powershell
+     $env:AUTH0_DOMAIN = "my-tenant.us.auth0.com"
+     ```
+
+The access token's audience is the tenant's Management API (`https://<domain>/api/v2/`). Moving to a dedicated Auth0 API is on the to-do list in [PROGRESS.md](PROGRESS.md).
+
+### 3. Get the Google Cloud IDs (Drive and Vision)
+
+In the [Google Cloud console](https://console.cloud.google.com), use the project `band-pdf-manager` or create your own. Then:
+
+1. **Enable the APIs:** Google Drive API and Cloud Vision API (**APIs & Services → Library**). Vision needs billing turned on for the project, even though the first 1,000 pages a month are free.
+2. **Set up the OAuth consent screen:** choose **External**, add the scope `.../auth/drive.file`, and add your Google account as a **test user**. While the app is in Testing, a Drive connection expires after 7 days; connecting again fixes it.
+3. **Create an OAuth client:** go to **Credentials → Create credentials → OAuth client ID**, type **Web application**. Add the JavaScript origins `http://localhost:5173` and `http://127.0.0.1:5173`. No redirect URI is needed.
+   - Download its JSON as `band_pdf_manager/src/endpoints/secrets/google_web_client.json`. The `secrets/` folder is gitignored, so it never gets committed.
+   - Put its client ID in `band_pdf_manager/.env.local` as `VITE_GOOGLE_CLIENT_ID`.
+4. **Let the API use Vision as you:**
+   ```powershell
+   gcloud.cmd auth application-default login
+   ```
+   ```powershell
+   gcloud.cmd auth application-default set-quota-project band-pdf-manager
+   ```
+5. Optional: set up email alerts when the month's Vision pages pass 50% and 75% of the limit:
+   ```powershell
+   .venv\Scripts\python band_pdf_manager\tools\setup_vision_alerts.py --project band-pdf-manager --email you@example.com
+   ```
+
+The token encryption key (`secrets/token_enc.key`) is created on first use. Keep it: without it, saved Drive connections can't be read.
+
+### 4. Start the system
+
+Start the API in one terminal:
+
+```powershell
+.venv\Scripts\python band_pdf_manager\src\endpoints\pdf_endpoint.py
+```
+
+Start the frontend in another:
+
+```powershell
+npm --prefix band_pdf_manager run dev
+```
+
+Open http://localhost:5173, log in, click **Connect Google Drive**, and upload a score.
+
+**Test mode:** the dev API loads `band_pdf_manager/config/development.env`, which turns on test mode (`BPM_VISION_MODE=recorded`). Vision's answers then come from recordings of three test scores (Humoreske, Randy Standy Stand Tunes and Three Star Polka), so testing uses no Vision quota. Any other score fails with a "Test mode" message. To read other scores with the real API, start the API after running:
+
+```powershell
+$env:BPM_VISION_MODE = "live"
+```
+
+To run the tests:
+
+```powershell
+.venv\Scripts\python -m unittest discover -s band_pdf_manager\tests
+```
+
+```powershell
+npm --prefix band_pdf_manager test
+```
+
+To run the backend tests against Firestore instead of SQLite (needs Docker Desktop running):
+
+```powershell
+.venv\Scripts\python band_pdf_manager\tools\test_with_firestore.py
+```

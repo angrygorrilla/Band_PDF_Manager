@@ -9,6 +9,11 @@ import os
 import time
 import logging
 
+#OCR: Google Cloud Vision (ocr_vision.py) is the chosen way to read the pages, and the default.
+#EasyOCR, below, is kept as it is as an alternate route (BPM_OCR=easyocr): it runs on this machine with no
+#Google account, but needs PyTorch and is slow. It is not part of the Google Cloud deployment; see
+#GCP_SERVERLESS_PLAN.md. pdf_to_image, get_reader and image_to_text are only used by this route.
+
 #generator function that returns all the images in a pdf file in numpy array format
 def pdf_to_image(pdf_file):
     
@@ -53,22 +58,36 @@ def pdf_to_instruments(pdf_file,max_pages=None):
     return assign_instruments(text_to_instrument(page_text))
 
 
-#OCR every page of a score, one page at a time, and return the text found on each page
+#which OCR reads the pages: "vision" (Google Cloud Vision, see ocr_vision.py; the default) or
+#"easyocr" (on this machine, the alternate route). Set with the BPM_OCR environment variable
+OCR_ENGINES = ("vision", "easyocr")
+DEFAULT_OCR = "vision"
+def ocr_engine():
+    engine = os.environ.get("BPM_OCR", DEFAULT_OCR).strip().lower()
+    if engine not in OCR_ENGINES:
+        raise ValueError(f"BPM_OCR must be one of {', '.join(OCR_ENGINES)}, not {engine!r}")
+    return engine
+
+
+#OCR every page of a score and return the text found on each page, as a list of lines per page
 #if pages_dir is given, also save a small PNG of each page there as <page number>.png (from 1),
 #so the librarian can see the pages while checking the split
+#engine overrides BPM_OCR; easyocr reads one page at a time, so only one big rendered page is in memory
 PREVIEW_ZOOM = 1
-def read_pages(pdf_file, pages_dir=None, max_pages=None):
+def read_pages(pdf_file, pages_dir=None, max_pages=None, engine=None):
+    engine = engine or ocr_engine()
     if pages_dir is not None:
         os.makedirs(pages_dir, exist_ok=True)
     preview = fitz.Matrix(PREVIEW_ZOOM, PREVIEW_ZOOM)
-    page_text = []
     with fitz.open(pdf_file) as doc:
-        for index, image in enumerate(itertools.islice(pdf_to_image(doc), max_pages)):
-            page_text.append(image_to_text(image))
-            if pages_dir is not None:
-                doc.load_page(index).get_pixmap(matrix=preview).save(
-                    os.path.join(pages_dir, f"{index + 1}.png"))
-    return page_text
+        count = len(doc) if max_pages is None else min(len(doc), max_pages)
+        if pages_dir is not None:
+            for index in range(count):
+                doc.load_page(index).get_pixmap(matrix=preview).save(os.path.join(pages_dir, f"{index + 1}.png"))
+        if engine == "vision":
+            import ocr_vision
+            return ocr_vision.read_pdf_pages(doc, count)
+        return [image_to_text(image) for image in itertools.islice(pdf_to_image(doc), count)]
 
 
 UNLABELLED_NAME = "Unlabelled pages"
@@ -128,7 +147,10 @@ _KEY = r"[a-g](?:b|#|♭|♯)?"
 #a part number written straight after the instrument's name and any key:
 #"Trumpet in Bb 2", "Horn 3", "Horn2", "Trombone II"; a shared part: "Horn in F 3 & 4"
 #in "Trumpet 1 - 2" the 2 after the dash is a page number, so only the number before it counts
-_part_number = re.compile(rf"\s*(?:in\s+{_KEY}\s*)?(\d{{1,2}}|iv|i{{1,3}})\b(?:\s*(?:&|and)\s*(\d{{1,2}})\b)?")
+#"optional" or "opt." may come before the number: "Electric Bass (optional) 1"
+_part_number = re.compile(
+    rf"\s*(?:in\s+{_KEY}\s*)?(?:[(\[]?\s*opt(?:ional)?\.?\s*[)\]]?\s*)?(\d{{1,2}}|iv|i{{1,3}})\b"
+    rf"(?:\s*(?:&|and)\s*(\d{{1,2}})\b)?")
 _roman = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
 
 #a part number written before the instrument's name, as older band music does:
@@ -233,9 +255,13 @@ def assign_instruments(page_instrument_references):
 #takes a list of lists as input
 #outputs a list of lists for each instrument referenced on each page
 #each instrument name must stand alone: not part of a longer word ("horn" in "flugelhorn")
-#a trailing "s" (plurals) or a digit straight after ("Horn2") is still allowed
-_instrument_patterns=[(instrument,re.compile(r'(?<![a-z])'+re.escape(instrument)+r's?(?![a-z])'))
-                      for instrument in helpers.all_instruments]
+#a digit straight after ("Horn2") is still allowed
+#singular and plural both match: "horns", "basses", and "cymbal" for "cymbals"
+def name_pattern(instrument):
+    stem=instrument[:-1] if instrument.endswith('s') and not instrument.endswith('ss') else instrument
+    return re.compile(r'(?<![a-z])'+re.escape(stem)+r'(?:e?s)?(?![a-z])')
+
+_instrument_patterns=[(instrument,name_pattern(instrument)) for instrument in helpers.all_instruments]
 _instrument_pattern=dict(_instrument_patterns)
 
 #find the instruments named in one piece of text

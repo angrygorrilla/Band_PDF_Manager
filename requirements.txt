@@ -1,5 +1,7 @@
-# Backend dependencies, pinned to the versions tested with Python 3.10.
+# Backend dependencies, pinned to the versions tested with Python 3.14.
 # Install into a venv at the project root:  python -m venv .venv  then  .venv\Scripts\python -m pip install -r requirements.txt
+# These are what the container image installs. For the EasyOCR alternate route (BPM_OCR=easyocr) on a
+# development machine, install requirements-easyocr.txt instead: it adds EasyOCR and PyTorch.
 
 # Web API
 Flask==2.3.3
@@ -15,10 +17,18 @@ google-auth==2.63.3
 google-auth-httplib2==0.4.4
 google-auth-oauthlib==1.5.0
 
-# PDF splitting and OCR (easyocr pulls in PyTorch; the CPU build is enough)
+# Google Cloud Vision (the OCR) uses google-auth above and needs no other package.
+
+# PDF splitting and page images
 pymupdf==1.28.2
 PyPDF2==3.0.1
 pillow==12.3.0
-numpy==2.2.6
-easyocr==1.7.2
-torch==2.14.1
+numpy==2.5.5
+
+# Hosting on Google Cloud: Firestore for jobs (BPM_STORE=firestore) and Cloud Storage for job files
+# (BPM_FILES=gcs). Development uses SQLite and local folders, and never loads these.
+google-cloud-firestore==2.34.2
+google-cloud-storage==3.17.3
+
+# Production web server (the container runs the app with it; not used on Windows)
+gunicorn==23.0.0

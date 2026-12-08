@@ -130,6 +130,7 @@ celerybeat.pid
 # Environments
 .env
 .venv
+.venv-*/
 env/
 venv/
 ENV/
@@ -188,3 +189,9 @@ cython_debug/
 /band_pdf_manager/src/endpoints/hosted_files/
 # Design mockups referenced from plan docs
 !docs/mockups/*.png
+
+# dependency lists (the *.txt rule above is for test output)
+!/requirements*.txt
+
+# Firebase CLI cache
+.firebase/

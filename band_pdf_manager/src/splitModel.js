@@ -167,8 +167,12 @@ const NUMBER_BEFORE = new RegExp(
   `(?<![a-z0-9])(?:(?<solo>solo(?:\\s+or\\s*1\\w*)?)|(?<a>${ORD})(?:\\s*(?:&|and|/)\\s*(?<b>${ORD}))?)\\s+(?:${KEY}\\s+)?$`,
 );
 // after the name and any key: "Trumpet in Bb 2", "Horn2", "Trombone II", "Horn in F 3 & 4";
-// in "Trumpet 1 - 2" the 2 after the dash is a page number
-const NUMBER_AFTER = new RegExp(`^\\s*(?:in\\s+${KEY}\\s*)?(\\d{1,2}|iv|i{1,3})\\b(?:\\s*(?:&|and)\\s*(\\d{1,2})\\b)?`);
+// in "Trumpet 1 - 2" the 2 after the dash is a page number; "optional" or "opt." may come before
+// the number: "Electric Bass (optional) 1"
+const NUMBER_AFTER = new RegExp(
+  `^\\s*(?:in\\s+${KEY}\\s*)?(?:[(\\[]?\\s*opt(?:ional)?\\.?\\s*[)\\]]?\\s*)?(\\d{1,2}|iv|i{1,3})\\b` +
+    `(?:\\s*(?:&|and)\\s*(\\d{1,2})\\b)?`,
+);
 const ROMAN = { i: "1", ii: "2", iii: "3", iv: "4" };
 const ORDINAL_WORDS = { first: "1", second: "2", third: "3", fourth: "4" };
 // 0 is not a part number. A 9 after the name is taken for the bass clef ("Trombone 9:"), unless the
@@ -186,8 +190,11 @@ const shared = (first, second) => (second && second !== first ? `${first} & ${se
 function partNumberIn(instrument, line, partsBefore) {
   const NOT_PART_NUMBERS = partsBefore >= PARTS_BEFORE_A_NINTH ? ["0"] : ["0", BASS_CLEF];
   const lower = line.toLowerCase();
-  const escaped = instrument.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  for (const match of lower.matchAll(new RegExp(`(?<![a-z])${escaped}s?(?![a-z])`, "g"))) {
+  const word = instrument.toLowerCase();
+  // singular and plural both match, as on the server: "Cymbal" for "Cymbals", "Basses" for "Bass"
+  const stem = /[^s]s$/.test(word) ? word.slice(0, -1) : word;
+  const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const match of lower.matchAll(new RegExp(`(?<!\\p{L})${escaped}(?:e?s)?(?!\\p{L})`, "gu"))) {
     const before = lower.slice(0, match.index).match(NUMBER_BEFORE);
     if (before) {
       const { solo, a, b } = before.groups;

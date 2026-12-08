@@ -121,19 +121,28 @@ const ConnectDriveButton = ({ onChange }) => {
 
   return (
     <section className="drive-connect">
-      {drive === null && !error && <p>Checking Google Drive…</p>}
+      {drive === null && !error && <p className="hint">Checking Google Drive…</p>}
       {drive?.connected && (
-        <p>
-          Google Drive: connected{drive.google_email ? ` as ${drive.google_email}` : ""}{" "}
-          <button onClick={disconnect} disabled={busy}>
-            Disconnect
-          </button>
-        </p>
+        <>
+          <p className="connected">
+            <span className="ok">✓ Connected</span>
+            {drive.google_email && <span>as {drive.google_email}</span>}
+            <button onClick={disconnect} disabled={busy}>
+              Disconnect
+            </button>
+          </p>
+          <p className="hint">Parts are saved in the “Band PDF Manager” folder in this Drive.</p>
+        </>
       )}
       {drive && !drive.connected && (
-        <button onClick={connect} disabled={busy}>
-          {busy ? "Connecting…" : "Connect Google Drive"}
-        </button>
+        <>
+          <p className="hint">
+            Connect the Google Drive the parts should go to. The app can only see the files it creates there.
+          </p>
+          <button className="primary" onClick={connect} disabled={busy}>
+            {busy ? "Connecting…" : "Connect Google Drive"}
+          </button>
+        </>
       )}
       {error && <p role="alert">❌ {error}</p>}
     </section>
