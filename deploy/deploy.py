@@ -256,17 +256,26 @@ def deploy(c, r, tag=None):
     else:
         r.run(["gcloud", "scheduler", "jobs", "create", "http", *job_args])
 
-    # the frontend, built to call this API
+    site(c, r, url)
+    return url
+
+
+def site(c, r, url=None):
+    """Builds the frontend to call the API at url (by default the deployed service's) and publishes it."""
+    if not url:
+        url = r.run(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}",
+                     "--format=value(status.url)", "--project", c.project], capture=True) \
+            or f"https://{c.service}-PROJECT-NUMBER.{c.region}.run.app"
     env = {**os.environ, "VITE_API_BASE": url}
     r.run(["npm", "--prefix", "band_pdf_manager", "run", "build"], cwd=ROOT, env=env)
     r.run(["npx", "--yes", "firebase-tools", "deploy", "--only", "hosting", "--project", c.project], cwd=ROOT)
     print(f"\nAPI: {url}\nSite: {c.site_origins[0]}")
-    return url
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("what", choices=["setup", "deploy", "all"])
+    parser.add_argument("what", choices=["setup", "deploy", "site", "all"],
+                        help="site: only build and publish the frontend, for the API already deployed")
     parser.add_argument("--project", default="band-pdf-manager")
     parser.add_argument("--region", default="us-east1")
     parser.add_argument("--test-mode", action="store_true", help="read only the recorded test scores (no Vision quota)")
@@ -279,6 +288,8 @@ def main(argv=None):
         setup(c, r)
     if args.what in ("deploy", "all"):
         deploy(c, r, args.tag)
+    if args.what == "site":
+        site(c, r)
     return r
 
 

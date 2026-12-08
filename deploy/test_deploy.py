@@ -106,6 +106,12 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.commands[-1][:4], ["npx", "--yes", "firebase-tools", "deploy"])
         self.assertIn(["npm", "--prefix", "band_pdf_manager", "run", "build"], self.commands)
 
+    def test_site_only(self):
+        commands = plan("site", "--project", "p1")
+        self.assertFalse(find(commands, "docker"))
+        self.assertFalse(find(commands, "run", "deploy"))
+        self.assertEqual(commands[-1][:4], ["npx", "--yes", "firebase-tools", "deploy"])
+
     def test_test_mode_uses_recordings(self):
         self.assertEqual(deploy.Config("p1", test_mode=True).env_vars()["BPM_VISION_MODE"], "recorded")
         self.assertEqual(deploy.Config("p1").env_vars("https://x")["BPM_SERVICE_URL"], "https://x")
