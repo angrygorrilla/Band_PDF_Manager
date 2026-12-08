@@ -26,7 +26,8 @@ function renderAndUpload() {
   render(<SingleFileUploader job={null} onJobChange={onJobChange} />);
   const file = new File(["%PDF-1.7"], "Score.pdf", { type: "application/pdf" });
   fireEvent.change(document.getElementById("file"), { target: { files: [file] } });
-  fireEvent.click(screen.getByRole("button", { name: "Upload a file" }));
+  expect(screen.getByText(/Score\.pdf · 1 KB/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Upload score" }));
   return { onJobChange, file };
 }
 

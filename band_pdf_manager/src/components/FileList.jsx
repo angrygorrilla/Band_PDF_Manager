@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAuth0 } from "@auth0/auth0-react";
 import { useApi } from "../useApi";
+import { partLabel } from "../partLabel";
 
 const formatDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
+
 
 // Uploads waiting for the librarian to check their parts, then the user's split scores from Google Drive.
 // refreshKey changes when it should reload; onReview(jobId) opens the review screen.
@@ -64,27 +66,38 @@ const FileList = ({ refreshKey, onReview }) => {
         Your scores{" "}
         <button onClick={load} disabled={loading}>{loading ? "Loading…" : "Refresh"}</button>
       </h2>
-      {message && <p>{message}</p>}
-      {scores?.length === 0 && !message && <p>No scores yet. Upload a full score above to split it into parts.</p>}
-      {scores?.map((score) => (
-        <article key={score.job_id} className="score">
-          <h3>
-            <a href={score.folder_url} target="_blank" rel="noreferrer">{score.title}</a>
-          </h3>
-          <ul>
-            {score.parts.map((part) => (
-              <li key={part.id}>
-                <a href={part.url} target="_blank" rel="noreferrer">{part.name}</a>
-              </li>
-            ))}
-            {score.score && (
-              <li key={score.score.id}>
-                <a href={score.score.url} target="_blank" rel="noreferrer">{score.score.name}</a> (full score)
-              </li>
-            )}
-          </ul>
-        </article>
-      ))}
+      {message && <p className="hint">{message}</p>}
+      {scores?.length === 0 && !message && (
+        <p className="hint">No scores yet. Upload a full score above to split it into parts.</p>
+      )}
+      {scores?.length > 0 && (
+        <div className="scores">
+          {scores.map((score) => (
+            <article key={score.job_id} className="score">
+              <h3>
+                <a href={score.folder_url} target="_blank" rel="noreferrer">📁 {score.title}</a>{" "}
+                <span className="hint">· {score.parts.length} parts</span>
+              </h3>
+              <ul>
+                {score.score && (
+                  <li key={score.score.id}>
+                    <a href={score.score.url} target="_blank" rel="noreferrer" title={score.score.name}>
+                      <strong>Full score</strong>
+                    </a>
+                  </li>
+                )}
+                {score.parts.map((part) => (
+                  <li key={part.id}>
+                    <a href={part.url} target="_blank" rel="noreferrer" title={part.name}>
+                      {partLabel(part.name, score.title)}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </div>
+      )}
     </section>
   );
 };

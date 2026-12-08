@@ -83,32 +83,32 @@ const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
 
   return (
     <>
-      <div className="input-group">
-        <input id="file" type="file" accept="application/pdf,.pdf" onChange={handleFileChange} />
+      <p className="hint">One PDF with every part in it, up to 100 MB.</p>
+      <div className="picker">
+        <input id="file" type="file" accept="application/pdf,.pdf" onChange={handleFileChange}
+               aria-label="Choose a PDF score" />
+        {file && (
+          <button onClick={handleUpload} className="submit" disabled={uploading || !jobSettled}>
+            Upload score
+          </button>
+        )}
       </div>
-      {file && (
-        <section>
-          File details:
-          <ul>
-            <li>Name: {file.name}</li>
-            <li>Type: {file.type}</li>
-            <li>Size: {file.size} bytes</li>
-          </ul>
-        </section>
-      )}
+      {file && <p className="chosen hint">{file.name} · {formatSize(file.size)}</p>}
 
-      {file && (
-        <button onClick={handleUpload} className="submit" disabled={uploading || !jobSettled}>
-          Upload a file
-        </button>
+      {uploading && (
+        <>
+          <p>⏳ Uploading selected file... {Math.round(progress * 100)}%</p>
+          <progress className="progress" value={progress} max={1} />
+        </>
       )}
-
-      {uploading && <p>⏳ Uploading selected file... {Math.round(progress * 100)}%</p>}
       {uploadError && <p role="alert">❌ Upload failed: {uploadError}</p>}
       {job && <JobStatus job={job} onReview={onReview} />}
     </>
   )
 }
+
+const formatSize = (bytes) =>
+  bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
 
 const JobStatus = ({ job, onReview }) => {
   switch (job.status) {
