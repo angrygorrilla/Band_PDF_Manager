@@ -16,7 +16,7 @@ vi.mock("./components/FileList", () => ({ default: () => <p>file list</p> }));
 describe("App", () => {
   afterEach(() => {
     cleanup();
-    Object.assign(auth, { isAuthenticated: false, isLoading: false, user: null });
+    Object.assign(auth, { isAuthenticated: false, isLoading: false, user: null, error: undefined });
   });
 
   it("explains the app before logging in", () => {
@@ -47,6 +47,25 @@ describe("App", () => {
     expect(screen.getByRole("region", { name: /^2 ?Upload a full score$/ }).textContent).toMatch(/uploader/);
     expect(screen.getByText("file list")).toBeTruthy();
     expect(screen.getByText(/How it works, and what it puts in your Drive/).closest("details").open).toBe(false);
+  });
+
+  it("explains a login the allow list refused", () => {
+    auth.error = Object.assign(new Error("This account isn't on the list of people who can use Band PDF Manager."),
+      { error: "access_denied" });
+    render(<App />);
+    const alert = screen.getByRole("alert");
+    expect(within(alert).getByRole("heading").textContent).toBe("Band PDF Manager is invite-only for now");
+    expect(alert.textContent).toMatch(/isn't on the list/);
+    expect(within(alert).getByRole("link", { name: "ask for access" })).toBeTruthy();
+    // the welcome and its login button are still there, to try another account
+    expect(screen.getByRole("button", { name: "Log in to get started" })).toBeTruthy();
+  });
+
+  it("shows other login errors plainly", () => {
+    auth.error = Object.assign(new Error("Something went wrong"), { error: "server_error" });
+    render(<App />);
+    expect(within(screen.getByRole("alert")).getByRole("heading").textContent).toBe("You couldn't be logged in");
+    expect(screen.queryByRole("link", { name: "ask for access" })).toBeNull();
   });
 
   it("shows nothing but a loading line while Auth0 starts", () => {
