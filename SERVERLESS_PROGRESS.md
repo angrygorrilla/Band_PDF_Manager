@@ -118,7 +118,8 @@ These can't be scripted, or need someone signed in.
 - [ ] **Disk space:** the image build needs a few GB free on C:.
 
 **Run:**
-- [ ] `.venv\Scripts\python deploy\deploy.py setup`, then `.venv\Scripts\python deploy\deploy.py deploy --test-mode` for the first try. It prints the API and site URLs at the end.
+- [x] `.venv\Scripts\python deploy\deploy.py setup`: run 2026-12-08 with no errors. Checked afterwards: the two service accounts and `bpm-api`'s roles, Firestore (native, `us-east1`) with both indexes building, the bucket (private, uniform access, 15-day `work/` rule, CORS for `PUT` from both site addresses), both secrets, the image repository with its cleanup policy, and the queue (running, 2 tries, 2 at a time).
+- [ ] Then `.venv\Scripts\python deploy\deploy.py deploy --test-mode` for the first try. It prints the API and site URLs at the end.
 
 **After (with those URLs):**
 - [ ] **Auth0:** add `https://band-pdf-manager.web.app` to the application's Allowed Callback URLs, Allowed Logout URLs and Allowed Web Origins.
