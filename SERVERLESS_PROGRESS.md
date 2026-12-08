@@ -49,7 +49,7 @@ Nothing in these branches has created or changed anything in the Google Cloud pr
 - 62 frontend tests pass, including the uploader's two targets, its progress and its error message, and `putFile`.
 
 **Manual checks before merging:**
-- [ ] **Upload in the browser, locally:** run the dev API and frontend, log in, and upload a test score (for example Humoreske). Check that the percentage climbs, the score is read, and the review screen opens. I couldn't log in to the app, so this wasn't run in a browser.
+- [x] **Upload in the browser, locally:** done 2026-12-07 with Humoreske on `serverless-g5` (test mode). The browser used the three steps (`POST /jobs` 201, `PUT /jobs/<id>/file` 200, `POST /jobs/<id>/uploaded` 202). The score was read, the review screen showed the pages, and saving put 11 parts and the full score in Drive. Locally the file goes up too fast to watch the percentage; the frontend tests cover it.
 - [ ] **A real bucket (after G5 has created it):**
   - Upload a score over 32 MiB on the hosted app.
   - This needs the bucket's CORS rule, which lets the site's address send `PUT` with `Content-Type`. The G5 deploy script sets it.
@@ -79,3 +79,51 @@ Nothing in these branches has created or changed anything in the Google Cloud pr
 - [ ] **A real task:** an upload on the hosted app is read through Cloud Tasks. Its log shows `POST /tasks/read` with 200. This is the first time a real Google OIDC token meets `caller_allowed`.
 - [ ] **A retry:** in Cloud Tasks, use "Force run" on a finished task (or create a copy). The job must not change.
 - [ ] **The scheduler:** "Force run" the cleanup job in Cloud Scheduler, and check the log shows `POST /internal/cleanup` with 200.
+
+## G5 · Deploy (branch `serverless-g5`, made from `serverless-g4`)
+
+**Done in code, not run.** [deploy/deploy.py](deploy/deploy.py) sets up the project and deploys the app. Each step checks what already exists, so it's safe to run again. `--dry-run` prints every command and runs nothing.
+
+- **`setup`** (once, and after changing it):
+  - Turns on the APIs.
+  - Makes two service accounts: `bpm-api`, which the API runs as, and `bpm-tasks`, which Cloud Tasks and Cloud Scheduler sign their calls as.
+  - Gives `bpm-api` only the roles it needs: Firestore, its bucket, creating tasks, acting as `bpm-tasks`, signing URLs as itself, reading its two secrets, and writing metrics.
+  - Creates Firestore (native, `us-east1`) and the indexes from [firestore.indexes.json](firestore.indexes.json).
+  - Creates the bucket `<project>-jobs`: private, deletes anything under `work/` after 15 days, and lets the site send `PUT` uploads (CORS).
+  - Creates the secrets through stdin, so neither appears on a command line:
+    - `bpm-google-client`, from this PC's `google_web_client.json`;
+    - `bpm-token-key`, a **new** key made on the spot. Production never uses this PC's key.
+  - Creates the image repository (keeps the newest 2 images) and the task queue (2 tries a task, 2 at a time).
+- **`deploy`** (each release):
+  - Builds the image and pushes it, tagged with the git commit.
+  - Deploys Cloud Run service `api` with: 1 CPU, 1 GiB, 30-minute timeout, 0 to 2 instances, the secrets mounted, and the Firestore, bucket and Cloud Tasks settings.
+  - Sets `BPM_SERVICE_URL` once the URL is known, and lets `bpm-tasks` call the service.
+  - Points the hourly `bpm-cleanup` schedule at `/internal/cleanup`.
+  - Builds the frontend with that API URL and deploys it to Firebase Hosting ([firebase.json](firebase.json), [.firebaserc](.firebaserc)). `VITE_GOOGLE_CLIENT_ID` still comes from `band_pdf_manager/.env.local`.
+- **`--test-mode`** deploys with `BPM_VISION_MODE=recorded`: only the recorded test scores can be read, and no Vision quota is used.
+
+**Tested:** `deploy/test_deploy.py` checks the dry-run commands: roles, the bucket, secrets only through stdin, the queue, the Cloud Run settings, and the order of the steps. Run it with `.venv\Scripts\python -m unittest discover -s deploy`. The script has **not** been run against Google Cloud.
+
+**Manual checks before merging:**
+- [ ] Read through the output of `.venv\Scripts\python deploy\deploy.py all --dry-run` once, before the first real run.
+
+## Before the first deploy, and after it
+
+These can't be scripted, or need someone signed in.
+
+**Before:**
+- [ ] **Add Firebase to the project:** at console.firebase.google.com, "Add project" and pick `band-pdf-manager`. Hosting needs it.
+- [ ] **Sign in:** `gcloud auth login` as a project owner, and `npx firebase-tools login`. Docker Desktop must be running. (gcloud needs `CLOUDSDK_PYTHON` pointing at Python 3.10 or newer: the system Python 3.8 is too old.)
+- [ ] **Budget alert:** in Billing → Budgets, a small monthly budget (for example $10) with emails at 50%, 90% and 100%.
+- [ ] **Disk space:** the image build needs a few GB free on C:.
+
+**Run:**
+- [ ] `.venv\Scripts\python deploy\deploy.py setup`, then `.venv\Scripts\python deploy\deploy.py deploy --test-mode` for the first try. It prints the API and site URLs at the end.
+
+**After (with those URLs):**
+- [ ] **Auth0:** add `https://band-pdf-manager.web.app` to the application's Allowed Callback URLs, Allowed Logout URLs and Allowed Web Origins.
+- [ ] **Google OAuth client:** add `https://band-pdf-manager.web.app` to its Authorized JavaScript origins.
+- [ ] **OAuth consent screen:** publish it ("In production"). Until then, only listed test users can connect Drive, and their tokens expire after 7 days.
+- [ ] **Connect Drive again** on the hosted app: it has a new token key, so it can't read this PC's saved connection.
+- [ ] **The whole flow:** upload a recorded test score, review it, and save it to Drive. Then the G3 check (a score over 32 MiB) and the G4 checks (a real task, a retry, the scheduler).
+- [ ] **Live Vision:** deploy again without `--test-mode`, and read one real score.

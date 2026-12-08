@@ -192,3 +192,6 @@ cython_debug/
 
 # dependency lists (the *.txt rule above is for test output)
 !/requirements*.txt
+
+# Firebase CLI cache
+.firebase/
