@@ -119,10 +119,11 @@ These can't be scripted, or need someone signed in.
 
 **Run:**
 - [x] `.venv\Scripts\python deploy\deploy.py setup`: run 2026-12-08 with no errors. Checked afterwards: the two service accounts and `bpm-api`'s roles, Firestore (native, `us-east1`) with both indexes building, the bucket (private, uniform access, 15-day `work/` rule, CORS for `PUT` from both site addresses), both secrets, the image repository with its cleanup policy, and the queue (running, 2 tries, 2 at a time).
-- [ ] Then `.venv\Scripts\python deploy\deploy.py deploy --test-mode` for the first try. It prints the API and site URLs at the end.
+- [x] Then `.venv\Scripts\python deploy\deploy.py deploy --test-mode` for the first try. It prints the API and site URLs at the end.
   - 2026-12-08, first run: the API is live at `https://api-eyzxgplcma-ue.a.run.app` in test mode. It refuses `/jobs` without a login (401) and the task and cleanup routes without Google's token (403). Its logs show no warnings. The hourly `bpm-cleanup` schedule is set.
   - The first attempt failed at Cloud Run because `gcloud.cmd` runs through `cmd.exe`, which split the settings at `|`. The settings now go in a file (`--env-vars-file`), and a test checks no `gcloud` argument holds `| ^ & < >`.
-  - **Still to do:** publish the site with `.venv\Scripts\python deploy\deploy.py site` (builds and publishes only the frontend). The first try failed ("resolving hosting target of a site with no site name"), because Firebase isn't added to the project yet and the Firebase CLI isn't signed in.
+  - Publishing the site first failed ("resolving hosting target of a site with no site name"), because Firebase wasn't added to the project. After adding it (the project is on the Blaze plan, since billing is on), `.venv\Scripts\python deploy\deploy.py site` published it to `https://band-pdf-manager.web.app`. The Firebase CLI used the `gcloud` sign-in; no separate `firebase login` was needed.
+  - Checked: the site loads, its code calls the Cloud Run API (not `127.0.0.1`), and the API allows the site's address (CORS preflight 200).
 
 **After (with those URLs):**
 - [ ] **Auth0:** add `https://band-pdf-manager.web.app` to the application's Allowed Callback URLs, Allowed Logout URLs and Allowed Web Origins.
