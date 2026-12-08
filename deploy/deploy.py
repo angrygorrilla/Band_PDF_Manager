@@ -7,6 +7,9 @@ Two parts, both safe to run again:
             Registry repository and the Cloud Tasks queue
     deploy  each release: builds and pushes the API image, deploys it to Cloud Run, points the cleanup
             schedule at it, then builds the frontend and deploys it to Firebase Hosting
+    setup-ci  once: lets GitHub Actions deploy main (.github/workflows/ci.yml) without a stored key. It
+            makes a deployer service account and a Workload Identity pool that trusts only this
+            repository's main branch, then prints the two values the workflow needs
 
 Run from the repository root, with the Google Cloud CLI logged in as a project owner, Docker Desktop
 running, and the Firebase CLI available through npx:
@@ -47,6 +50,10 @@ class Config:
         self.key_secret = "bpm-token-key"
         self.scheduler_job = "bpm-cleanup"
         self.site_origins = [f"https://{project}.web.app", f"https://{project}.firebaseapp.com"]
+        self.deployer_account = f"bpm-deployer@{project}.iam.gserviceaccount.com"
+        self.github_repository = "angrygorrilla/Band_PDF_Manager"
+        self.identity_pool = "github"
+        self.identity_provider = "github"
 
     @property
     def queue_path(self):
@@ -207,6 +214,70 @@ def setup(c, r):
         r.run(["gcloud", "tasks", "queues", "create", *queue_args])
 
 
+# what `deploy` does, and so what the GitHub deployer may do: run.admin deploys the service and lets the
+# tasks account call it; the image goes to Artifact Registry; the cleanup job is updated; the site is
+# published (Firebase also reads the project's API keys); the service runs as bpm-api, and the cleanup job
+# signs as bpm-tasks, so the deployer must be able to act as both
+DEPLOYER_ROLES = ["roles/run.admin", "roles/artifactregistry.writer", "roles/cloudscheduler.admin",
+                  "roles/firebasehosting.admin", "roles/serviceusage.apiKeysViewer", "roles/serviceusage.serviceUsageConsumer"]
+
+
+def provider_trust(c):
+    """Which GitHub sign-ins Google Cloud accepts: only workflow runs on this repository's main branch."""
+    return {
+        "--attribute-mapping": "google.subject=assertion.sub,attribute.repository=assertion.repository,"
+                               "attribute.ref=assertion.ref",
+        "--attribute-condition": f"assertion.repository == '{c.github_repository}' && "
+                                 "assertion.ref == 'refs/heads/main'",
+    }
+
+
+def setup_ci(c, r):
+    p = ["--project", c.project]
+    number = r.run(["gcloud", "projects", "describe", c.project, "--format=value(projectNumber)"],
+                   capture=True) or "PROJECT-NUMBER"
+
+    name = c.deployer_account.split("@")[0]
+    if not r.exists(["gcloud", "iam", "service-accounts", "describe", c.deployer_account, *p]):
+        r.run(["gcloud", "iam", "service-accounts", "create", name, "--display-name",
+               "Band PDF Manager deployer (GitHub Actions)", *p])
+    member = f"serviceAccount:{c.deployer_account}"
+    for role in DEPLOYER_ROLES:
+        r.run(["gcloud", "projects", "add-iam-policy-binding", c.project, "--member", member, "--role", role,
+               "--condition=None", "--quiet"])
+    for account in (c.api_account, c.invoker_account):
+        r.run(["gcloud", "iam", "service-accounts", "add-iam-policy-binding", account, "--member", member,
+               "--role", "roles/iam.serviceAccountUser", *p])
+
+    # GitHub's sign-in tokens are trusted only from this repository's main branch
+    where = ["--location=global", *p]
+    if not r.exists(["gcloud", "iam", "workload-identity-pools", "describe", c.identity_pool, *where]):
+        r.run(["gcloud", "iam", "workload-identity-pools", "create", c.identity_pool,
+               "--display-name=GitHub Actions", *where])
+    # in a flags file: the condition's && would end the command in cmd.exe, which runs gcloud.cmd
+    trust = write_temp_json(provider_trust(c))
+    provider_args = [c.identity_provider, f"--workload-identity-pool={c.identity_pool}",
+                     f"--flags-file={trust}", *where]
+    try:
+        if r.exists(["gcloud", "iam", "workload-identity-pools", "providers", "describe", c.identity_provider,
+                     f"--workload-identity-pool={c.identity_pool}", *where]):
+            r.run(["gcloud", "iam", "workload-identity-pools", "providers", "update-oidc", *provider_args])
+        else:
+            r.run(["gcloud", "iam", "workload-identity-pools", "providers", "create-oidc", *provider_args,
+                   "--issuer-uri=https://token.actions.githubusercontent.com"])
+    finally:
+        os.remove(trust)
+    pool = f"projects/{number}/locations/global/workloadIdentityPools/{c.identity_pool}"
+    r.run(["gcloud", "iam", "service-accounts", "add-iam-policy-binding", c.deployer_account,
+           "--member", f"principalSet://iam.googleapis.com/{pool}/attribute.repository/{c.github_repository}",
+           "--role", "roles/iam.workloadIdentityUser", *p])
+
+    provider = f"{pool}/providers/{c.identity_provider}"
+    print(f"\nIn .github/workflows/ci.yml:\n  workload_identity_provider: {provider}\n"
+          f"  service_account: {c.deployer_account}")
+    return provider
+
+
 def git_tag():
     try:
         return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, check=True,
@@ -274,7 +345,7 @@ def site(c, r, url=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("what", choices=["setup", "deploy", "site", "all"],
+    parser.add_argument("what", choices=["setup", "deploy", "site", "all", "setup-ci"],
                         help="site: only build and publish the frontend, for the API already deployed")
     parser.add_argument("--project", default="band-pdf-manager")
     parser.add_argument("--region", default="us-east1")
@@ -290,6 +361,8 @@ def main(argv=None):
         deploy(c, r, args.tag)
     if args.what == "site":
         site(c, r)
+    if args.what == "setup-ci":
+        setup_ci(c, r)
     return r
 
 

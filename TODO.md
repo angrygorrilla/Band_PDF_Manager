@@ -20,10 +20,11 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
     - a second Firebase Hosting site, such as `band-pdf-manager-test.web.app`, pointing at `api-test`;
     - its URL added to the Auth0 and Google OAuth allowed origins and redirects.
   - `deploy.py`: an `--env test|live` option choosing the service, site and settings. Refuse to deploy to live from anything but `main`, with no uncommitted changes.
-  - Later, with GitHub Actions (roadmap, "Finish going live"):
-    - run the tests on every pull request;
-    - publish each pull request's frontend to a Firebase preview channel;
-    - deploy `dev` to test on every push, and `main` to live on merge, signing in to Google Cloud with Workload Identity Federation (no stored key).
+  - GitHub Actions (roadmap, "Finish going live"):
+    - [x] run the tests on every pull request (`.github/workflows/ci.yml`);
+    - [x] deploy `main` to live on merge, signing in to Google Cloud with Workload Identity Federation (no stored key);
+    - [ ] publish each pull request's frontend to a Firebase preview channel;
+    - [ ] deploy `dev` to test on every push, once the test environment exists. The Workload Identity provider trusts only `main` today; widen its condition (`provider_trust` in `deploy.py`) to let `dev` in.
 
 - [ ] **Telemetry, so I can see when things fail.** Today a failure only shows in the Cloud Run logs, if I go looking.
   - Alerts in Cloud Monitoring, sent to me by email:

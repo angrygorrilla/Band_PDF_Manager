@@ -117,9 +117,42 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(deploy.Config("p1").env_vars("https://x")["BPM_SERVICE_URL"], "https://x")
 
     def test_no_shell_characters_anywhere(self):
-        for command in self.commands + plan("setup", "--project", "p1"):
+        for command in self.commands + plan("setup", "--project", "p1") + plan("setup-ci", "--project", "p1"):
             if command[0] == "gcloud":
                 self.assertFalse(any(ch in a for a in command for ch in "|^&<>"), command)
+
+
+class SetupCiTest(unittest.TestCase):
+    def setUp(self):
+        self.commands = plan("setup-ci", "--project", "p1")
+
+    def test_deployer_can_do_what_deploy_does(self):
+        self.assertTrue(find(self.commands, "service-accounts", "create", "bpm-deployer"))
+        deployer = "serviceAccount:bpm-deployer@p1.iam.gserviceaccount.com"
+        project_roles = {c[c.index("--role") + 1] for c in find(self.commands, "projects", "add-iam-policy-binding")
+                         if deployer in c}
+        self.assertEqual(project_roles, set(deploy.DEPLOYER_ROLES))
+        acts_as = {c[4] for c in find(self.commands, "service-accounts", "add-iam-policy-binding",
+                                      "roles/iam.serviceAccountUser") if deployer in c}
+        self.assertEqual(acts_as, {"bpm-api@p1.iam.gserviceaccount.com", "bpm-tasks@p1.iam.gserviceaccount.com"})
+
+    def test_only_this_repository_main_branch_is_trusted(self):
+        trust = deploy.provider_trust(deploy.Config("p1"))
+        self.assertEqual(trust["--attribute-condition"],
+                         "assertion.repository == 'angrygorrilla/Band_PDF_Manager' && "
+                         "assertion.ref == 'refs/heads/main'")
+        provider = find(self.commands, "providers", "create-oidc")[0]
+        self.assertEqual(flag(provider, "--issuer-uri"), "https://token.actions.githubusercontent.com")
+        self.assertTrue(flag(provider, "--flags-file").endswith(".json"))
+        link = find(self.commands, "roles/iam.workloadIdentityUser")[0]
+        self.assertEqual(link[4], "bpm-deployer@p1.iam.gserviceaccount.com")
+        self.assertTrue(link[link.index("--member") + 1].startswith("principalSet://iam.googleapis.com/projects/"))
+        self.assertTrue(link[link.index("--member") + 1].endswith(
+            "/workloadIdentityPools/github/attribute.repository/angrygorrilla/Band_PDF_Manager"))
+
+    def test_nothing_is_deployed(self):
+        self.assertFalse(find(self.commands, "run", "deploy"))
+        self.assertFalse(find(self.commands, "docker"))
 
 
 if __name__ == "__main__":
