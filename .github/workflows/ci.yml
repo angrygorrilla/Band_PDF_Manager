@@ -1,0 +1,74 @@
+# Tests every pull request, and deploys main to the live app once its tests pass.
+# The deploy signs in to Google Cloud as bpm-deployer through Workload Identity Federation, so no key is
+# stored in GitHub. `deploy/deploy.py setup-ci` made that access; it trusts only this repository's main.
+name: Test and deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: # "Run workflow" on main redeploys it
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s band_pdf_manager/tests
+      - run: python -m unittest discover -s deploy
+
+  frontend:
+    name: Frontend tests and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: band_pdf_manager/package-lock.json
+      - run: npm --prefix band_pdf_manager ci --no-audit --no-fund
+      - run: npm --prefix band_pdf_manager test
+      - run: npm --prefix band_pdf_manager run lint
+      - run: npm --prefix band_pdf_manager run build
+
+  deploy:
+    name: Deploy to live
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: live
+      url: https://band-pdf-manager.web.app
+    concurrency:
+      group: deploy-live
+      cancel-in-progress: false # a deploy already running finishes; the next one waits
+    permissions:
+      contents: read
+      id-token: write # to sign in to Google Cloud
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: band_pdf_manager/package-lock.json
+      - run: npm --prefix band_pdf_manager ci --no-audit --no-fund
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/83048484387/locations/global/workloadIdentityPools/github/providers/github
+          service_account: bpm-deployer@band-pdf-manager.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: python deploy/deploy.py deploy

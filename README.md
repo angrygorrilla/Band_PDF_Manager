@@ -126,3 +126,11 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 ```powershell
 .venv\Scripts\python band_pdf_manager\tools\test_with_firestore.py
 ```
+
+## Deploying
+
+Merging a pull request into `main` deploys it. The GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend and frontend tests on every pull request and every push to `main`. When they pass on `main`, it runs `deploy/deploy.py deploy`: the API goes to Cloud Run and the site to Firebase Hosting. To redeploy `main` without a new commit, use **Actions → Test and deploy → Run workflow**.
+
+The workflow signs in to Google Cloud as the `bpm-deployer` service account through Workload Identity Federation, so no key is stored in GitHub. Google Cloud accepts that sign-in only from this repository's `main` branch. `deploy/deploy.py setup-ci` creates this access, and running it again is safe.
+
+You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`.
