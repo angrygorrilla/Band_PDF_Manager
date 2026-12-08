@@ -128,7 +128,7 @@ These can't be scripted, or need someone signed in.
 **After (with those URLs):**
 - [ ] **Auth0:** add `https://band-pdf-manager.web.app` to the application's Allowed Callback URLs, Allowed Logout URLs and Allowed Web Origins.
 - [ ] **Google OAuth client:** add `https://band-pdf-manager.web.app` to its Authorized JavaScript origins.
-- [ ] **OAuth consent screen:** publish it ("In production"). Until then, only listed test users can connect Drive, and their tokens expire after 7 days.
+- [x] **OAuth consent screen:** published 2026-12-08, after filling in Branding (home page `https://band-pdf-manager.web.app`, privacy policy `https://band-pdf-manager.web.app/privacy.html`, which the site now serves). Until then, only listed test users can connect Drive, and their tokens expire after 7 days.
 - [ ] **Connect Drive again** on the hosted app: it has a new token key, so it can't read this PC's saved connection.
 - [ ] **The whole flow:** upload a recorded test score, review it, and save it to Drive. Then the G3 check (a score over 32 MiB) and the G4 checks (a real task, a retry, the scheduler).
 - [ ] **Live Vision:** deploy again without `--test-mode`, and read one real score.

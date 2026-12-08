@@ -38,6 +38,7 @@ def _stream(upload):
 
 
 UPLOAD_MINUTES = 15  # how long a signed upload URL works
+CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"  # what the IAM signing API needs
 
 
 class LocalFiles:
@@ -86,6 +87,7 @@ class CloudStorageFiles:
 
     def __init__(self, bucket=None):
         self._bucket = bucket  # a google.cloud.storage Bucket, or a test's stand-in for one
+        self._signer = None  # credentials for signing upload URLs (see _signing)
 
     @property
     def bucket(self):
@@ -111,15 +113,22 @@ class CloudStorageFiles:
 
     def _signing(self):
         """On Cloud Run the credentials hold no private key, so the URL is signed through the IAM API with
-        the service account's access token (the account needs roles/iam.serviceAccountTokenCreator on itself)."""
+        the service account's access token (the account needs roles/iam.serviceAccountTokenCreator on itself).
+
+        The storage client's own token is scoped to Cloud Storage only, and the IAM API refuses it
+        ("insufficient authentication scopes"), so signing uses separate credentials scoped to cloud-platform."""
         credentials = getattr(getattr(self.bucket, "client", None), "_credentials", None)
         if credentials is None or hasattr(credentials, "sign_bytes"):
             return {}
         from google.auth.transport.requests import Request
 
-        if not credentials.valid:
-            credentials.refresh(Request())
-        return {"service_account_email": credentials.service_account_email, "access_token": credentials.token}
+        if self._signer is None:
+            import google.auth
+
+            self._signer, _ = google.auth.default(scopes=[CLOUD_PLATFORM_SCOPE])
+        if not self._signer.valid:
+            self._signer.refresh(Request())
+        return {"service_account_email": self._signer.service_account_email, "access_token": self._signer.token}
 
     def score_size(self, job_id):
         blob = self.bucket.get_blob(self._name(job_id, SCORE_NAME))
