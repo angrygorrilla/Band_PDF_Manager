@@ -12,7 +12,7 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 
 ## 1. Part grouping, more instruments, and part types (UI)
 
-**Goal:** the librarian can say which parts belong together, use any instrument the band has, and mark what kind of part a file is, without typing the same corrections every time.
+**Goal:** the librarian can say which parts belong together, use the instruments a band usually has, and mark what kind of part a file is.
 
 ### 1a. Grouping parts
 
@@ -28,8 +28,6 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 
 - Extend the list with common band names it misses: Mellophone, Alto Clarinet, Contra-alto Clarinet, Baritone (horn), Low Brass, Drum Set, Auxiliary Percussion, Keyboard, Guitar, Conductor.
 - Read the usual abbreviations: Tpt, Tbn, Euph, Bari Sax, B. Cl., Fl., Hn.
-- **Custom instruments:** in review, a part name the app doesn't know is offered as a new instrument. Once confirmed, it's recognised from then on.
-- **Learn from corrections:** when the librarian renames an OCR result (for example "Trpt" → "Trumpet"), the app stores that alias for the librarian. Future scans then get it right.
 
 ### 1c. Part types
 
@@ -37,7 +35,7 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - **Key and clef variants:** "Trumpet in B♭", "Horn in F", "Euphonium T.C." and "Euphonium B.C." are kept apart. The variant becomes part of the file name when the score has more than one.
 - **Ensemble type** for each upload: concert band, jazz band, orchestra or marching band. It narrows which instruments to look for, and in what order to list them.
 
-**Done when:** a score with "Low Brass", "Mellophone" and treble-clef and bass-clef Euphonium parts is read with no typing. Trumpets 1–3 can be saved as one "Trumpets" PDF. A rename made once is right on the next upload.
+**Done when:** a score with "Low Brass", "Mellophone" and treble-clef and bass-clef Euphonium parts is read with no typing. Trumpets 1–3 can be saved as one "Trumpets" PDF.
 
 ## 2. A formal instrument hierarchy
 
@@ -55,7 +53,7 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 
 - Each node has a display name, aliases and abbreviations, and its position in **score order**: the order instruments are printed in a concert band or orchestra score.
 - Store it as one data file, for example `instruments.json`. The backend reads it for OCR matching and file names; the frontend reads it for the review screen's lists, sections and suggestions. This replaces both `all_instruments` and the frontend's `baseName`.
-- Custom instruments and learned aliases (1b) are each librarian's additions on top of the shared file. They're stored in Firestore.
+- Leave room for each librarian's own names on top of the shared file (see "Your own names" under Blue sky).
 
 ### What it enables
 
@@ -69,7 +67,6 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 1. Write the model and the data file. Load it in both backend and frontend, with tests that today's flat list maps into it one-to-one.
 2. Switch OCR matching (`pdf_page_titles.py`) to the hierarchy and its aliases, and test it against the three recorded scores.
 3. Switch the review screen to the hierarchy: suggestions, sections, score order.
-4. Add per-librarian custom instruments and aliases.
 
 **Done when:** the hierarchy is the only list of instruments, all three recorded scores still read the same or better, and parts appear in score order.
 
@@ -81,7 +78,6 @@ Not yet agreed: ideas to pick from, roughly in the order I'd do them.
    - Merge the serverless PRs in order.
    - Upload a scan over 32 MiB on the hosted app.
    - Run the tests on every pull request with GitHub Actions, and deploy from `main`.
-   - Set up an alert for failed jobs and server errors.
 2. **An instrument library view:** every part for one instrument across all scores, such as all Tuba parts. This is what players actually look for.
 3. **A shared band library:** several librarians working on one library, in a shared Drive, with a choice of who can upload and who can only view.
 4. **Batch upload:** several scores at once, each read in turn and waiting for review.
@@ -112,6 +108,10 @@ Not part of this tool for now. Recorded so the design doesn't rule them out.
 
 - **People to send parts to:** a management page with a list of people and their email addresses, and the part or section each plays.
 - **Concerts:** a concert section where the librarian picks scores from their list of scores in Drive to make a set list.
+- **Your own names:** add an instrument the app doesn't know, and fix a name once so it's right next time.
+  - **Custom instruments:** in review, a part name the app doesn't know is offered as a new instrument. Once confirmed, it's recognised from then on.
+  - **Learn from corrections:** when the librarian renames an OCR result (for example "Trpt" → "Trumpet"), the app stores that alias. Future scans then get it right.
+  - Open question: per librarian, or shared with everyone using the app?
 - **Sending parts by email:** for a concert, or a single score, email each person the parts they play, as links to the Drive files or as attachments.
 
 ## Open questions
@@ -119,4 +119,3 @@ Not part of this tool for now. Recorded so the design doesn't rule them out.
 - **Grouping layout:** should the default be flat (as today), or by section?
 - **Combined section PDFs:** are they needed, or is a folder per section enough?
 - **Ensemble types:** which matter first? Concert band only, or jazz band and orchestra too?
-- **Custom instruments:** should they be per librarian, or shared with everyone using the app?
