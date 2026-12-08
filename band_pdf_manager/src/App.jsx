@@ -94,6 +94,8 @@ function App() {
       <Header />
       <main>{content}</main>
       <footer className="app-footer">
+        <a href="/roadmap.html">What's next</a>
+        <span aria-hidden="true">·</span>
         <a href="/privacy.html">Privacy policy</a>
         <span aria-hidden="true">·</span>
         <a href="https://github.com/angrygorrilla/Band_PDF_Manager/issues" target="_blank" rel="noreferrer">

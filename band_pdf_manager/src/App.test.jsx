@@ -33,6 +33,7 @@ describe("App", () => {
     expect(tree.textContent).toMatch(/Band PDF Manager/);
     expect(tree.textContent).toMatch(/Humoreske - Clarinet\.pdf/);
     expect(screen.getByRole("link", { name: "Privacy policy" }).getAttribute("href")).toBe("/privacy.html");
+    expect(screen.getByRole("link", { name: "What's next" }).getAttribute("href")).toBe("/roadmap.html");
     expect(screen.queryByText("uploader")).toBeNull();
   });
 
