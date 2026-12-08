@@ -17,6 +17,7 @@ import drive_client
 import google_auth
 import job_files
 import splits
+import task_queue
 from auth import register_auth_error_handler, requires_auth
 from google_auth import google_bp
 
@@ -31,6 +32,10 @@ PAGES_DIR = job_files.PAGES_DIR
 # the worker's two kinds of task
 READ = "read"  # OCR the score and propose a split, then wait for the librarian
 SAVE = "save"  # split the score as the librarian approved and upload it to Drive
+
+# a job still being worked on after this was stopped part way (a lost task, or a stopped server): it fails
+STUCK_AFTER = timedelta(hours=1)
+STUCK_MESSAGE = "Something stopped this job before it finished. Upload the PDF again."
 
 REVIEW_EXPIRY = timedelta(days=14)
 EXPIRED_MESSAGE = "Nobody checked the parts within 14 days, so this upload was removed. Upload the PDF again."
@@ -148,9 +153,11 @@ def upload_to_drive(job, pdf_path, parts):
         raise
 
 
-#step 1: read the score with OCR and propose a split for the librarian to check
+#step 1: read the score with OCR and propose a split for the librarian to check.
+#returns False, doing nothing, if the job is not queued: a repeated task (Cloud Tasks may run one twice)
 def read_job(job):
-    db.update_job(job["id"], "reading")
+    if not db.update_job(job["id"], "reading", from_status="queued"):
+        return False
     try:
         with job_files.current().workspace(job["id"]) as work:
             page_texts = read_pages(os.path.join(work, SCORE_NAME), os.path.join(work, PAGES_DIR))
@@ -165,8 +172,11 @@ def read_job(job):
     log.info("job %s read: %d pages, waiting for review", job["id"], proposal["page_count"])
 
 
-#step 2: split the score the way the librarian approved and upload the parts
+#step 2: split the score the way the librarian approved and upload the parts.
+#returns False, doing nothing, if another run has already claimed it (splitting -> uploading)
 def save_job(job):
+    if not db.update_job(job["id"], "uploading", from_status="splitting"):
+        return False
     files = splits.split_to_files(job["final_split"]["segments"])
     with job_files.current().workspace(job["id"]) as work:
         pdf_path = os.path.join(work, SCORE_NAME)
@@ -199,8 +209,11 @@ def run_task(kind, job_id):
         return
     keep_folder = False
     try:
-        TASKS[kind](job)
-        keep_folder = kind == READ
+        if TASKS[kind](job) is False:
+            log.info("job %s: %s task skipped, the job is %s", job_id, kind, job["status"])
+            keep_folder = True  # another run has the job, or it is finished: its files are not ours to delete
+        else:
+            keep_folder = kind == READ
     except Exception as e:
         log.exception("job %s failed during %s", job_id, kind)
         message = str(e) if isinstance(e, JobError) else "Something went wrong while processing this PDF."
@@ -214,6 +227,14 @@ def run_task(kind, job_id):
                 job_files.current().delete(job_id)
             except Exception:
                 log.exception("could not delete the files of job %s", job_id)
+
+
+#hand a task to the worker: the in-memory queue, or Cloud Tasks (task_queue.py)
+def enqueue(kind, job_id):
+    if task_queue.mode() == "cloudtasks":
+        task_queue.create(kind, job_id)
+    else:
+        data_queue.put((kind, job_id))
 
 
 #simple queue for now; each item is (kind, job_id)
@@ -245,6 +266,13 @@ def clean_up_work():
             expired += 1
     if expired:
         log.info("expired %d job(s) that were not checked within %d days", expired, REVIEW_EXPIRY.days)
+
+    stuck_cutoff = (datetime.now(timezone.utc) - STUCK_AFTER).isoformat()
+    for status in db.UNFINISHED_STATUSES:
+        for job_id in db.jobs_older_than(status, stuck_cutoff):
+            if db.update_job(job_id, "error", from_status=status, error=STUCK_MESSAGE):
+                files.delete(job_id)
+                log.warning("job %s was stuck in %s and has failed", job_id, status)
 
     upload_cutoff = (datetime.now(timezone.utc) - UPLOAD_WAIT).isoformat()
     for job_id in db.jobs_older_than("awaiting_file", upload_cutoff):
@@ -439,7 +467,7 @@ def save_split(job_id):
     if not db.update_job(job_id, "splitting", from_status="review", final_split=final, reviewed_at=utc_now(),
                          parts_count=len(splits.split_to_files(segments))):
         return not_in_review(db.get_job(job_id))
-    data_queue.put((SAVE, job_id))
+    enqueue(SAVE, job_id)
     return jsonify(job_json(db.get_job(job_id)))
 
 
@@ -533,7 +561,7 @@ def file_uploaded(job_id):
         return problem
     if not db.update_job(job_id, "queued", from_status="awaiting_file"):
         return not_awaiting_file(db.get_job(job_id))
-    data_queue.put((READ, job_id))
+    enqueue(READ, job_id)
     return jsonify(job_json(db.get_job(job_id))), 202
 
 
@@ -552,8 +580,30 @@ def upload_file():
 
     job_id = db.create_job(g.auth0_sub, filename)
     job_files.current().save_score(job_id, file)
-    data_queue.put((READ, job_id))
+    enqueue(READ, job_id)
     return jsonify(job_json(db.get_job(job_id))), 202
+
+
+#Cloud Tasks runs a task by calling this (plan step G4). The reply is 200 once the task has run, even if
+#the job failed (run_task records that), so Cloud Tasks only retries a task whose run was cut short
+@app.route("/tasks/<string:kind>", methods=["POST"])
+def run_cloud_task(kind):
+    if not task_queue.caller_allowed(request.headers.get("Authorization")):
+        return jsonify({"code": "forbidden", "description": "Only Cloud Tasks may run tasks"}), 403
+    job_id = (request.get_json(silent=True) or {}).get("job_id")
+    if kind not in TASKS or not isinstance(job_id, str):
+        return jsonify({"code": "bad_task", "description": "Unknown task"}), 400
+    run_task(kind, job_id)
+    return jsonify({"kind": kind, "job_id": job_id})
+
+
+#Cloud Scheduler calls this hourly in place of the cleanup thread
+@app.route("/internal/cleanup", methods=["POST"])
+def run_cleanup():
+    if not task_queue.caller_allowed(request.headers.get("Authorization")):
+        return jsonify({"code": "forbidden", "description": "Only Cloud Scheduler may run the cleanup"}), 403
+    clean_up_work()
+    return jsonify({"done": True})
 
 
 _started = False
@@ -566,6 +616,11 @@ def start_background():
     if _started:
         return
     _started = True
+    if task_queue.mode() == "cloudtasks":
+        # Cloud Tasks and Cloud Scheduler do this work, and other instances may be mid-task: a new
+        # instance must not fail their jobs as a restart would
+        log.info("tasks run through Cloud Tasks; no worker thread or cleanup timer in this process")
+        return
     recover_jobs()
     start_worker()
     start_cleanup()

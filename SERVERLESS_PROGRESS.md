@@ -57,3 +57,25 @@ Nothing in these branches has created or changed anything in the Google Cloud pr
 
 **Notes:**
 - A signed URL can't be made with your own gcloud login (user credentials can't sign). So `BPM_FILES=gcs` on this PC needs a service account key or impersonation. On Cloud Run, it works as described above.
+
+## G4 · Cloud Tasks and cleanup (branch `serverless-g4`, made from `serverless-g3`)
+
+**Done in code.** With `BPM_QUEUE=cloudtasks`, the API hands each task to Cloud Tasks (`task_queue.py`, through the Cloud Tasks REST API) in place of the in-memory queue.
+
+- **How a task runs:** Cloud Tasks calls the same service back at `POST /tasks/read` or `POST /tasks/save`. It sends `{"job_id"}` and a Google-signed OIDC token for `BPM_TASKS_INVOKER`, with `BPM_SERVICE_URL` as the audience. The routes refuse anything else, an Auth0 login included.
+- **Safe to repeat:** each task first claims its job (`queued → reading`, `splitting → uploading`). A repeated task finds the job taken, does nothing, and leaves its files alone.
+- **The reply:** the route answers 200 once the task has run, even if the job failed, because the failure is recorded on the job. So Cloud Tasks only retries a run that was cut short.
+- **Cleanup:** Cloud Scheduler calls `POST /internal/cleanup`, with the same token check. The cleanup now also fails any job stuck in `queued`, `reading`, `splitting` or `uploading` for over an hour ("Something stopped this job before it finished"). That covers a lost task or a stopped instance.
+- **On Cloud Run:** a new instance starts no worker thread and no cleanup timer, and doesn't fail other jobs as a restart would, because other instances may be mid-task.
+- **Development:** unchanged. `memory` is the default.
+
+**Settings for Cloud Tasks:** `BPM_QUEUE=cloudtasks`, `BPM_TASKS_QUEUE` (`projects/<p>/locations/us-east1/queues/<name>`), `BPM_SERVICE_URL` and `BPM_TASKS_INVOKER`.
+
+**Tested:**
+- 242 backend tests pass on SQLite and on the Firestore emulator. That includes a full upload → read → review → save through the task routes, a repeated read and a repeated save, refused callers, stuck jobs, and no threads in Cloud Tasks mode.
+- The image starts in Cloud Tasks mode with no worker thread, and refuses a task call without a token (403).
+
+**Manual checks before merging (after G5 has deployed):**
+- [ ] **A real task:** an upload on the hosted app is read through Cloud Tasks. Its log shows `POST /tasks/read` with 200. This is the first time a real Google OIDC token meets `caller_allowed`.
+- [ ] **A retry:** in Cloud Tasks, use "Force run" on a finished task (or create a copy). The job must not change.
+- [ ] **The scheduler:** "Force run" the cleanup job in Cloud Scheduler, and check the log shows `POST /internal/cleanup` with 200.
