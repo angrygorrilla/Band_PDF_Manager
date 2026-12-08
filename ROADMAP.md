@@ -82,17 +82,37 @@ Not yet agreed: ideas to pick from, roughly in the order I'd do them.
    - Upload a scan over 32 MiB on the hosted app.
    - Run the tests on every pull request with GitHub Actions, and deploy from `main`.
    - Set up an alert for failed jobs and server errors.
-2. **Edit or delete a saved score:** reopen a saved score's split, fix it, and replace its files in Drive. Today, saving again makes a second folder. Also allow removing a score, and its folder, from the app.
-3. **An instrument library view:** every part for one instrument across all scores, such as all Tuba parts. This is what players actually look for.
-4. **Concert folders:** pick the scores for a concert or set list, and get a folder per player with just their parts, in concert order. Optionally one combined, printable PDF per player.
-5. **Sharing with players:** share a section's or player's folder from the app, using Drive sharing, so players don't need to log in.
-6. **A shared band library:** several librarians working on one library, in a shared Drive, with a choice of who can upload and who can only view.
-7. **Batch upload:** several scores at once, each read in turn and waiting for review.
-8. **Review on a tablet:** make the review screen work with touch and on narrower screens. Also do an accessibility pass: keyboard use and screen reader labels.
-9. **Smaller things:**
+2. **An instrument library view:** every part for one instrument across all scores, such as all Tuba parts. This is what players actually look for.
+3. **A shared band library:** several librarians working on one library, in a shared Drive, with a choice of who can upload and who can only view.
+4. **Batch upload:** several scores at once, each read in turn and waiting for review.
+5. **Smaller things:**
    - a custom domain;
    - a usage page showing Vision pages left this month;
-   - an export of the job history.
+   - an export of the job history;
+   - an accessibility pass: keyboard use and screen reader labels.
+
+### Nice to have: review a saved score again
+
+Reopen a saved score's split, fix it, and replace its files in Drive. Today, saving again makes a second folder. Also allow removing a score, and its folder, from the app.
+
+Bookmarks would make this cheap, and help on their own:
+
+- **Mark the PDFs with bookmarks:** each saved part PDF gets a bookmark with its part name, on its first page.
+- **Save a complete score with bookmarks:** the full score saved to Drive gets one bookmark per part, at the page where it starts, so it can be navigated in any PDF reader. Today the full score is saved exactly as uploaded.
+- **Check for bookmarks before OCR:** when a score is uploaded, look for part bookmarks first.
+  - If they cover the pages, propose the split from them and skip Vision. That saves pages from the monthly 1,000.
+  - If they don't, read the pages as now.
+  - Either way, the librarian still checks the split.
+
+Reviewing a saved score again then means opening its bookmarked full score from Drive: the split comes back from the bookmarks, with no new upload and no OCR.
+
+## 4. Blue sky
+
+Not part of this tool for now. Recorded so the design doesn't rule them out.
+
+- **People to send parts to:** a management page with a list of people and their email addresses, and the part or section each plays.
+- **Concerts:** a concert section where the librarian picks scores from their list of scores in Drive to make a set list.
+- **Sending parts by email:** for a concert, or a single score, email each person the parts they play, as links to the Drive files or as attachments.
 
 ## Open questions
 
