@@ -67,8 +67,7 @@ class Config:
         }
         if service_url:
             values["BPM_SERVICE_URL"] = service_url
-        # "^|^" makes | the separator, since FRONTEND_ORIGINS holds commas
-        return "^|^" + "|".join(f"{k}={v}" for k, v in values.items())
+        return values
 
 
 class Runner:
@@ -223,15 +222,25 @@ def deploy(c, r, tag=None):
     r.run(["docker", "build", "-t", image, "."], cwd=ROOT)
     r.run(["docker", "push", image])
 
+    # a redeploy keeps the service's URL, which the tasks need from the first request
+    url = None
+    if r.exists(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}", *p]):
+        url = r.run(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}",
+                     "--format=value(status.url)", *p], capture=True)
+    # the settings go in a file: gcloud.cmd runs through cmd.exe, which would split them at | or ^
+    env_file = write_temp_json(c.env_vars(url))
     service_args = [
         c.service, f"--image={image}", f"--region={c.region}", f"--service-account={c.api_account}",
         "--allow-unauthenticated",  # the browser calls it; the app checks Auth0 logins and task tokens itself
         "--cpu=1", "--memory=1Gi", "--concurrency=8", "--timeout=1800", "--min-instances=0", "--max-instances=2",
         f"--set-secrets=/var/bpm/key/token_enc.key={c.key_secret}:latest,"
         f"/var/bpm/client/google_web_client.json={c.client_secret}:latest",
-        f"--set-env-vars={c.env_vars()}", *p]
-    r.run(["gcloud", "run", "deploy", *service_args])
-    url = r.run(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}",
+        f"--env-vars-file={env_file}", *p]
+    try:
+        r.run(["gcloud", "run", "deploy", *service_args])
+    finally:
+        os.remove(env_file)
+    url = url or r.run(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}",
                  "--format=value(status.url)", *p], capture=True) or f"https://{c.service}-PROJECT-NUMBER.{c.region}.run.app"
     # the service's own URL is only known once it exists: tasks call it, and tokens are made for it
     r.run(["gcloud", "run", "services", "update", c.service, f"--region={c.region}",

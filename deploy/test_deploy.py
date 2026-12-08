@@ -75,7 +75,9 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(flag(run, "--service-account"), "bpm-api@p1.iam.gserviceaccount.com")
         self.assertEqual(flag(run, "--timeout"), "1800")
         self.assertEqual(flag(run, "--max-instances"), "2")
-        env = dict(pair.split("=", 1) for pair in flag(run, "--set-env-vars")[len("^|^"):].split("|"))
+        self.assertTrue(flag(run, "--env-vars-file").endswith(".json"))
+        self.assertFalse(any("|" in a or "^" in a for a in run), "cmd.exe would split these")
+        env = deploy.Config("p1").env_vars()
         self.assertEqual(env["BPM_STORE"], "firestore")
         self.assertEqual(env["BPM_FILES"], "gcs")
         self.assertEqual(env["BPM_BUCKET"], "p1-jobs")
@@ -105,8 +107,13 @@ class DeployTest(unittest.TestCase):
         self.assertIn(["npm", "--prefix", "band_pdf_manager", "run", "build"], self.commands)
 
     def test_test_mode_uses_recordings(self):
-        run = find(plan("deploy", "--project", "p1", "--test-mode"), "run", "deploy")[0]
-        self.assertIn("BPM_VISION_MODE=recorded", flag(run, "--set-env-vars"))
+        self.assertEqual(deploy.Config("p1", test_mode=True).env_vars()["BPM_VISION_MODE"], "recorded")
+        self.assertEqual(deploy.Config("p1").env_vars("https://x")["BPM_SERVICE_URL"], "https://x")
+
+    def test_no_shell_characters_anywhere(self):
+        for command in self.commands + plan("setup", "--project", "p1"):
+            if command[0] == "gcloud":
+                self.assertFalse(any(ch in a for a in command for ch in "|^&<>"), command)
 
 
 if __name__ == "__main__":

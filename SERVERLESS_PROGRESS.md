@@ -120,6 +120,9 @@ These can't be scripted, or need someone signed in.
 **Run:**
 - [x] `.venv\Scripts\python deploy\deploy.py setup`: run 2026-12-08 with no errors. Checked afterwards: the two service accounts and `bpm-api`'s roles, Firestore (native, `us-east1`) with both indexes building, the bucket (private, uniform access, 15-day `work/` rule, CORS for `PUT` from both site addresses), both secrets, the image repository with its cleanup policy, and the queue (running, 2 tries, 2 at a time).
 - [ ] Then `.venv\Scripts\python deploy\deploy.py deploy --test-mode` for the first try. It prints the API and site URLs at the end.
+  - 2026-12-08, first run: the API is live at `https://api-eyzxgplcma-ue.a.run.app` in test mode. It refuses `/jobs` without a login (401) and the task and cleanup routes without Google's token (403). Its logs show no warnings. The hourly `bpm-cleanup` schedule is set.
+  - The first attempt failed at Cloud Run because `gcloud.cmd` runs through `cmd.exe`, which split the settings at `|`. The settings now go in a file (`--env-vars-file`), and a test checks no `gcloud` argument holds `| ^ & < >`.
+  - **Still to do:** publishing the site failed ("resolving hosting target of a site with no site name"), because Firebase isn't added to the project yet and the Firebase CLI isn't signed in.
 
 **After (with those URLs):**
 - [ ] **Auth0:** add `https://band-pdf-manager.web.app` to the application's Allowed Callback URLs, Allowed Logout URLs and Allowed Web Origins.
