@@ -363,6 +363,13 @@ def not_in_review(job):
                     "description": "This upload is not waiting to be checked."}), 409
 
 
+#whether this login may use the app: the page asks once after logging in, and explains a 403
+@app.route("/me", methods=["GET"])
+@requires_auth
+def me():
+    return jsonify({"email": g.current_user})
+
+
 @app.route("/jobs", methods=["GET"])
 @requires_auth
 def list_jobs():

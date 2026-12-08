@@ -290,6 +290,16 @@ button.large {
   margin: 0.4rem 0;
 }
 
+/* shown instead of the tools to a login that isn't on the allow list */
+.card.refused {
+  max-width: 36rem;
+  margin: 2rem auto;
+}
+
+.card.refused button {
+  margin-top: 0.75rem;
+}
+
 .drive-connect .connected {
   display: flex;
   flex-wrap: wrap;

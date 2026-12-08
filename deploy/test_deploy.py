@@ -7,6 +7,7 @@ import io
 import os
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,8 +90,10 @@ class DeployTest(unittest.TestCase):
         secrets = flag(run, "--set-secrets")
         self.assertIn(env["TOKEN_KEY_PATH"] + "=bpm-token-key:latest", secrets)
         self.assertIn(env["GOOGLE_CLIENT_SECRETS"] + "=bpm-google-client:latest", secrets)
+        self.assertIn(env["BPM_ALLOWED_USERS_FILE"] + "=bpm-allowed-users:latest", secrets)
         # Cloud Run mounts each secret in its own folder
-        self.assertNotEqual(os.path.dirname(env["TOKEN_KEY_PATH"]), os.path.dirname(env["GOOGLE_CLIENT_SECRETS"]))
+        folders = [os.path.dirname(env[k]) for k in ("TOKEN_KEY_PATH", "GOOGLE_CLIENT_SECRETS", "BPM_ALLOWED_USERS_FILE")]
+        self.assertEqual(len(set(folders)), 3)
 
     def test_service_url_and_schedule_follow_the_deploy(self):
         order = [" ".join(c[:4]) for c in self.commands]
@@ -120,6 +123,70 @@ class DeployTest(unittest.TestCase):
         for command in self.commands + plan("setup", "--project", "p1"):
             if command[0] == "gcloud":
                 self.assertFalse(any(ch in a for a in command for ch in "|^&<>"), command)
+
+
+class FakeCloud(deploy.Runner):
+    """Records commands like a dry run, but with an allow list secret that may already hold some addresses."""
+
+    def __init__(self, allow_list=None):
+        super().__init__(dry_run=False, gcloud="gcloud")
+        self.allow_list, self.saved = allow_list, None
+
+    def run(self, args, stdin=None, cwd=None, env=None, capture=False):
+        self.commands.append(args)
+        if stdin is not None:
+            self.saved = stdin.decode()
+        if "access" in args:
+            return self.allow_list
+        return ""
+
+    def exists(self, args):
+        return "bpm-allowed-users" in args and self.allow_list is not None
+
+
+class AllowTest(unittest.TestCase):
+    def allow(self, cloud, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                unittest.mock.patch.object(deploy, "Runner", lambda dry_run: cloud):
+            deploy.main(["allow", "--project", "p1", *argv])
+        return out.getvalue()
+
+    def test_the_first_address_makes_the_secret_for_the_api_only(self):
+        cloud = FakeCloud()
+        self.allow(cloud, "--add", "Alice@example.com")
+        create = find(cloud.commands, "secrets", "create", "bpm-allowed-users")[0]
+        self.assertIn("--data-file=-", create)  # the addresses never go on the command line
+        grant = find(cloud.commands, "add-iam-policy-binding", "bpm-allowed-users")[0]
+        self.assertIn("serviceAccount:bpm-api@p1.iam.gserviceaccount.com", grant)
+        self.assertIn("roles/secretmanager.secretAccessor", grant)
+        self.assertEqual([l for l in cloud.saved.splitlines() if not l.startswith("#")], ["Alice@example.com"])
+        self.assertFalse(any("Alice@example.com" in a for c in cloud.commands for a in c))
+
+    def test_adding_and_removing_keeps_the_rest(self):
+        cloud = FakeCloud("# who may use it\nalice@example.com\nbob@example.com\n")
+        self.allow(cloud, "--add", "carol@example.com", "ALICE@example.com", "--remove", "Bob@Example.com")
+        self.assertTrue(find(cloud.commands, "secrets", "versions", "add", "bpm-allowed-users"))
+        self.assertFalse(find(cloud.commands, "secrets", "create"))
+        self.assertEqual([l for l in cloud.saved.splitlines() if not l.startswith("#")],
+                         ["alice@example.com", "carol@example.com"])
+
+    def test_showing_the_list_changes_nothing(self):
+        cloud = FakeCloud("# who may use it\nalice@example.com\n")
+        self.assertEqual(self.allow(cloud).strip(), "alice@example.com")
+        self.assertIsNone(cloud.saved)
+        self.assertIn("No allow list yet", self.allow(FakeCloud()))
+
+    def test_not_an_address(self):
+        with self.assertRaises(SystemExit):
+            self.allow(FakeCloud(), "--add", "alice")
+
+    def test_deploy_stops_without_a_list(self):
+        cloud = FakeCloud()
+        with self.assertRaises(SystemExit) as stopped, \
+                unittest.mock.patch.object(deploy, "Runner", lambda dry_run: cloud):
+            deploy.main(["deploy", "--project", "p1"])
+        self.assertIn("allow --add", str(stopped.exception))
+        self.assertFalse(find(cloud.commands, "docker"))
 
 
 if __name__ == "__main__":

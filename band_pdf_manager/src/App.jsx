@@ -1,6 +1,7 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAuth0 } from '@auth0/auth0-react';
 import './App.css';
+import { useApi } from './useApi';
 
 import Header from './components/Header';
 import HowItWorks from './components/HowItWorks';
@@ -27,6 +28,46 @@ const Welcome = () => {
   );
 };
 
+// Asks the API once whether this login may use the app (the hosted app has an allow list).
+// Returns "checking", "allowed", or the reason it was refused.
+const REFUSED = ["not_allowed", "email_not_verified"];
+function useAccess(isAuthenticated) {
+  const api = useApi();
+  const [access, setAccess] = useState({ state: "checking" });
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    let current = true;
+    api.json("/me")
+      .then(() => current && setAccess({ state: "allowed" }))
+      .catch((e) => {
+        if (!current) return;
+        // anything but a refusal (the API asleep, a network blip) is left to the tools to report
+        setAccess(e.status === 403 && REFUSED.includes(e.code)
+          ? { state: "refused", code: e.code, message: e.message }
+          : { state: "allowed" });
+      });
+    return () => { current = false; };
+  }, [api, isAuthenticated]);
+  return access;
+}
+
+const NotAllowed = ({ code, message }) => {
+  const { user, logout } = useAuth0();
+  return (
+    <section className="card refused" aria-labelledby="refused-title">
+      <h2 id="refused-title">{code === "email_not_verified" ? "Verify your email address" : "This app is invite-only for now"}</h2>
+      <p>{message}</p>
+      {code === "not_allowed" && (
+        <p className="hint">
+          You're logged in as {user?.email ?? "this account"}. If you were invited with another address, log out and
+          log in with that one, or <a href="https://github.com/angrygorrilla/Band_PDF_Manager/issues">ask for access</a>.
+        </p>
+      )}
+      <button onClick={() => logout({ logoutParams: { returnTo: window.location.origin } })}>Log out</button>
+    </section>
+  );
+};
+
 // The tools once logged in: connect Drive, upload a score, then the scores waiting and saved.
 const Home = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => (
   <>
@@ -50,6 +91,7 @@ const Home = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => (
 
 function App() {
   const { isAuthenticated, isLoading } = useAuth0();
+  const access = useAccess(isAuthenticated);
   // bumped whenever the files in Drive or the list of jobs may have changed, so the list reloads
   const [filesVersion, setFilesVersion] = useState(0);
   const refreshFiles = useCallback(() => setFilesVersion((v) => v + 1), []);
@@ -72,6 +114,10 @@ function App() {
     content = <p className="hint">Loading…</p>;
   } else if (!isAuthenticated) {
     content = <Welcome />;
+  } else if (access.state === "checking") {
+    content = <p className="hint">Loading…</p>;
+  } else if (access.state === "refused") {
+    content = <NotAllowed code={access.code} message={access.message} />;
   } else if (reviewJobId) {
     content = (
       <ReviewSplit

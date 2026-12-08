@@ -7,12 +7,15 @@ Two parts, both safe to run again:
             Registry repository and the Cloud Tasks queue
     deploy  each release: builds and pushes the API image, deploys it to Cloud Run, points the cleanup
             schedule at it, then builds the frontend and deploys it to Firebase Hosting
+    allow   who may use the app: shows the allow list, or changes it with --add and --remove. The list
+            is a secret, not in the repository; the API reads a new list within a minute
 
 Run from the repository root, with the Google Cloud CLI logged in as a project owner, Docker Desktop
 running, and the Firebase CLI available through npx:
 
     .venv\\Scripts\\python deploy\\deploy.py setup --dry-run     # print the commands, run nothing
     .venv\\Scripts\\python deploy\\deploy.py setup
+    .venv\\Scripts\\python deploy\\deploy.py allow --add librarian@example.com   # before the first deploy
     .venv\\Scripts\\python deploy\\deploy.py deploy
 
 --test-mode deploys the API with BPM_VISION_MODE=recorded, so it reads only the recorded test scores and
@@ -33,6 +36,7 @@ APIS = ["run.googleapis.com", "artifactregistry.googleapis.com", "firestore.goog
         "storage.googleapis.com", "iamcredentials.googleapis.com", "vision.googleapis.com",
         "drive.googleapis.com", "monitoring.googleapis.com", "firebasehosting.googleapis.com"]
 LIFECYCLE_DAYS = 15  # anything under work/ older than this is deleted, whatever the app did
+ALLOWED_USERS_FILE = "/var/bpm/allow/allowed_users.txt"  # where the allow list secret is mounted
 
 
 class Config:
@@ -45,6 +49,7 @@ class Config:
         self.invoker_account = f"bpm-tasks@{project}.iam.gserviceaccount.com"
         self.client_secret = "bpm-google-client"
         self.key_secret = "bpm-token-key"
+        self.allow_secret = "bpm-allowed-users"
         self.scheduler_job = "bpm-cleanup"
         self.site_origins = [f"https://{project}.web.app", f"https://{project}.firebaseapp.com"]
 
@@ -64,6 +69,7 @@ class Config:
             "FRONTEND_ORIGINS": ",".join(self.site_origins),
             "TOKEN_KEY_PATH": "/var/bpm/key/token_enc.key",
             "GOOGLE_CLIENT_SECRETS": "/var/bpm/client/google_web_client.json",
+            "BPM_ALLOWED_USERS_FILE": ALLOWED_USERS_FILE,
         }
         if service_url:
             values["BPM_SERVICE_URL"] = service_url
@@ -215,8 +221,50 @@ def git_tag():
         return "latest"
 
 
+def read_allow_list(c, r):
+    """The addresses on the allow list, or None when there is no list yet."""
+    p = ["--project", c.project]
+    if not r.exists(["gcloud", "secrets", "describe", c.allow_secret, *p]):
+        return None
+    text = r.run(["gcloud", "secrets", "versions", "access", "latest", f"--secret={c.allow_secret}", *p], capture=True)
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+
+
+def allow(c, r, add=(), remove=()):
+    """Shows the allow list, or saves it with the addresses in add and without those in remove."""
+    p = ["--project", c.project]
+    current = read_allow_list(c, r)
+    if not add and not remove:
+        if current is None:
+            print("No allow list yet. Add the first address with: deploy.py allow --add you@example.com")
+        else:
+            print("\n".join(current) if current else "The allow list is empty: nobody can use the app.")
+        return current
+    emails = list(current or [])
+    for email in add:
+        if "@" not in email:
+            raise SystemExit(f"{email!r} isn't an email address")
+        if email.lower() not in (e.lower() for e in emails):
+            emails.append(email)
+    emails = [e for e in emails if e.lower() not in (x.lower() for x in remove)]
+    data = ("# who may use Band PDF Manager; change it with deploy.py allow\n" + "".join(f"{e}\n" for e in emails)).encode()
+    if current is None:
+        r.run(["gcloud", "secrets", "create", c.allow_secret, "--replication-policy=user-managed",
+               f"--locations={c.region}", "--data-file=-", *p], stdin=data)
+        r.run(["gcloud", "secrets", "add-iam-policy-binding", c.allow_secret, "--member",
+               f"serviceAccount:{c.api_account}", "--role", "roles/secretmanager.secretAccessor", *p])
+    else:
+        r.run(["gcloud", "secrets", "versions", "add", c.allow_secret, "--data-file=-", *p], stdin=data)
+    print(f"The allow list now has {len(emails)} address{'es' if len(emails) != 1 else ''}.")
+    return emails
+
+
 def deploy(c, r, tag=None):
     p = ["--project", c.project]
+    # the API refuses everyone when its list is missing, so make sure there is one first
+    if not r.dry_run and not r.exists(["gcloud", "secrets", "describe", c.allow_secret, *p]):
+        raise SystemExit("There's no allow list yet, so nobody could use the app. "
+                         "Make one first: deploy.py allow --add you@example.com")
     image = c.image(tag or git_tag())
     r.run(["gcloud", "auth", "configure-docker", f"{c.region}-docker.pkg.dev", "--quiet"])
     r.run(["docker", "build", "-t", image, "."], cwd=ROOT)
@@ -234,7 +282,8 @@ def deploy(c, r, tag=None):
         "--allow-unauthenticated",  # the browser calls it; the app checks Auth0 logins and task tokens itself
         "--cpu=1", "--memory=1Gi", "--concurrency=8", "--timeout=1800", "--min-instances=0", "--max-instances=2",
         f"--set-secrets=/var/bpm/key/token_enc.key={c.key_secret}:latest,"
-        f"/var/bpm/client/google_web_client.json={c.client_secret}:latest",
+        f"/var/bpm/client/google_web_client.json={c.client_secret}:latest,"
+        f"{ALLOWED_USERS_FILE}={c.allow_secret}:latest",
         f"--env-vars-file={env_file}", *p]
     try:
         r.run(["gcloud", "run", "deploy", *service_args])
@@ -274,8 +323,11 @@ def site(c, r, url=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("what", choices=["setup", "deploy", "site", "all"],
-                        help="site: only build and publish the frontend, for the API already deployed")
+    parser.add_argument("what", choices=["setup", "deploy", "site", "all", "allow"],
+                        help="site: only build and publish the frontend, for the API already deployed; "
+                             "allow: show or change who may use the app")
+    parser.add_argument("--add", nargs="+", default=[], metavar="EMAIL", help="allow: addresses to let in")
+    parser.add_argument("--remove", nargs="+", default=[], metavar="EMAIL", help="allow: addresses to take off")
     parser.add_argument("--project", default="band-pdf-manager")
     parser.add_argument("--region", default="us-east1")
     parser.add_argument("--test-mode", action="store_true", help="read only the recorded test scores (no Vision quota)")
@@ -290,6 +342,8 @@ def main(argv=None):
         deploy(c, r, args.tag)
     if args.what == "site":
         site(c, r)
+    if args.what == "allow":
+        allow(c, r, args.add, args.remove)
     return r
 
 
