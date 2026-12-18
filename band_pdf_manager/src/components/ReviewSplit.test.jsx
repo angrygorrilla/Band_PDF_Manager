@@ -122,11 +122,11 @@ describe("ReviewSplit", () => {
     ]);
   });
 
-  it("splits the selected part in two", async () => {
+  it("splits a part in two from its card", async () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });
-    fireEvent.click(screen.getByLabelText("Name of part 3")); // select Trumpet, pages 4-6
-    fireEvent.click(screen.getByRole("button", { name: "+ Split the selected part in two" }));
+    const trumpet = screen.getByLabelText("Name of part 3").closest(".part"); // Trumpet, pages 4-6
+    fireEvent.click(within(trumpet).getByRole("button", { name: "Split this part in two" }));
     // split at page 6; the scan read "Trumpet in Bb 2" there
     expect(files()).toEqual([
       "Hands of Mercy - Flute.pdfpages 2–3",
@@ -134,7 +134,9 @@ describe("ReviewSplit", () => {
       "Trumpet › Hands of Mercy - Trumpet 2.pdfpage 6",
     ]);
     // the new part is selected; it has one page, so it can't be split again
-    expect(screen.getByRole("button", { name: "+ Split the selected part in two" }).disabled).toBe(true);
+    const second = screen.getByLabelText("Name of part 4").closest(".part");
+    expect(second.classList.contains("selected")).toBe(true);
+    expect(within(second).queryByRole("button", { name: "Split this part in two" })).toBeNull();
   });
 
   it("needs a name before saving, and joins parts with the same name", async () => {
@@ -162,12 +164,113 @@ describe("ReviewSplit", () => {
       method: "PUT",
       body: {
         segments: [
-          { name: "Unlabelled pages", first: 1, last: 1, skip: false },
-          { name: "Flute", first: 2, last: 3, skip: false },
-          { name: "Trumpet 1", first: 4, last: 6, skip: false },
+          { name: "Unlabelled pages", first: 1, last: 1, skip: false, folder: null },
+          { name: "Flute", first: 2, last: 3, skip: false, folder: null },
+          { name: "Trumpet 1", first: 4, last: 6, skip: false, folder: null },
         ],
       },
     });
+  });
+
+  describe("Add to a folder", () => {
+    const card = (n) => screen.getByLabelText(`Name of part ${n}`).closest(".part");
+    const addToFolder = (n, name) => {
+      fireEvent.click(within(card(n)).getByRole("button", { name: "Add to a folder" }));
+      fireEvent.change(within(card(n)).getByLabelText("Folder name"), { target: { value: name } });
+      fireEvent.click(within(card(n)).getByRole("button", { name: "Add" }));
+    };
+
+    it("puts a part in a new folder, and back in its usual one", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Woodwinds");
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(files()[0]).toBe("Woodwinds › Hands of Mercy - Flute.pdfpages 2–3");
+      expect(within(card(2)).getByText("Woodwinds")).toBeTruthy();
+
+      fireEvent.click(within(card(2)).getByRole("button", { name: "Use the usual folder" }));
+      expect(files()[0]).toBe("Hands of Mercy - Flute.pdfpages 2–3");
+      expect(within(card(2)).getByRole("button", { name: "Add to a folder" })).toBeTruthy();
+    });
+
+    it("adds a part to a folder the score already has, whatever the case", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Woodwinds");
+      addToFolder(3, "woodwinds");
+      expect(files()).toEqual([
+        "Woodwinds › Hands of Mercy - Flute.pdfpages 2–3",
+        "Woodwinds › Hands of Mercy - Trumpet.pdfpages 4–6",
+      ]);
+    });
+
+    it("asks 'Did you mean' for a name close to a folder: its button takes the folder", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Woodwinds");
+      addToFolder(3, "Woodwnds");
+      const dialog = screen.getByRole("alertdialog", { name: "Did you mean “Woodwinds”?" });
+      expect(dialog.textContent).toContain("already has a folder");
+      expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Woodwinds", "Woodwnds", "Cancel"]);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Woodwinds" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(files()[1]).toBe("Woodwinds › Hands of Mercy - Trumpet.pdfpages 4–6");
+    });
+
+    it("asks for a name close to an instrument: the typed name's button keeps it", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Flutte");
+      const dialog = screen.getByRole("alertdialog", { name: "Did you mean “Flute”?" });
+      expect(dialog.textContent).toContain("common name for a band folder");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Flutte" }));
+      expect(files()[0]).toBe("Flutte › Hands of Mercy - Flute.pdfpages 2–3");
+    });
+
+    it("goes back to the name box on Cancel, keeping what was typed, and saves nothing", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Flutte");
+      fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(within(card(2)).getByLabelText("Folder name").value).toBe("Flutte");
+      expect(files()[0]).toBe("Hands of Mercy - Flute.pdfpages 2–3");
+      fireEvent.click(within(card(2)).getByRole("button", { name: "Cancel" }));
+      expect(within(card(2)).queryByLabelText("Folder name")).toBeNull();
+    });
+
+    it("needs a folder name", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "  ");
+      expect(within(card(2)).getByRole("alert").textContent).toBe("Type a name for the folder.");
+    });
+
+    it("sends the chosen folder when saving", async () => {
+      const { onSaved } = renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(3, "Brass");
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onSaved).toHaveBeenCalled());
+      expect(api.json.mock.calls.find(([, o]) => o?.method === "PUT")[1].body.segments[2])
+        .toEqual({ name: "Trumpet", first: 4, last: 6, skip: false, folder: "Brass" });
+    });
+  });
+
+  it("shows each part's card on its first page, and moves it with the part's start", async () => {
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    const row = (n) => screen.getByLabelText(`Name of part ${n}`).closest(".page-row");
+    expect(within(row(2)).getByText("Page 2", { selector: "strong" })).toBeTruthy();
+    expect(within(row(3)).getByText("Page 4", { selector: "strong" })).toBeTruthy();
+    // the other pages say which part they are in, and offer to start one
+    expect(document.querySelectorAll(".page-row .part")).toHaveLength(3);
+    expect(screen.getAllByRole("button", { name: "Start a new part here" })).toHaveLength(3);
+
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Start of Trumpet" }), { key: "ArrowDown" });
+    expect(within(row(3)).getByText("Page 5", { selector: "strong" })).toBeTruthy();
+    // the files stay on the right, outside the pages
+    expect(screen.getByRole("region", { name: "Files that will be saved" }).closest(".score-pages")).toBeNull();
   });
 
   it("shows the server's problems next to the part", async () => {
@@ -203,7 +306,7 @@ describe("ReviewSplit", () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });
     fireEvent.click(screen.getAllByRole("button", { name: "Join with part above" })[1]); // Trumpet joins Flute
-    const cards = screen.getAllByRole("listitem").filter((li) => li.classList.contains("part"));
+    const cards = [...document.querySelectorAll(".part")];
     expect(cards).toHaveLength(2);
     expect(cards[1].classList.contains("selected")).toBe(true);
     expect(screen.getByLabelText("Name of part 2").value).toBe("Flute");
