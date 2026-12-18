@@ -3,5 +3,8 @@
 *
 !requirements.txt
 !band_pdf_manager/src/endpoints/*.py
+# data the API reads as it starts: the instrument list (part_names.py). tests/test_hosting.py checks that every
+# file kept in git in that folder gets in, so a new one can't be left out without a test failing
+!band_pdf_manager/src/endpoints/instruments.json
 !band_pdf_manager/vision_recordings/
 **/__pycache__
