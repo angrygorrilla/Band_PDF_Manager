@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useApi } from "../useApi";
 import {
   driveFileName,
@@ -47,6 +48,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const [serverProblems, setServerProblems] = useState([]);
   const [busy, setBusy] = useState(null); // "saving" | "cancelling" | null
   const [actionError, setActionError] = useState(null);
+  const partsList = useRef(null);
 
   useEffect(() => {
     let stopped = false;
@@ -191,6 +193,20 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
     }
   };
 
+  // scroll the parts list along with the pages: while the top of the pages is part-way through a part,
+  // the list is the same way between that part's card and the next one's
+  const followPages = (scrollTop) => {
+    const list = partsList.current;
+    if (!list || list.scrollHeight <= list.clientHeight) return;
+    const index = segments.findIndex((s) => scrollTop < s.last * ROW_HEIGHT);
+    if (index < 0) return;
+    const seg = segments[index];
+    const progress = (scrollTop - (seg.first - 1) * ROW_HEIGHT) / ((seg.last - seg.first + 1) * ROW_HEIGHT);
+    const cardTop = list.children[index].offsetTop;
+    const nextTop = list.children[index + 1]?.offsetTop ?? list.scrollHeight;
+    list.scrollTop = cardTop + (nextTop - cardTop) * Math.max(progress, 0);
+  };
+
   const problemsFor = (index) => problems.filter((p) => p.segment === index);
   const generalProblems = problems.filter((p) => p.segment === null || p.segment >= segments.length);
   const expires = data.job.expires_at && new Date(data.job.expires_at);
@@ -227,12 +243,13 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
           onMove={(index, first) => edit((prev) => moveBoundary(prev, index, first))}
           onStartPart={startPartAt}
           loadImage={loadImage}
+          onScroll={followPages}
         />
 
         <aside className="review-side">
           <section className="panel" aria-labelledby="parts-title">
             <h3 id="parts-title">Parts ({segments.length})</h3>
-            <ol className="parts">
+            <ol className="parts" ref={partsList}>
               {segments.map((seg, i) => (
                 <PartCard
                   key={seg.id}
@@ -300,10 +317,19 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
 // The score's pages, with a coloured line beside them showing which part each page goes to.
 // Each part after the first has a dot at its first page: drag it, or focus it and use the arrow keys,
 // to move where the part starts.
-function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onMove, onStartPart, loadImage }) {
+// Holding the mouse over a page shows it big, beside its thumbnail. onScroll(scrollTop) is told
+// where the pages are scrolled to, so the parts list can follow them.
+function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onMove, onStartPart, loadImage,
+  onScroll }) {
   const scroller = useRef(null);
   const content = useRef(null);
   const dragging = useRef(null); // index of the part whose dot is being dragged
+  const [preview, setPreview] = useState(null); // { page, url, rect } of the page under the mouse
+
+  const showPreview = useCallback((page, url, box) => {
+    if (dragging.current === null) setPreview({ page, url, rect: box.getBoundingClientRect() });
+  }, []);
+  const hidePreview = useCallback((page) => setPreview((p) => (p?.page === page ? null : p)), []);
 
   const pageAt = (clientY) => {
     const y = clientY - content.current.getBoundingClientRect().top;
@@ -316,6 +342,7 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
     e.currentTarget.setPointerCapture?.(e.pointerId);
     e.currentTarget.focus();
     dragging.current = index;
+    setPreview(null);
     onSelect(index);
   };
   const onPointerMove = (e, index) => {
@@ -347,7 +374,14 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
         The coloured line shows which part each page goes to. Drag a dot up or down (or focus it and use the
         arrow keys) to move where a part starts.
       </p>
-      <div className="pages-scroll" ref={scroller}>
+      <div
+        className="pages-scroll"
+        ref={scroller}
+        onScroll={(e) => {
+          setPreview(null); // the thumbnail moved out from under it
+          onScroll?.(e.currentTarget.scrollTop);
+        }}
+      >
         <div className="pages" ref={content} style={{ height: pageCount * ROW_HEIGHT }}>
           {segments.map((seg, i) => {
             const top = (seg.first - 1) * ROW_HEIGHT;
@@ -396,7 +430,13 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
             const lines = ocr[page - 1] ?? [];
             return (
               <div key={page} className="page-row" style={{ top: (page - 1) * ROW_HEIGHT, height: ROW_HEIGHT }}>
-                <PageImage page={page} loadImage={loadImage} root={scroller} />
+                <PageImage
+                  page={page}
+                  loadImage={loadImage}
+                  root={scroller}
+                  onHover={showPreview}
+                  onLeave={hidePreview}
+                />
                 <div className="page-info">
                   <strong>Page {page}</strong>
                   <span className="hint">
@@ -418,12 +458,27 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
           })}
         </div>
       </div>
+      {/* in <body>, so it shows above the parts list: this panel is sticky, a stacking context of its own */}
+      {preview && createPortal(<PagePreview {...preview} />, document.body)}
     </section>
   );
 }
 
+// A page shown big beside its thumbnail (rect), as tall as the window allows, kept inside the window
+function PagePreview({ page, url, rect }) {
+  const margin = 16;
+  const height = Math.min(window.innerHeight - 2 * margin, 1000);
+  const top = Math.min(Math.max(rect.top + rect.height / 2 - height / 2, margin), window.innerHeight - height - margin);
+  const left = rect.right + 12;
+  return (
+    <div className="page-preview" style={{ top, left, height, maxWidth: window.innerWidth - left - margin }}>
+      <img src={url} alt={`Page ${page}, enlarged`} draggable={false} />
+    </div>
+  );
+}
+
 // One page's image, fetched only when it scrolls near the view
-function PageImage({ page, loadImage, root }) {
+function PageImage({ page, loadImage, root, onHover, onLeave }) {
   const box = useRef(null);
   const [url, setUrl] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -464,7 +519,12 @@ function PageImage({ page, loadImage, root }) {
   };
 
   return (
-    <div className="page-image" ref={box}>
+    <div
+      className="page-image"
+      ref={box}
+      onMouseEnter={() => url && onHover?.(page, url, box.current)}
+      onMouseLeave={() => onLeave?.(page)}
+    >
       {url ? (
         <img src={url} alt={`Page ${page}`} draggable={false} />
       ) : (
