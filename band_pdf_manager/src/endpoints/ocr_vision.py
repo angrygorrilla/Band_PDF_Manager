@@ -17,8 +17,11 @@ import glob
 import hashlib
 import json
 import os
+import struct
 
 import fitz
+
+import part_names
 
 ENDPOINT = os.environ.get("BPM_VISION_ENDPOINT", "https://vision.googleapis.com/v1/images:annotate")
 SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]  # Vision, and Monitoring for the usage metric
@@ -77,7 +80,7 @@ class RecordedSession:
         for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
             with open(path, encoding="utf-8") as f:
                 for page in json.load(f)["pages"]:
-                    self.answers[page["image_sha256"]] = page["text"]
+                    self.answers[page["image_sha256"]] = (page["text"], page.get("boxes"))
 
     def post(self, url, json=None, timeout=None):
         responses = []
@@ -85,9 +88,22 @@ class RecordedSession:
             key = image_key(base64.b64decode(request["image"]["content"]))
             if key not in self.answers:
                 raise RecordingMissing(f"no recorded Vision answer for page image {key[:12]}")
-            text = self.answers[key]
-            responses.append({"textAnnotations": [{"description": text}]} if text else {})
+            text, boxes = self.answers[key]
+            responses.append({"textAnnotations": [{"description": text}] + _recorded_words(text, boxes, image_size(
+                base64.b64decode(request["image"]["content"])))} if text else {})
         return _Response(200, {"responses": responses})
+
+
+def _recorded_words(text, boxes, size):
+    """Word annotations for a recorded page whose lines have boxes: one "word" per line, which lines_from
+    matches back to its line. A recording made before boxes were kept has none, and its lines get no box."""
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    if not boxes or not size or len(boxes) != len(lines) or None in boxes:
+        return []
+    width, height = size
+    return [{"description": line, "boundingPoly": {"vertices": [
+        {"x": round(left * width), "y": round(top * height)}, {"x": round(right * width), "y": round(bottom * height)}]}}
+        for line, (left, top, right, bottom) in zip(lines, boxes)]
 
 
 _recorded_sessions = {}
@@ -129,15 +145,52 @@ def page_image(page):
     return pixmap.tobytes("png")
 
 
-def lines_from(response):
-    """The lines of text Vision found in one image, in reading order, like EasyOCR's list of strings."""
+def image_size(png):
+    """(width, height) of a PNG, from its header."""
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return struct.unpack(">II", png[16:24])
+
+
+def lines_from(response, size=None):
+    """The lines of text Vision found in one image, in reading order, like EasyOCR's list of strings.
+
+    Each line is a part_names.OcrLine, which is a str. When the image's size (width, height) is given, each
+    line also knows where it is on the page (box), from the positions of its words: part names are printed at
+    the top left, so where a line is helps tell a part's name from other text (see part_names.line_weight)."""
     if "error" in response:
         raise VisionError(response["error"].get("message", "Vision could not read a page."))
     annotations = response.get("textAnnotations") or []
     if not annotations:
         return []
     # the first annotation is all the text on the image; the rest are single words
-    return [line.strip() for line in annotations[0].get("description", "").split("\n") if line.strip()]
+    lines = [line.strip() for line in annotations[0].get("description", "").split("\n") if line.strip()]
+    boxes = _line_boxes(lines, annotations[1:], size) if size else [None] * len(lines)
+    return [part_names.OcrLine(line, box) for line, box in zip(lines, boxes)]
+
+
+def _line_boxes(lines, words, size):
+    """The box round each line's words, as fractions of the page, or None where they can't be matched.
+
+    Vision lists the words in the same order as the full text, so the words are matched to the lines by their
+    letters. If they stop lining up, the rest of the lines get no box."""
+    width, height = size
+    boxes = []
+    index = 0
+    for line in lines:
+        wanted = "".join(line.split())
+        got, points = "", []
+        while index < len(words) and len(got) < len(wanted):
+            word = words[index]
+            got += "".join(word.get("description", "").split())
+            points += word.get("boundingPoly", {}).get("vertices", [])
+            index += 1
+        if got != wanted or not points or not width or not height:
+            return boxes + [None] * (len(lines) - len(boxes))
+        xs = [p.get("x", 0) for p in points]
+        ys = [p.get("y", 0) for p in points]
+        boxes.append((min(xs) / width, min(ys) / height, max(xs) / width, max(ys) / height))
+    return boxes
 
 
 def annotate(images):
@@ -160,7 +213,7 @@ def annotate(images):
     responses = resp.json().get("responses", [])
     if len(responses) != len(images):
         raise VisionError(f"Vision answered for {len(responses)} of {len(images)} pages.")
-    return [lines_from(r) for r in responses]
+    return [lines_from(r, image_size(image)) for r, image in zip(responses, images)]
 
 
 #Monthly limit. Google Cloud Vision can only be limited per minute, so the app keeps its own count of the

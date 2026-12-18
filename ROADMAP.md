@@ -5,9 +5,9 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 ## Where things stand
 
 - A librarian uploads a full score. Vision reads the part name on each page, and the app proposes a split. The librarian checks it on the review screen and saves one PDF per part to their Google Drive.
-- **Instrument names come from one flat list** (`all_instruments` in `band_pdf_manager/src/endpoints/helpers.py`). Families such as "Woodwinds" are only comments in that list.
-- The only grouping is by part number: "Trumpet 1" and "Trumpet 2" count as one instrument (`baseName` in `ReviewSplit.jsx`, `part_number` in `pdf_page_titles.py`).
-- **Names the list doesn't know are missed.** "Randy Standy Stand Tunes" already has two: "Low Brass" and "Mellophone". Band scores often use others it lacks, such as "Alto Clarinet", "Drum Set", "Aux. Percussion" and "Baritone T.C.". OCR finds no instrument on those pages, and the librarian has to type the name in.
+- **Instruments come from one data file**, `band_pdf_manager/src/endpoints/instruments.json`, read by the backend (`part_names.py`) and the review screen (`partNames.js`). It lists instrument families with the types in each ("Bass Clarinet" is a bass in the Clarinet family), each instrument's usual key, and which instruments have treble- and bass-clef parts. Parts are named `<instrument> [in <key>] [<clef>] [<number>]`, such as "Horn in E♭" or "Euphonium T.C. 2". The key and clef are shown only where they tell parts of one instrument apart. All parts of an instrument share its Drive folder.
+- Text at the top of a page, top left most of all, counts more than text lower down when choosing a page's instrument. Live Vision answers give each line's position. The recorded test scores predate that, so they fall back to reading order (top of the page first) until they are recorded again.
+- Not yet covered: sections, score order, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
 - In Drive, each score is one flat folder: the full score, plus `<score> - <part>.pdf` for each part.
 
 ## 1. Part grouping, more instruments, and part types (UI)

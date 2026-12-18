@@ -39,9 +39,18 @@ def record(pdf, page_text=None):
         "recorded": date.today().isoformat(),
         "feature": "TEXT_DETECTION",
         "zoom": ocr_vision.ZOOM,
-        "pages": [{"page": n, "image_sha256": ocr_vision.image_key(image), "text": "\n".join(lines)}
-                  for n, (image, lines) in enumerate(zip(images, page_text), start=1)],
+        "pages": [_page(n, image, lines) for n, (image, lines) in enumerate(zip(images, page_text), start=1)],
     }
+
+
+def _page(number, image, lines):
+    """One recorded page. Lines read live know where they are on the page (part_names.OcrLine.box); their boxes
+    are kept, so recorded mode weighs text by its place on the page just as live mode does."""
+    page = {"page": number, "image_sha256": ocr_vision.image_key(image), "text": "\n".join(lines)}
+    boxes = [getattr(line, "box", None) for line in lines]
+    if boxes and None not in boxes:
+        page["boxes"] = [[round(v, 4) for v in box] for box in boxes]
+    return page
 
 
 def main(argv=None):

@@ -406,7 +406,7 @@ def page_ids(data):
     return [int(p.mediabox.width) - 100 for p in PdfReader(io.BytesIO(data)).pages]
 
 
-# OCR text for a 6-page score: a cover page, Tuba (2 pages), French Horn (2 pages), Tuba again
+# OCR text for a 6-page score: a cover page, Tuba (2 pages), French Horn (2 pages, named "Horn"), Tuba again
 SCORE_TEXT = [["Hands of Mercy"], ["Tuba", "Allegro"], ["Tuba - 2"], ["French Horn in F"], [], ["Tuba"]]
 
 
@@ -470,7 +470,7 @@ class ReadTaskTests(WorkerTestCase):
         job = self.read(job_id)
         self.assertEqual((job["status"], job["page_count"]), ("review", 6))
         self.assertEqual(job["proposed_split"]["segments"], [
-            seg("Unlabelled pages", 1, 1, True), seg("Tuba", 2, 3), seg("French Horn", 4, 5), seg("Tuba", 6, 6),
+            seg("Unlabelled pages", 1, 1, True), seg("Tuba", 2, 3), seg("Horn", 4, 5), seg("Tuba", 6, 6),
         ])
         self.assertEqual(self.drive.files, [])
         # the score and page images are kept for the review screen
@@ -527,7 +527,7 @@ class SaveTaskTests(WorkerTestCase):
         # tuba's pages that aren't next to each other become one file; the skipped cover page is in no part
         self.assertEqual(self.uploaded_parts(), [
             ("Hands of Mercy - Tuba.pdf", "Tuba", [1, 2, 5]),
-            ("Hands of Mercy - French Horn.pdf", "French Horn", [3, 4]),
+            ("Hands of Mercy - Horn.pdf", "Horn", [3, 4]),
         ])
         self.assertFalse(os.path.exists(job_files.job_dir(job_id)))
 

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useApi } from "../useApi";
 import {
   driveFileName,
+  folderInstrument,
   formatPages,
   fromProposal,
   guessPartName,
@@ -125,8 +126,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   if (!data) return <section className="review"><p>⏳ Loading the pages…</p></section>;
 
   const title = data.job.title;
-  // Trumpet 1 and Trumpet 2 are one instrument
-  const instruments = new Set(original.filter((s) => !s.skip).map((s) => baseName(s.name).toLowerCase())).size;
+  // Trumpet 1 and Trumpet 2 are one instrument, and so are Horn in F and Horn in E♭
+  const instruments = new Set(original.filter((s) => !s.skip).map((s) => nameKey(folderInstrument(s.name)))).size;
 
   // split part `index` so a new part starts at `page`. The new part is named from what OCR read on
   // that page if it gives a part number ("Trumpet in Bb 2" -> "Trumpet 2"); if so, and the old part is

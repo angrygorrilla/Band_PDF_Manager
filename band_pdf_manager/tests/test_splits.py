@@ -153,8 +153,8 @@ class SplitToFilesTest(unittest.TestCase):
 
 class NumberPartsTest(unittest.TestCase):
     def test_instrument_of(self):
-        self.assertEqual(splits.instrument_of("Trumpet 2"), ("Trumpet", 2))
-        self.assertEqual(splits.instrument_of("Horn in F 12"), ("Horn in F", 12))
+        self.assertEqual(splits.instrument_of("Trumpet 2"), ("Trumpet", [2]))
+        self.assertEqual(splits.instrument_of("Horn in F 12"), ("Horn in F", [12]))
         self.assertEqual(splits.instrument_of("Tuba"), ("Tuba", None))
         self.assertEqual(splits.instrument_of("Suite 2019"), ("Suite 2019", None))  # not a part number
         self.assertEqual(splits.instrument_of("2"), ("2", None))
@@ -178,6 +178,42 @@ class NumberPartsTest(unittest.TestCase):
         self.assertEqual(splits.instrument_folders(["Trumpet 1", "Flute", "trumpet 2", "Horn 2"]),
                          ["Trumpet", None, "Trumpet", None])
         self.assertEqual(splits.instrument_folders([]), [])
+
+    def test_shared_and_solo_parts_go_in_their_instruments_folder(self):
+        self.assertEqual(splits.instrument_folders(["Horn 1", "Horn 2", "Horn 3 & 4"]), ["Horn"] * 3)
+        self.assertEqual(splits.instrument_folders(["Trombone 1 & 2", "Trombone 3"]), ["Trombone"] * 2)
+        self.assertEqual(splits.instrument_folders(["Clarinet Solo", "Clarinet 1"]), ["Clarinet"] * 2)
+
+    def test_parts_in_different_keys_share_their_instruments_folder(self):
+        self.assertEqual(splits.instrument_folders(["Horn in F 1", "Horn in F 2", "Horn in E♭", "Tuba"]),
+                         ["Horn", "Horn", "Horn", None])
+        # however the librarian writes the key
+        self.assertEqual(splits.instrument_folders(["Horn in Eb", "Horn in F"]), ["Horn", "Horn"])
+        self.assertEqual(splits.instrument_folders(["Eb Clarinet", "Clarinet 1"]), ["Clarinet", "Clarinet"])
+
+    def test_treble_and_bass_clef_parts_share_their_instruments_folder(self):
+        self.assertEqual(splits.instrument_folders(["Euphonium T.C.", "Euphonium B.C.", "Tuba"]),
+                         ["Euphonium", "Euphonium", None])
+
+    def test_bass_clarinet_is_not_in_the_clarinet_folder(self):
+        self.assertEqual(splits.instrument_folders(["Clarinet 1", "Clarinet 2", "Bass Clarinet"]),
+                         ["Clarinet", "Clarinet", None])
+
+    def test_parts_in_another_key_or_clef_are_numbered_on_their_own(self):
+        self.assertEqual(splits.number_parts(["Horn in F", "Horn in F 2", "Horn in E♭"]),
+                         ["Horn in F 1", "Horn in F 2", "Horn in E♭"])
+        self.assertEqual(splits.number_parts(["Euphonium T.C.", "Euphonium B.C."]),
+                         ["Euphonium T.C.", "Euphonium B.C."])
+
+    def test_shared_and_solo_parts_count_as_numbered(self):
+        self.assertEqual(splits.number_parts(["Horn 1 & 2", "Horn"]), ["Horn 1 & 2", "Horn 3"])
+        self.assertEqual(splits.number_parts(["Clarinet Solo", "Clarinet"]), ["Clarinet Solo", "Clarinet 1"])
+
+    def test_flat_signs_are_kept_and_match_b(self):
+        self.assertEqual(splits.clean_name("Horn in E♭"), "Horn in E♭")
+        self.assertEqual(splits.name_key("Horn in E♭"), splits.name_key("horn in Eb"))
+        files = splits.split_to_files([seg("Horn in E♭", 1, 1), seg("Horn in Eb", 2, 2)])
+        self.assertEqual(files, [("Horn in E♭", [0, 1])])
 
 
 if __name__ == "__main__":

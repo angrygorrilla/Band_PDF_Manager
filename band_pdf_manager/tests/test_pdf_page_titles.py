@@ -13,12 +13,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from PyPDF2 import PdfReader, PdfWriter  # noqa: E402
 
+import part_names  # noqa: E402
 import pdf_page_titles as ppt  # noqa: E402
 
 
 class InstrumentsInTextTest(unittest.TestCase):
     def test_longest_name_wins(self):
-        self.assertEqual(ppt.instruments_in_text("French Horn in F"), ["french horn"])
+        self.assertEqual(ppt.instruments_in_text("French Horn in F"), ["horn"])
         self.assertEqual(ppt.instruments_in_text("Bass Clarinet in Bb"), ["bass clarinet"])
         self.assertEqual(ppt.instruments_in_text("Contrabass Clarinet"), ["contrabass clarinet"])
         self.assertEqual(ppt.instruments_in_text("Piccolo Trumpet"), ["piccolo trumpet"])
@@ -68,7 +69,7 @@ class TextToInstrumentTest(unittest.TestCase):
 
     def test_pages_kept_in_order(self):
         pages = [["French Horn"], [], ["Tuba", "Euphonium"]]
-        self.assertEqual(ppt.text_to_instrument(pages), [["french horn"], [], ["tuba", "euphonium"]])
+        self.assertEqual(ppt.text_to_instrument(pages), [["horn"], [], ["tuba", "euphonium"]])
 
 
 class AssignInstrumentsTest(unittest.TestCase):
@@ -78,7 +79,7 @@ class AssignInstrumentsTest(unittest.TestCase):
 
     def test_header_and_footer_page_is_not_ambiguous(self):
         refs = ppt.text_to_instrument([["French Horn"], ["French Horn 2", "French Horn - 2"]])
-        self.assertEqual(ppt.assign_instruments(refs), ["french horn", "french horn"])
+        self.assertEqual(ppt.assign_instruments(refs), ["horn", "horn"])
 
 
 class PagesToSlicesTest(unittest.TestCase):
@@ -205,10 +206,12 @@ class PartNumberTest(unittest.TestCase):
         self.assertIsNone(ppt.part_number("trombone", ["Waltz 1st movement - Trombone"]))
         self.assertIsNone(ppt.part_number("cornet", ["21st Cornet"]))
 
-    def test_eb_clarinet_and_cornet_are_their_own_instruments(self):
-        self.assertEqual(ppt.instruments_in_text("Eb CLARINET."), ["eb clarinet"])
-        self.assertEqual(ppt.instruments_in_text("Eb CORNET"), ["eb cornet"])
+    def test_eb_clarinet_and_cornet_are_clarinets_and_cornets_in_another_key(self):
+        self.assertEqual(ppt.instruments_in_text("Eb CLARINET."), ["clarinet"])
+        self.assertEqual(ppt.instruments_in_text("Eb CORNET"), ["cornet"])
         self.assertEqual(ppt.instruments_in_text("1st Bb Clarinet"), ["clarinet"])
+        segments = ppt.propose_split([["Eb CLARINET."], ["1st Bb Clarinet"], ["2nd Bb Clarinet"]])["segments"]
+        self.assertEqual([s["name"] for s in segments], ["Clarinet in E♭", "Clarinet in B♭ 1", "Clarinet in B♭ 2"])
 
 
 class ConductorPageTest(unittest.TestCase):
@@ -259,7 +262,7 @@ class ProposeSplitTest(unittest.TestCase):
         self.assertEqual(proposal["segments"], [
             {"name": "Flute", "first": 1, "last": 2, "skip": False},
             {"name": "Clarinet", "first": 3, "last": 4, "skip": False},
-            {"name": "French Horn", "first": 5, "last": 5, "skip": False},
+            {"name": "Horn", "first": 5, "last": 5, "skip": False},
         ])
 
     def test_leading_unlabelled_pages_are_skipped(self):
@@ -314,9 +317,9 @@ class ProposeSplitTest(unittest.TestCase):
         self.assertEqual(segments[-1]["name"], "Tuba")
 
     def test_ninth_part_rule_works_for_every_instrument(self):
-        import helpers
-        for instrument in helpers.all_instruments:
-            name = instrument.title()
+        import part_names
+        for instrument in part_names.INSTRUMENTS:
+            name = instrument.name
             eight = [[f"{name} {n}"] for n in range(1, 9)]
             with self.subTest(instrument):
                 self.assertEqual(ppt.propose_split(eight + [[f"{name} 9:"]])["segments"][-1]["name"], f"{name} 9")
@@ -348,6 +351,185 @@ class ProposeSplitTest(unittest.TestCase):
 
     def test_empty_score(self):
         self.assertEqual(ppt.propose_split([]), {"page_count": 0, "segments": [], "ocr_text_per_page": []})
+
+
+def names(page_text):
+    return [(s["name"], s["first"], s["last"]) for s in ppt.propose_split(page_text)["segments"]]
+
+
+class FamiliesAndTypesTest(unittest.TestCase):
+    def test_bass_clarinet_is_not_a_clarinet(self):
+        self.assertEqual(names([["Clarinet in Bb 1"], ["Clarinet in Bb 2"], ["Bass Clarinet in Bb"]]),
+                         [("Clarinet 1", 1, 1), ("Clarinet 2", 2, 2), ("Bass Clarinet", 3, 3)])
+        self.assertEqual(names([["Bass Clarinet"], ["Clarinet"]]), [("Bass Clarinet", 1, 1), ("Clarinet", 2, 2)])
+
+    def test_types_of_a_family(self):
+        for text, name in [("Eb Alto Saxophone", "Alto Saxophone"), ("Bari Sax", "Baritone Saxophone"),
+                           ("Alto Clarinet", "Alto Clarinet"), ("Contra-Alto Clarinet", "Contra-Alto Clarinet"),
+                           ("Bass Trombone", "Bass Trombone"), ("Alto Flute", "Alto Flute"),
+                           ("Piccolo Trumpet", "Piccolo Trumpet"), ("Contrabassoon", "Contrabassoon")]:
+            self.assertEqual(names([[text]]), [(name, 1, 1)], text)
+
+    def test_a_type_split_over_two_lines(self):
+        self.assertEqual(names([["Home Page", "E> Alto", "Saxophone"]]), [("Alto Saxophone", 1, 1)])
+
+    def test_baritone_and_timpani_are_instruments(self):
+        self.assertEqual(names([["BARITONE 9:"], ["TYMPANI in F & C", "or Drums ad lib."], ["BASS DRUM"]]),
+                         [("Baritone", 1, 1), ("Timpani", 2, 2), ("Bass Drum", 3, 3)])
+
+
+class KeysTest(unittest.TestCase):
+    def test_horn_in_f_and_horn_in_e_flat_are_different_parts(self):
+        segments = ppt.propose_split([["Horn in F 1"], ["Horn in F 2"], ["Horn in Eb"], ["Horn - 2"]])["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments],
+                         [("Horn in F 1", 1, 1), ("Horn in F 2", 2, 2), ("Horn in E♭", 3, 4)])
+        import splits
+        self.assertEqual(splits.instrument_folders([s["name"] for s in segments]), ["Horn", "Horn", "Horn"])
+
+    def test_keys_as_ocr_reads_them(self):
+        for text in ["Horn in Eb", "Horn in E♭", "Horn in E flat", "HORN IN E-FLAT", "Eb Horn", "E> Horn"]:
+            self.assertEqual(names([["Horn in F"], [text]])[1][0], "Horn in E♭", text)
+
+    def test_the_usual_key_is_named_only_beside_another_key(self):
+        self.assertEqual(names([["Bb Trumpet 1"], ["B> Trumpet 2"], ["Trumpet in B flat 3"]]),
+                         [("Trumpet 1", 1, 1), ("Trumpet 2", 2, 2), ("Trumpet 3", 3, 3)])
+        self.assertEqual(names([["Bb Trumpet 1"], ["C Trumpet"]]), [("Trumpet in B♭ 1", 1, 1), ("Trumpet in C", 2, 2)])
+
+    def test_a_lost_flat_is_the_usual_key(self):
+        # OCR often drops the flat sign: "Solo B Cornet" is the B♭ cornet
+        self.assertEqual(names([["Solo B Cornet"], ["Eb Cornet"]]),
+                         [("Cornet in B♭ Solo", 1, 1), ("Cornet in E♭", 2, 2)])
+
+    def test_instruments_without_keys_ignore_them(self):
+        self.assertEqual(names([["TYMPANI in F & C"]]), [("Timpani", 1, 1)])
+
+
+class ClefsTest(unittest.TestCase):
+    def test_euphonium_treble_and_bass_clef_are_different_parts(self):
+        segments = ppt.propose_split([["Euphonium T.C."], ["Allegro"], ["Euphonium B.C."], ["Euphonium B.C. - 2"]])["segments"]
+        self.assertEqual([(s["name"], s["first"], s["last"]) for s in segments],
+                         [("Euphonium T.C.", 1, 2), ("Euphonium B.C.", 3, 4)])
+        import splits
+        self.assertEqual(splits.instrument_folders([s["name"] for s in segments]), ["Euphonium", "Euphonium"])
+
+    def test_clefs_as_ocr_reads_them(self):
+        for treble in ["Euphonium (T.C.)", "EUPHONIUM TC", "Euphonium (TC)", "Euphonium Treble Clef",
+                       "Euphonium T. C.", "EUPHONIUM &"]:
+            self.assertEqual(names([["Euphonium"], [treble]])[1][0].split()[-1], "T.C.", treble)
+        for bass in ["Euphonium B.C.", "Euphonium (Bass Clef)", "EUPHONIUM 9:"]:
+            self.assertEqual(names([["Euphonium T.C."], [bass]])[1][0], "Euphonium B.C.", bass)
+
+    def test_bass_clef_is_not_the_bass(self):
+        self.assertEqual(ppt.instruments_in_text("Euphonium Bass Clef"), ["euphonium"])
+
+    def test_a_part_that_does_not_say_is_in_bass_clef(self):
+        self.assertEqual(names([["Euphonium T.C."], ["Euphonium"]]),
+                         [("Euphonium T.C.", 1, 1), ("Euphonium B.C.", 2, 2)])
+
+    def test_clef_named_only_where_it_tells_parts_apart(self):
+        self.assertEqual(names([["Euphonium B.C."], ["Tuba"]]), [("Euphonium", 1, 1), ("Tuba", 2, 2)])
+        self.assertEqual(names([["Horn T.C."]]), [("Horn", 1, 1)])
+
+    def test_numbered_parts_in_two_clefs(self):
+        self.assertEqual(names([["Euphonium 1 T.C."], ["Euphonium 2 T.C."], ["Euphonium 1 B.C."]]),
+                         [("Euphonium T.C. 1", 1, 1), ("Euphonium T.C. 2", 2, 2), ("Euphonium B.C. 1", 3, 3)])
+        self.assertEqual(names([["Euphonium (Treble Clef) 2"], ["Euphonium B.C. 2"]]),
+                         [("Euphonium T.C. 2", 1, 1), ("Euphonium B.C. 2", 2, 2)])
+
+    def test_a_treble_clef_sign_before_or_is_and(self):
+        self.assertEqual(names([["3d TROMBONE &", "or Bb BASS"]]), [("Trombone 3", 1, 1)])
+
+
+class PositionTest(unittest.TestCase):
+    def line(self, text, left, top):
+        return part_names.OcrLine(text, (left, top, left + 0.2, top + 0.02))
+
+    def test_the_part_name_at_the_top_wins_over_cues_lower_down(self):
+        page = [self.line("Allegro", 0.4, 0.1), self.line("Oboe", 0.05, 0.05), self.line("Flute cue", 0.3, 0.5),
+                self.line("(Clarinet)", 0.6, 0.6)]
+        self.assertEqual(names([page]), [("Oboe", 1, 1)])
+
+    def test_top_left_wins_over_top_right(self):
+        page = [self.line("Humoreske", 0.4, 0.05), self.line("Tuba", 0.75, 0.08), self.line("Trumpet in Bb 2", 0.05, 0.1)]
+        self.assertEqual(names([page]), [("Trumpet 2", 1, 1)])
+
+    def test_cues_in_the_body_of_a_page_do_not_start_a_part(self):
+        pages = [[self.line("Flute", 0.05, 0.05)], [self.line("Oboe", 0.5, 0.5), self.line("rit.", 0.5, 0.6)]]
+        self.assertEqual(names(pages), [("Flute", 1, 2)])
+
+    def test_a_footer_carries_on_its_part_but_does_not_start_another(self):
+        pages = [[self.line("Flute", 0.05, 0.05)], [self.line("Flute - 2", 0.4, 0.95)],
+                 [self.line("Oboe - 2", 0.4, 0.95)]]
+        self.assertEqual(names(pages), [("Flute", 1, 3)])
+        self.assertEqual(names([[self.line("Oboe - 2", 0.4, 0.95)]]), [("Oboe", 1, 1)])
+
+    def test_without_positions_the_first_lines_are_the_header(self):
+        # Vision reads from the top of the page down: a cue far down the list gives way to the name at the top
+        page = ["Humoreske", "Bb SOPRANO SAXOPHONE", "Anton Dvořák", "f", "Poco lento", "8", "2d Cl. or Alto Sax."]
+        self.assertEqual(names([page]), [("Soprano Saxophone", 1, 1)])
+        self.assertEqual(names([["Flute"], ["Trio.", "a tempo", "rit.", "Coda.", "cresc.", "Bass"]]), [("Flute", 1, 2)])
+
+    def test_a_heading_wins_over_a_name_in_passing(self):
+        page = ["1-210", "Polka", "Solo B Cornet", "Universal Band", "Full Band $1.50 Small Orch. & Piano .75"]
+        self.assertEqual(names([page]), [("Cornet Solo", 1, 1)])
+
+    def test_cue_words_give_way(self):
+        self.assertEqual(names([["2d Bb CLARINET", "Poco lento", "p", "Altos"]]), [("Clarinet 2", 1, 1)])
+
+
+RECORDINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vision_recordings")
+
+
+def recorded_split(score):
+    import json
+    with open(os.path.join(RECORDINGS, score + ".json"), encoding="utf-8") as f:
+        pages = json.load(f)["pages"]
+    return names([[line.strip() for line in page["text"].split("\n") if line.strip()] for page in pages])
+
+
+class RecordedScoresTest(unittest.TestCase):
+    """The scores whose Vision answers are recorded split the way a librarian would."""
+
+    def test_humoreske(self):
+        split = recorded_split("Humoreske_hildreth")
+        self.assertEqual(split, [
+            ("Conductor", 1, 1), ("Flute", 2, 2), ("Oboe", 3, 3), ("Bassoon", 4, 4), ("Clarinet in E♭", 5, 5),
+            ("Clarinet in B♭ Solo", 6, 6), ("Clarinet in B♭ 1", 7, 7), ("Clarinet in B♭ 2", 8, 8),
+            ("Clarinet in B♭ 3", 9, 9), ("Soprano Saxophone", 10, 10), ("Alto Saxophone", 11, 11),
+            ("Tenor Saxophone", 12, 12), ("Baritone Saxophone", 13, 13), ("Cornet in E♭", 14, 14),
+            ("Cornet in B♭ 1", 15, 15), ("Cornet in B♭ 2 & 3", 16, 16), ("Alto Horn 1", 17, 17),
+            ("Alto Horn 2", 18, 18), ("Alto Horn 3 & 4", 19, 19), ("Horn 1", 20, 20), ("Horn 2", 21, 21),
+            ("Horn 3 & 4", 22, 22), ("Trombone 1 & 2", 23, 23), ("Trombone 3", 24, 24), ("Trombone 1 & 2", 25, 25),
+            ("Trombone 2", 26, 26), ("Baritone T.C.", 27, 27), ("Baritone B.C.", 28, 28), ("Tuba", 29, 29),
+            ("Bass Drum", 30, 30), ("Timpani", 31, 31)])
+        import splits
+        files = splits.split_to_files([{"name": n, "first": a, "last": b, "skip": False} for n, a, b in split])
+        folders = dict(zip([n for n, _ in files], splits.instrument_folders([n for n, _ in files])))
+        self.assertEqual({n: folders[n] for n in ["Horn 3 & 4", "Trombone 1 & 2", "Trombone 3", "Baritone T.C.",
+                                                  "Baritone B.C.", "Clarinet in E♭", "Clarinet in B♭ Solo",
+                                                  "Timpani", "Bass Drum"]},
+                         {"Horn 3 & 4": "Horn", "Trombone 1 & 2": "Trombone", "Trombone 3": "Trombone",
+                          "Baritone T.C.": "Baritone", "Baritone B.C.": "Baritone", "Clarinet in E♭": "Clarinet",
+                          "Clarinet in B♭ Solo": "Clarinet", "Timpani": None, "Bass Drum": None})
+
+    def test_randy_standy(self):
+        self.assertEqual(recorded_split("Randy Standy Stand Tunes"), [
+            ("Unlabelled pages", 1, 1), ("Conductor", 2, 7), ("Flute", 8, 8), ("Clarinet 1", 9, 9),
+            ("Clarinet 2", 10, 10), ("Bass Clarinet", 11, 11), ("Alto Saxophone", 12, 12),
+            ("Tenor Saxophone", 13, 13), ("Baritone Saxophone", 14, 14), ("Trumpet 1", 15, 15),
+            ("Trumpet 2", 16, 16), ("Mellophone", 17, 17), ("Horn", 18, 18), ("Low Brass B.C.", 19, 19),
+            ("Low Brass T.C.", 20, 20), ("Tuba", 21, 21), ("Electric Bass", 22, 22), ("Mallets", 23, 23),
+            ("Snare Drum", 24, 24), ("Tenor Drums", 25, 25), ("Bass Drum", 26, 26), ("Cymbals", 27, 27)])
+
+    def test_three_star_polka(self):
+        self.assertEqual(recorded_split("ThreeStarPolka"), [
+            ("Cornet Solo", 1, 2), ("Piccolo", 3, 4), ("Flute", 5, 6), ("Oboe", 7, 8), ("Clarinet in E♭", 9, 10),
+            ("Clarinet in B♭ Solo", 11, 12), ("Clarinet in B♭ 2", 13, 14), ("Clarinet in B♭ 3", 15, 16),
+            ("Soprano Saxophone", 17, 17), ("Alto Saxophone", 18, 18), ("Tenor Saxophone", 19, 19),
+            ("Baritone Saxophone", 20, 20), ("Conductor", 21, 22), ("Cornet 2 & 3", 23, 24),
+            ("Alto Horn 1", 25, 26), ("Alto Horn 2", 27, 29), ("Trombone 1", 30, 33), ("Trombone 2", 34, 37),
+            ("Trombone 3", 38, 40), ("Baritone T.C.", 41, 42), ("Baritone B.C.", 43, 44), ("Bass", 45, 46),
+            ("Snare Drum", 47, 47), ("Bass Drum", 48, 48)])
 
 
 class ReaderTest(unittest.TestCase):

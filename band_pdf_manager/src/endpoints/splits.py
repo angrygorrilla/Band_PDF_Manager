@@ -7,10 +7,13 @@ split_to_files turns them into the 0-based indexes the PDF splitter uses.
 import re
 import unicodedata
 
+import part_names
+
 NAME_MAX = 80
-# letters, digits, spaces and - ( ) & , . ' # are kept; everything else (including _ and accents that
-# are not joined to their letter) is removed. splitModel.js in the browser follows the same rules.
-_NOT_ALLOWED = re.compile(r"[^\w \-()&,.'#]|_")
+# letters, digits, spaces, - ( ) & , . ' # and the flat and sharp signs (as in "Horn in E♭") are kept;
+# everything else (including _ and accents that are not joined to their letter) is removed.
+# splitModel.js in the browser follows the same rules.
+_NOT_ALLOWED = re.compile(r"[^\w \-()&,.'#♭♯]|_")
 
 
 def clean_name(name):
@@ -22,10 +25,11 @@ def clean_name(name):
 
 
 def name_key(name):
-    """Parts whose names match ignoring case (and spaces at the ends) become one file.
+    """Parts whose names match ignoring case (and spaces at the ends) become one file. A flat or sharp sign
+    matches b or #: "Horn in E♭" and "Horn in Eb" are one part.
 
     lower(), not casefold(), so the browser's preview (toLowerCase) joins the same names."""
-    return clean_name(name).lower()
+    return clean_name(name).lower().replace("♭", "b").replace("♯", "#")
 
 
 def _is_page_number(value):
@@ -87,13 +91,18 @@ def validate_split(data, page_count):
     return (None, problems) if problems else (segments, [])
 
 
-_NUMBERED = re.compile(r"^(.*\S)\s+([0-9]{1,2})$")
+# a part number at the end of a name: "Trumpet 2", "Horn 3 & 4", "Clarinet Solo"
+_NUMBERED = re.compile(r"^(.*?\S)\s+([0-9]{1,2}(?:\s*&\s*[0-9]{1,2})?|[Ss]olo)$")
 
 
 def instrument_of(name):
-    """("Trumpet", 2) for "Trumpet 2"; (name, None) when the name does not end in a part number."""
+    """The name without its part number, and the numbers it uses: ("Trumpet", [2]) for "Trumpet 2",
+    ("Horn in F", [3, 4]) for "Horn in F 3 & 4", ("Clarinet", []) for "Clarinet Solo"; (name, None) when the
+    name has no part number. Parts with the same name without a number are numbered together."""
     match = _NUMBERED.match(name)
-    return (match.group(1), int(match.group(2))) if match else (name, None)
+    if not match:
+        return name, None
+    return match.group(1), [int(n) for n in re.findall(r"[0-9]+", match.group(2))]
 
 
 def number_parts(names):
@@ -101,35 +110,44 @@ def number_parts(names):
 
     names are distinct file names. ["Trumpet", "Trumpet 2"] becomes ["Trumpet 1", "Trumpet 2"]:
     the part without a number gets the lowest number no other part of that instrument has.
+    Parts in another key or clef are numbered on their own: "Horn in E♭" beside "Horn in F 1" keeps its name.
     Instruments are matched ignoring case, as file names are. splitModel.js does the same.
     """
     numbers = {}
     for name in names:
-        base, number = instrument_of(name)
-        numbers.setdefault(base.lower(), []).append(number)
+        base, used = instrument_of(name)
+        numbers.setdefault(name_key(base), []).append(used)
     numbered = []
     for name in names:
-        base, number = instrument_of(name)
-        used = numbers[base.lower()]
-        if number is None and len(used) > 1:
-            number = next(n for n in range(1, len(used) + 2) if n not in used)
-            name = f"{base} {number}"
+        base, used = instrument_of(name)
+        parts = numbers[name_key(base)]
+        if used is None and len(parts) > 1:
+            taken = {n for numbers_used in parts if numbers_used for n in numbers_used}
+            name = f"{base} {next(n for n in range(1, len(parts) + len(taken) + 1) if n not in taken)}"
         numbered.append(name)
     return numbered
+
+
+def folder_instrument(name):
+    """The instrument a part belongs to, for its Drive folder: the name without part number, key or clef.
+
+    "Horn in E♭ 2" -> "Horn", "Euphonium T.C." -> "Euphonium", "Trombone 1 & 2" -> "Trombone"."""
+    return part_names.parse_name(name)["instrument"]
 
 
 def instrument_folders(names):
     """The Drive folder each file goes in: the instrument's name when it has more than one part, else None.
 
-    ["Trumpet 1", "Trumpet 2", "Flute"] -> ["Trumpet", "Trumpet", None]. The folder takes the first
-    spelling of the instrument's name.
+    ["Trumpet 1", "Trumpet 2", "Flute"] -> ["Trumpet", "Trumpet", None]; parts in different keys or clefs
+    go in their instrument's folder too: ["Horn in F", "Horn in E♭"] -> ["Horn", "Horn"]. The folder takes
+    the first spelling of the instrument's name. splitModel.js does the same.
     """
-    bases = [instrument_of(name)[0] for name in names]
+    bases = [folder_instrument(name) for name in names]
     counts, spelling = {}, {}
     for base in bases:
-        counts[base.lower()] = counts.get(base.lower(), 0) + 1
-        spelling.setdefault(base.lower(), base)
-    return [spelling[base.lower()] if counts[base.lower()] > 1 else None for base in bases]
+        counts[name_key(base)] = counts.get(name_key(base), 0) + 1
+        spelling.setdefault(name_key(base), base)
+    return [spelling[name_key(base)] if counts[name_key(base)] > 1 else None for base in bases]
 
 
 def split_to_files(segments):
@@ -144,7 +162,7 @@ def split_to_files(segments):
         if seg["skip"]:
             continue
         name = clean_name(seg["name"])
-        entry = files.setdefault(name.lower(), (name, []))
+        entry = files.setdefault(name_key(name), (name, []))
         entry[1].extend(range(seg["first"] - 1, seg["last"]))
     names = number_parts([name for name, _ in files.values()])
     return [(name, sorted(pages)) for name, (_, pages) in zip(names, files.values())]
