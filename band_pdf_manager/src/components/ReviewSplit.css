@@ -229,6 +229,29 @@
   user-select: none;
 }
 
+.page-image img {
+  cursor: zoom-in;
+}
+
+/* a page shown big while the mouse is over its thumbnail */
+.page-preview {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  background: white;
+  border: 1px solid #d1d5db; /* outside .review, so no --border here */
+  border-radius: 6px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.3);
+  overflow: hidden;
+}
+
+.page-preview img {
+  display: block;
+  height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+}
+
 .page-image .hint {
   color: #6b7280;
 }
@@ -257,10 +280,14 @@
 }
 
 /* right: the parts list and what will be saved */
+/* the parts list scrolls on its own, following the score pages (see followPages) */
 .parts {
+  padding: 2px; /* room for the selected card's outline */
+  position: relative; /* so a card's offsetTop is measured from the list */
+  max-height: max(16rem, calc(100vh - 22rem));
+  overflow-y: auto;
   list-style: none;
   margin: 0.5rem 0;
-  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
