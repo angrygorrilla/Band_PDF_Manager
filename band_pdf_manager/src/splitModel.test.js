@@ -218,11 +218,43 @@ describe("previewFiles", () => {
 // the same cases as NumberPartsTest in tests/test_splits.py, so the preview matches what is saved
 describe("numberParts and instrumentFolders", () => {
   it("splits a name into instrument and number", () => {
-    expect(instrumentOf("Trumpet 2")).toEqual({ instrument: "Trumpet", number: 2 });
-    expect(instrumentOf("Horn in F 12")).toEqual({ instrument: "Horn in F", number: 12 });
-    expect(instrumentOf("Tuba")).toEqual({ instrument: "Tuba", number: null });
-    expect(instrumentOf("Suite 2019")).toEqual({ instrument: "Suite 2019", number: null });
-    expect(instrumentOf("2")).toEqual({ instrument: "2", number: null });
+    expect(instrumentOf("Trumpet 2")).toEqual({ instrument: "Trumpet", number: 2, numbers: [2] });
+    expect(instrumentOf("Horn in F 12")).toEqual({ instrument: "Horn in F", number: 12, numbers: [12] });
+    expect(instrumentOf("Tuba")).toEqual({ instrument: "Tuba", number: null, numbers: null });
+    expect(instrumentOf("Suite 2019")).toEqual({ instrument: "Suite 2019", number: null, numbers: null });
+    expect(instrumentOf("2")).toEqual({ instrument: "2", number: null, numbers: null });
+    expect(instrumentOf("Horn 3 & 4")).toEqual({ instrument: "Horn", number: "3 & 4", numbers: [3, 4] });
+    expect(instrumentOf("Clarinet Solo")).toEqual({ instrument: "Clarinet", number: "Solo", numbers: [] });
+  });
+  it("puts shared and solo parts in their instrument's folder", () => {
+    expect(instrumentFolders(["Horn 1", "Horn 2", "Horn 3 & 4"])).toEqual(["Horn", "Horn", "Horn"]);
+    expect(instrumentFolders(["Trombone 1 & 2", "Trombone 3"])).toEqual(["Trombone", "Trombone"]);
+    expect(instrumentFolders(["Clarinet Solo", "Clarinet 1"])).toEqual(["Clarinet", "Clarinet"]);
+  });
+  it("puts parts in different keys in their instrument's folder", () => {
+    expect(instrumentFolders(["Horn in F 1", "Horn in F 2", "Horn in E♭", "Tuba"])).toEqual(["Horn", "Horn", "Horn", null]);
+    expect(instrumentFolders(["Horn in Eb", "Horn in F"])).toEqual(["Horn", "Horn"]);
+    expect(instrumentFolders(["Eb Clarinet", "Clarinet 1"])).toEqual(["Clarinet", "Clarinet"]);
+  });
+  it("puts treble and bass clef parts in their instrument's folder", () => {
+    expect(instrumentFolders(["Euphonium T.C.", "Euphonium B.C.", "Tuba"])).toEqual(["Euphonium", "Euphonium", null]);
+  });
+  it("keeps bass clarinet out of the clarinet folder", () => {
+    expect(instrumentFolders(["Clarinet 1", "Clarinet 2", "Bass Clarinet"])).toEqual(["Clarinet", "Clarinet", null]);
+  });
+  it("numbers parts in another key or clef on their own", () => {
+    expect(numberParts(["Horn in F", "Horn in F 2", "Horn in E♭"])).toEqual(["Horn in F 1", "Horn in F 2", "Horn in E♭"]);
+    expect(numberParts(["Euphonium T.C.", "Euphonium B.C."])).toEqual(["Euphonium T.C.", "Euphonium B.C."]);
+  });
+  it("counts shared and solo parts as numbered", () => {
+    expect(numberParts(["Horn 1 & 2", "Horn"])).toEqual(["Horn 1 & 2", "Horn 3"]);
+    expect(numberParts(["Clarinet Solo", "Clarinet"])).toEqual(["Clarinet Solo", "Clarinet 1"]);
+  });
+  it("keeps flat signs, which match b", () => {
+    expect(cleanName("Horn in E♭")).toBe("Horn in E♭");
+    expect(nameKey("Horn in E♭")).toBe(nameKey("horn in Eb"));
+    const files = previewFiles(fromProposal([seg("Horn in E♭", 1, 1), seg("Horn in Eb", 2, 2)]));
+    expect(files).toEqual([{ name: "Horn in E♭", folder: null, pages: [1, 2] }]);
   });
   it("leaves single parts alone", () => {
     expect(numberParts(["Flute", "Tuba", "Horn 2"])).toEqual(["Flute", "Tuba", "Horn 2"]);
@@ -302,14 +334,14 @@ describe("guessPartName", () => {
   it("finds a part number after the instrument and key", () => {
     expect(guessPartName("Trumpet", ["Trumpet in Bb 2"])).toBe("Trumpet 2");
     expect(guessPartName("Trumpet", ["TRUMPET IN B♭ 3"])).toBe("Trumpet 3");
-    expect(guessPartName("French Horn", ["French Horn in F 1"])).toBe("French Horn 1");
+    expect(guessPartName("French Horn", ["French Horn in F 1"])).toBe("French Horn 1"); // a name the server knows
     expect(guessPartName("Clarinet", ["Clarinet 2"])).toBe("Clarinet 2");
     expect(guessPartName("Trombone", ["Trombone II"])).toBe("Trombone 2");
     expect(guessPartName("Horn", ["Horn2"])).toBe("Horn 2");
   });
   it("finds the number after a singular or plural name", () => {
     expect(guessPartName("Cymbals", ["Cymbal 1"])).toBe("Cymbals 1");
-    expect(guessPartName("Mallets", ["Mallet Percussion 2"])).toBe("Mallets");
+    expect(guessPartName("Mallets", ["Mallet Percussion 2"])).toBe("Mallets 2");
     expect(guessPartName("Mallets", ["Mallets II"])).toBe("Mallets 2");
     expect(guessPartName("Bass", ["Basses 2"])).toBe("Bass 2");
   });
@@ -360,5 +392,37 @@ describe("guessPartName", () => {
   it("ignores numbers inside words", () => {
     expect(guessPartName("Cornet", ["21st Cornet"])).toBe("Cornet");
     expect(guessPartName("Horn", ["Flugelhorn 2"])).toBe("Horn");
+  });
+  // the same rules as KeysTest, ClefsTest and FamiliesAndTypesTest in tests/test_pdf_page_titles.py
+  it("tells bass clarinet from clarinet", () => {
+    expect(guessPartName("Clarinet", ["Bass Clarinet 2", "Clarinet 3"])).toBe("Clarinet 3");
+    expect(guessPartName("Clarinet", ["Bass Clarinet 2"])).toBe("Clarinet");
+    expect(guessPartName("Bass Clarinet", ["Bass Clarinet in Bb 2"])).toBe("Bass Clarinet 2");
+  });
+  it("names a key that is not the instrument's usual one", () => {
+    expect(guessPartName("Horn", ["Horn in Eb"])).toBe("Horn in E♭");
+    expect(guessPartName("Horn", ["E flat Horn 2"])).toBe("Horn in E♭ 2");
+    expect(guessPartName("Horn", ["Horn in F 2"])).toBe("Horn 2");
+    expect(guessPartName("Trumpet", ["B> Trumpet 2"])).toBe("Trumpet 2");
+    expect(guessPartName("Cornet", ["Solo B Cornet"])).toBe("Cornet Solo");
+  });
+  it("keeps naming the key when the part it was split from does", () => {
+    expect(guessPartName("Horn in E♭", ["Horn in F 2"])).toBe("Horn in F 2");
+    expect(guessPartName("Horn in E♭", ["Horn 2"])).toBe("Horn in E♭ 2");
+    expect(guessPartName("Horn in E♭", ["Allegro"])).toBe("Horn in E♭");
+  });
+  it("names the clef of euphonium parts in treble clef", () => {
+    expect(guessPartName("Euphonium", ["Euphonium T.C."])).toBe("Euphonium T.C.");
+    expect(guessPartName("Euphonium", ["Euphonium (Treble Clef) 2"])).toBe("Euphonium T.C. 2");
+    expect(guessPartName("Euphonium", ["EUPHONIUM &"])).toBe("Euphonium T.C.");
+    expect(guessPartName("Euphonium", ["Euphonium B.C."])).toBe("Euphonium");
+    expect(guessPartName("Euphonium T.C.", ["Euphonium B.C."])).toBe("Euphonium B.C.");
+    expect(guessPartName("Euphonium T.C.", ["Euphonium 9:"])).toBe("Euphonium B.C.");
+    expect(guessPartName("Horn", ["Horn T.C."])).toBe("Horn");
+  });
+  it("finds names the server knows by another name", () => {
+    expect(guessPartName("Horn", ["French Horn in F 1"])).toBe("Horn 1");
+    expect(guessPartName("Alto Saxophone", ["E> Alto", "Saxophone"])).toBe("Alto Saxophone");
+    expect(guessPartName("Alto Saxophone", ["1st Eb Alto Sax"])).toBe("Alto Saxophone 1");
   });
 });

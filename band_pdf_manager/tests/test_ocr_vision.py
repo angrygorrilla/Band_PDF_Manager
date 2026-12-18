@@ -55,6 +55,35 @@ class LinesFromTest(unittest.TestCase):
         with self.assertRaisesRegex(ocr_vision.VisionError, "Bad image"):
             ocr_vision.lines_from({"error": {"code": 3, "message": "Bad image data"}})
 
+    def test_lines_know_where_they_are_from_their_words(self):
+        def word(text, x0, y0, x1, y1):
+            return {"description": text, "boundingPoly": {"vertices": [
+                {"x": x0, "y": y0}, {"x": x1, "y": y0}, {"x": x1, "y": y1}, {"x": x0, "y": y1}]}}
+        response = {"textAnnotations": [
+            {"description": "Horn in F 2\nAllegro.\n"},
+            word("Horn", 50, 40, 120, 60), word("in", 130, 40, 150, 60), word("F", 160, 40, 170, 60),
+            word("2", 180, 40, 190, 60), word("Allegro", 500, 900, 600, 920), word(".", 600, 900, 605, 920)]}
+        lines = ocr_vision.lines_from(response, (1000, 1000))
+        self.assertEqual(lines, ["Horn in F 2", "Allegro."])
+        self.assertEqual(lines[0].box, (0.05, 0.04, 0.19, 0.06))
+        self.assertEqual(lines[1].box, (0.5, 0.9, 0.605, 0.92))
+
+    def test_words_that_do_not_line_up_give_no_box(self):
+        response = {"textAnnotations": [{"description": "Horn 2\nAllegro"},
+                                        {"description": "Horn", "boundingPoly": {"vertices": [{"x": 1, "y": 1}]}},
+                                        {"description": "3", "boundingPoly": {"vertices": [{"x": 1, "y": 1}]}}]}
+        lines = ocr_vision.lines_from(response, (100, 100))
+        self.assertEqual([line.box for line in lines], [None, None])
+        self.assertIsNone(ocr_vision.lines_from(response)[0].box)
+
+    def test_image_size_from_a_png(self):
+        doc = fitz.open()
+        doc.new_page(width=100, height=50)
+        png = ocr_vision.page_image(doc.load_page(0))
+        doc.close()
+        self.assertEqual(ocr_vision.image_size(png), (200, 100))
+        self.assertIsNone(ocr_vision.image_size(b"not a png"))
+
 
 class AnnotateTest(unittest.TestCase):
     def setUp(self):
@@ -323,6 +352,27 @@ class RecordedModeTest(unittest.TestCase):
     def test_answers_as_recorded(self):
         self.assertEqual(ppt.read_pages(self.pdf, engine="vision"),
                          [["Flute 1", "Allegro"], [], ["Tuba"], ["Horn in F 2"], ["Tuba"]])
+
+    def test_recorded_positions_are_replayed(self):
+        import part_names
+        lines = [[part_names.OcrLine("Allegro", (0.4, 0.5, 0.6, 0.52)), part_names.OcrLine("Oboe", (0.05, 0.05, 0.2, 0.07))]]
+        doc = fitz.open(self.pdf)
+        try:
+            page = record_vision._page(1, ocr_vision.page_image(doc.load_page(0)), lines[0])
+        finally:
+            doc.close()
+        self.assertEqual(page["boxes"], [[0.4, 0.5, 0.6, 0.52], [0.05, 0.05, 0.2, 0.07]])
+        recording = {"pages": [page]}
+        with open(os.path.join(self.recordings, "score.json"), "w", encoding="utf-8") as f:
+            import json
+            json.dump(recording, f)
+        read = ppt.read_pages(self.pdf, engine="vision", max_pages=1)[0]
+        self.assertEqual(read, ["Allegro", "Oboe"])
+        self.assertEqual([tuple(round(v, 2) for v in line.box) for line in read],
+                         [(0.4, 0.5, 0.6, 0.52), (0.05, 0.05, 0.2, 0.07)])
+
+    def test_recordings_without_positions_give_lines_without_boxes(self):
+        self.assertIsNone(ppt.read_pages(self.pdf, engine="vision")[0][0].box)
 
     def test_uses_no_quota_and_reports_nothing(self):
         ppt.read_pages(self.pdf, engine="vision")

@@ -24,7 +24,7 @@ Workflow 1 from the README (librarian uploads a full score → split into one PD
 |---|---|---|
 | React + Vite frontend | `band_pdf_manager/src/` | Auth0 login, upload, list files, download |
 | Flask API (port 5002) | `band_pdf_manager/src/endpoints/pdf_endpoint.py` | Auth0 JWT check, upload → background queue, list, download |
-| OCR / splitting | `pdf_page_titles.py`, `helpers.py` | PyMuPDF renders pages → EasyOCR → substring match against instrument list → PyPDF2 split |
+| OCR / splitting | `pdf_page_titles.py`, `part_names.py`, `instruments.json` | PyMuPDF renders pages → Vision (or EasyOCR) → part names from the instrument families, keys and clefs in `instruments.json` → PyPDF2 split |
 | Zipping | `zip_file.py` | Zips the split folder into `hosted_files/<user>/` |
 | Google Drive | `drive_endpoint.py`, `download_file.py` | Standalone experiments, not wired into the API |
 | AWS Amplify | `band_pdf_manager/amplify/` | Default scaffold (Cognito + Todo model), unused |

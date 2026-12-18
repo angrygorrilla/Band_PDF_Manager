@@ -1,5 +1,5 @@
 import fitz
-import helpers
+import part_names
 import splits
 from PIL import Image
 import numpy as np
@@ -92,130 +92,106 @@ def read_pages(pdf_file, pages_dir=None, max_pages=None, engine=None):
 
 
 UNLABELLED_NAME = "Unlabelled pages"
+CONDUCTOR_NAME = "Conductor"
 
 #turn the OCR text of each page into a proposed split for the librarian to check
 #returns {"page_count", "segments", "ocr_text_per_page"}:
 #  segments cover every page once, in order; pages are numbered from 1
-#  each run of pages with the same instrument and part number is one segment, eg. "Trumpet 2";
+#  each run of pages with the same part is one segment: the same instrument (family and type, eg. "Bass
+#  Clarinet"), key, clef and part number, eg. "Trumpet 2", "Horn in E♭", "Euphonium T.C." (see part_names.py);
 #  conductor and full-score pages become "Conductor";
+#  a page's instrument is the one named where part names are printed: text at the top of the page (top left
+#  most of all) counts more than text lower down, and cues in the body of the page don't count
 #  an instrument whose pages are not next to each other gets several segments with the same name
 #  (merged into one file on save)
 #  when an instrument has several parts, all are numbered ("Trumpet 1", "Trumpet 2", never "Trumpet")
 #  leading pages with no instrument become "Unlabelled pages", not saved unless the librarian says so
 #  ocr_text_per_page holds the lines on each page that named an instrument, to show why
 def propose_split(page_texts):
-    references = [[CONDUCTOR] if is_conductor_page(page) else names
-                  for page, names in zip(page_texts, text_to_instrument(page_texts))]
-    instruments = assign_instruments(references)
+    pages = [part_names.Page(lines) for lines in page_texts]
     segments = []
-    for index, instrument in enumerate(instruments):
-        page = index + 1
-        #only a page naming just this instrument can start a new numbered part;
-        #other pages carry on with the part before them
-        parts_before = len({seg["number"] for seg in segments if seg["instrument"] == instrument and seg["number"]})
-        number = (part_number(instrument, page_texts[index], parts_before)
-                  if references[index] == [instrument] else None)
-        if number is None and segments and segments[-1]["instrument"] == instrument:
-            number = segments[-1]["number"]
-        if segments and (segments[-1]["instrument"], segments[-1]["number"]) == (instrument, number):
-            segments[-1]["last"] = page
+    for index, page in enumerate(pages):
+        before = segments[-1] if segments else None
+        instrument, starts = page_instrument(page, page_texts[index], before["instrument"] if before else None)
+        reading = {"key": None, "clef": None, "number": None}
+        if starts and instrument is not CONDUCTOR:
+            #only a page naming just this instrument can start a new numbered part
+            parts_before = len({s["number"] for s in segments if s["instrument"] is instrument and s["number"]})
+            reading = page.read(instrument, parts_before)
+            #a treble clef part says so; one named at the top that doesn't is in bass clef
+            if instrument.clefs and reading["clef"] is None and page.top_instruments()[1] > part_names.FOOTER:
+                reading["clef"] = part_names.DEFAULT_CLEF
+        if before and before["instrument"] is instrument and not _differs(instrument, reading, before):
+            before["last"] = index + 1   # the same part goes on
         else:
-            segments.append({"instrument": instrument, "number": number, "first": page, "last": page})
+            segments.append({"instrument": instrument, **reading, "first": index + 1, "last": index + 1})
+
+    parts = [(s["instrument"], s["key"], s["clef"], s["number"]) for s in segments
+             if s["instrument"] not in (None, CONDUCTOR)]
+    names = iter(part_names.qualified_names(parts))
     proposal = [{
-        "name": part_title(seg["instrument"], seg["number"]),
-        "first": seg["first"],
-        "last": seg["last"],
-        "skip": not seg["instrument"],
-    } for seg in segments]
+        "name": UNLABELLED_NAME if s["instrument"] is None else
+                CONDUCTOR_NAME if s["instrument"] is CONDUCTOR else next(names),
+        "first": s["first"],
+        "last": s["last"],
+        "skip": s["instrument"] is None,
+    } for s in segments]
     #when an instrument has several parts, every one is numbered: "Trumpet" and "Trumpet 2" -> "Trumpet 1"
-    names = list(dict.fromkeys(seg["name"] for seg in proposal if not seg["skip"]))
-    numbered = dict(zip(names, splits.number_parts(names)))
+    distinct = list(dict.fromkeys(seg["name"] for seg in proposal if not seg["skip"]))
+    numbered = dict(zip(distinct, splits.number_parts(distinct)))
     for seg in proposal:
         seg["name"] = numbered.get(seg["name"], seg["name"])
 
     ocr_text_per_page = []
-    for page in page_texts:
-        lines = []
-        for text in page:
-            if (instruments_in_text(text) or _conductor_words.search(text.lower())) and text not in lines:
-                lines.append(text)
-        ocr_text_per_page.append(lines)
+    for page, lines in zip(pages, page_texts):
+        shown = []
+        wanted = set(page.context_lines())
+        for i, text in enumerate(lines):
+            if (i in wanted or _conductor_words.search(text.lower())) and str(text) not in shown:
+                shown.append(str(text))
+        ocr_text_per_page.append(shown)
     return {"page_count": len(page_texts), "segments": proposal, "ocr_text_per_page": ocr_text_per_page}
 
 
-def part_title(instrument, number):
-    if not instrument:
-        return UNLABELLED_NAME
-    return instrument.title() + (f" {number}" if number else "")
+#a page's part differs from the part before it when it gives a different key, clef or part number
+def _differs(instrument, reading, before):
+    if instrument in (None, CONDUCTOR):
+        return False
+    return ((reading["number"] is not None and reading["number"] != before["number"])
+            or (reading["key"] is not None and part_names.effective_key(instrument, reading["key"])
+                != part_names.effective_key(instrument, before["key"]))
+            or (reading["clef"] is not None and part_names.effective_clef(instrument, reading["clef"])
+                != part_names.effective_clef(instrument, before["clef"])))
 
 
-_KEY = r"[a-g](?:b|#|♭|♯)?"
-
-#a part number written straight after the instrument's name and any key:
-#"Trumpet in Bb 2", "Horn 3", "Horn2", "Trombone II"; a shared part: "Horn in F 3 & 4"
-#in "Trumpet 1 - 2" the 2 after the dash is a page number, so only the number before it counts
-#"optional" or "opt." may come before the number: "Electric Bass (optional) 1"
-_part_number = re.compile(
-    rf"\s*(?:in\s+{_KEY}\s*)?(?:[(\[]?\s*opt(?:ional)?\.?\s*[)\]]?\s*)?(\d{{1,2}}|iv|i{{1,3}})\b"
-    rf"(?:\s*(?:&|and)\s*(\d{{1,2}})\b)?")
-_roman = {"i": "1", "ii": "2", "iii": "3", "iv": "4"}
-
-#a part number written before the instrument's name, as older band music does:
-#"1st Bb Clarinet", "3d Trombone", "Second Cornet", "Solo Bb Clarinet", "Solo or 1st Clarinet";
-#a shared part: "1st & 2d Trombones"; a key may sit between the number and the name.
-#OCR often reads the 1 of "1st" as an I or an l
-_ORD = r"(?:[1-4il]\s?(?:st|nd|rd|th|d)\.?|first|second|third|fourth)"
-_number_before = re.compile(
-    rf"(?<![a-z0-9])(?:(?P<solo>solo(?:\s+or\s*1\w*)?)|(?P<a>{_ORD})(?:\s*(?:&|and|/)\s*(?P<b>{_ORD}))?)"
-    rf"\s+(?:{_KEY}\s+)?$")
-_ordinal_words = {"first": "1", "second": "2", "third": "3", "fourth": "4"}
-
-#the bass clef looks like "9:" and is often read as a 9 after the name ("Trombone 9:"), so a 9 there is
-#taken for the clef, unless the score already has 8 numbered parts of that instrument before this page
-BASS_CLEF = "9"
-PARTS_BEFORE_A_NINTH = 8
-
-
-def _ordinal(text):
-    text = text.strip(". ")
-    if text in _ordinal_words:
-        return _ordinal_words[text]
-    return "1" if text[0] in "il" else text[0]
-
-
-def _shared(first, second):
-    return f"{first} & {second}" if second and second != first else first
+#the instrument of one page, and whether the page itself names it (True) or carries on from the page before
+#(False): a conductor or full-score page is CONDUCTOR; a page naming exactly one instrument at the top is that
+#instrument. A page naming none, or several, carries on with the part before it, and so does a page naming
+#another instrument only in its footer
+def page_instrument(page, lines, previous):
+    if is_conductor_page(lines) or is_full_score_page(page):
+        return CONDUCTOR, True
+    top, weight = page.top_instruments()
+    if len(top) == 1 and (weight > part_names.FOOTER or previous in (None, top[0])):
+        return top[0], True
+    return previous, False
 
 
 #the part number of an instrument named on a page, as text ("2", "1 & 2" or "Solo"), or None if none is given
-#parts_before: how many numbered parts of this instrument the score has before this page
+#instrument is a name such as "trumpet"; parts_before: how many numbered parts of this instrument the score
+#has before this page
 def part_number(instrument, page, parts_before=0):
-    if instrument == CONDUCTOR:
+    if instrument == CONDUCTOR_ID:
         return None
-    not_part_numbers = ("0",) if parts_before >= PARTS_BEFORE_A_NINTH else ("0", BASS_CLEF)
-    pattern = _instrument_pattern[instrument]
-    for text in page:
-        text = text.lower()
-        for match in pattern.finditer(text):
-            before = _number_before.search(text, 0, match.start())
-            if before:
-                if before.group("solo"):
-                    return "Solo"
-                return _shared(_ordinal(before.group("a")), before.group("b") and _ordinal(before.group("b")))
-            number = _part_number.match(text, match.end())
-            if number:
-                value = _roman.get(number.group(1)) or str(int(number.group(1)))
-                if value not in not_part_numbers:
-                    second = number.group(2) and str(int(number.group(2)))
-                    return _shared(value, second if second not in not_part_numbers else None)
-    return None
+    return part_names.Page(page).read(part_names.instrument_named(instrument), parts_before)["number"]
 
 
 #conductor parts and full-score pages: a page saying "Conductor" or "Full Score", or one with the short
 #staff labels of a full score down the side ("Fl.", "Cl. 1-2", "A. Sx.", "Tpt. 1-2", "B. Dr.").
 #These pages name many instruments, or only one in full (eg. "Tuba"), so without this they are taken
 #for that instrument's part
-CONDUCTOR = "conductor"
+CONDUCTOR_ID = "conductor"
+CONDUCTOR = part_names.Instrument(CONDUCTOR_NAME, CONDUCTOR_NAME, None, False, [])
 _conductor_words = re.compile(r"(?<![a-z])(conductor|full score|condensed score)(?![a-z])")
 _staff_abbreviations = {
     "fl", "fi", "picc", "pic", "ob", "bsn", "bn", "cl", "bcl", "acl", "sx", "sax", "asx", "tsx", "bsx",
@@ -238,6 +214,13 @@ def is_conductor_page(page):
     return len(labels) >= STAFF_LABELS_FOR_A_SCORE
 
 
+#a full-score page with the instruments' names in full down the side ("Flute", "B> Clarinet 1-2", "Tuba", ...):
+#each is a line of its own, as a part's name is, so the first of them could otherwise be taken for the part
+def is_full_score_page(page):
+    named = {m.instrument for m in page.mentions if m.heading and not m.aside}
+    return len(named) >= STAFF_LABELS_FOR_A_SCORE
+
+
 #pick one instrument for each page
 #a page naming exactly one instrument starts that instrument's part
 #a page naming none or several (eg. a full score page) continues the previous part
@@ -245,62 +228,24 @@ def assign_instruments(page_instrument_references):
     instruments=[]
     prev_instrument=''
     for page in page_instrument_references:
-        #number of instrument references on each page is the length of the page here
         if len(page)==1:
-            instruments.append(page[0])
             prev_instrument=page[0]
-        elif (len(page)==0):
-            instruments.append(prev_instrument)
-        elif len(page)>1:
-            instruments.append(prev_instrument)
-    
-    
+        instruments.append(prev_instrument)
     return instruments
 
 
-#return the instrument from each page of text
-#takes a list of lists as input
-#outputs a list of lists for each instrument referenced on each page
-#each instrument name must stand alone: not part of a longer word ("horn" in "flugelhorn")
-#a digit straight after ("Horn2") is still allowed
-#singular and plural both match: "horns", "basses", and "cymbal" for "cymbals"
-def name_pattern(instrument):
-    stem=instrument[:-1] if instrument.endswith('s') and not instrument.endswith('ss') else instrument
-    return re.compile(r'(?<![a-z])'+re.escape(stem)+r'(?:e?s)?(?![a-z])')
-
-_instrument_patterns=[(instrument,name_pattern(instrument)) for instrument in helpers.all_instruments]
-_instrument_pattern=dict(_instrument_patterns)
-
-#find the instruments named in one piece of text
-#when names overlap ("bass clarinet" contains "clarinet") only the longest is kept
+#find the instruments named in one piece of text, as lower-case names ("bass clarinet", "horn")
+#each name must stand alone, not be part of a longer word ("horn" in "flugelhorn"); when names overlap
+#("bass clarinet" contains "clarinet") only the longest is kept. See instruments.json for the names
 def instruments_in_text(text):
-    text=text.lower()
-    matches=[(m.start(),m.end(),instrument)
-             for instrument,pattern in _instrument_patterns
-             for m in pattern.finditer(text)]
-    found=[]
-    for start,end,instrument in matches:
-        inside_longer=any(s<=start and end<=e and (e-s)>(end-start) for s,e,_ in matches)
-        if not inside_longer and instrument not in found:
-            found.append(instrument)
-    return found
+    return [instrument.id for instrument in part_names.Page([text]).instruments()]
 
-#eventually:
-    #use the text match so that we have the instrument part # (eg trumpet 2)
-    #strip any number after a dash or slash - this keeps page numbering consistant:
-    #ie. trumpet 2-2 is the second page of trumpet 2 music, not a seperate instrument
-    #do not include periods in this list - Euphonium T.C and Euphonium B.C are seperate instruments
+
+#the instruments named at the top of each page (see part_names.Page.top_instruments), as lower-case names
+#takes a list of lists of text; returns a list of lists of names, each listed once per page
 def text_to_instrument(page_text):
-    page_instrument_references=[]
-    for page in page_text:
-        #each instrument is listed once per page, even if its name appears in a header and a footer
-        on_page=[]
-        for text in page:
-            for instrument in instruments_in_text(text):
-                if instrument not in on_page:
-                    on_page.append(instrument)
-        page_instrument_references.append(on_page)
-    return (page_instrument_references)
+    return [[instrument.id for instrument in part_names.Page(page).top_instruments()[0]] for page in page_text]
+
 
 #get all indexes of the given item in a list
 def get_indices(element, mylist):
