@@ -480,18 +480,46 @@ class PositionTest(unittest.TestCase):
 RECORDINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vision_recordings")
 
 
-def recorded_split(score):
+def recorded_split(score, positions=True):
+    """The proposed split of a recorded score: with each line's position on the page as Vision gave it, or with
+    the text alone (as EasyOCR gives it), when only reading order tells where a line is."""
     import json
     with open(os.path.join(RECORDINGS, score + ".json"), encoding="utf-8") as f:
         pages = json.load(f)["pages"]
-    return names([[line.strip() for line in page["text"].split("\n") if line.strip()] for page in pages])
+    texts = []
+    for page in pages:
+        lines = [line.strip() for line in page["text"].split("\n") if line.strip()]
+        if positions:
+            lines = [part_names.OcrLine(line, box) for line, box in zip(lines, page["boxes"])]
+        texts.append(lines)
+    return names(texts)
 
 
 class RecordedScoresTest(unittest.TestCase):
-    """The scores whose Vision answers are recorded split the way a librarian would."""
+    """The scores whose Vision answers are recorded split the way a librarian would, from where the text is on
+    the page and from the text alone."""
+
+    def assertSplit(self, score, expected):
+        self.assertEqual(recorded_split(score), expected)
+        self.assertEqual(recorded_split(score, positions=False), expected)
+
+    def test_every_recorded_line_has_a_position(self):
+        import json
+        for score in ["Humoreske_hildreth", "Randy Standy Stand Tunes", "ThreeStarPolka"]:
+            with open(os.path.join(RECORDINGS, score + ".json"), encoding="utf-8") as f:
+                for page in json.load(f)["pages"]:
+                    lines = [line for line in page["text"].split("\n") if line.strip()]
+                    self.assertEqual(len(page.get("boxes", [])), len(lines), (score, page["page"]))
+
+    def test_a_full_score_page_with_names_down_the_side(self):
+        # the first page of Randy Standy: "Flute" is the top staff, near the top left, but not a part's name
+        page = [part_names.OcrLine(text, (0.06, top, 0.1, top + 0.01)) for text, top in [
+            ("Score", 0.1), ("Flute", 0.19), ("B> Clarinet 1-2", 0.24), ("E- Alto", 0.28), ("Tuba", 0.58)]]
+        self.assertEqual(names([page]), [("Conductor", 1, 1)])
 
     def test_humoreske(self):
         split = recorded_split("Humoreske_hildreth")
+        self.assertEqual(recorded_split("Humoreske_hildreth", positions=False), split)
         self.assertEqual(split, [
             ("Conductor", 1, 1), ("Flute", 2, 2), ("Oboe", 3, 3), ("Bassoon", 4, 4), ("Clarinet in E♭", 5, 5),
             ("Clarinet in B♭ Solo", 6, 6), ("Clarinet in B♭ 1", 7, 7), ("Clarinet in B♭ 2", 8, 8),
@@ -513,8 +541,8 @@ class RecordedScoresTest(unittest.TestCase):
                           "Clarinet in B♭ Solo": "Clarinet", "Timpani": None, "Bass Drum": None})
 
     def test_randy_standy(self):
-        self.assertEqual(recorded_split("Randy Standy Stand Tunes"), [
-            ("Unlabelled pages", 1, 1), ("Conductor", 2, 7), ("Flute", 8, 8), ("Clarinet 1", 9, 9),
+        self.assertSplit("Randy Standy Stand Tunes", [
+            ("Conductor", 1, 7), ("Flute", 8, 8), ("Clarinet 1", 9, 9),
             ("Clarinet 2", 10, 10), ("Bass Clarinet", 11, 11), ("Alto Saxophone", 12, 12),
             ("Tenor Saxophone", 13, 13), ("Baritone Saxophone", 14, 14), ("Trumpet 1", 15, 15),
             ("Trumpet 2", 16, 16), ("Mellophone", 17, 17), ("Horn", 18, 18), ("Low Brass B.C.", 19, 19),
@@ -522,7 +550,7 @@ class RecordedScoresTest(unittest.TestCase):
             ("Snare Drum", 24, 24), ("Tenor Drums", 25, 25), ("Bass Drum", 26, 26), ("Cymbals", 27, 27)])
 
     def test_three_star_polka(self):
-        self.assertEqual(recorded_split("ThreeStarPolka"), [
+        self.assertSplit("ThreeStarPolka", [
             ("Cornet Solo", 1, 2), ("Piccolo", 3, 4), ("Flute", 5, 6), ("Oboe", 7, 8), ("Clarinet in E♭", 9, 10),
             ("Clarinet in B♭ Solo", 11, 12), ("Clarinet in B♭ 2", 13, 14), ("Clarinet in B♭ 3", 15, 16),
             ("Soprano Saxophone", 17, 17), ("Alto Saxophone", 18, 18), ("Tenor Saxophone", 19, 19),

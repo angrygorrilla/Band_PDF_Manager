@@ -166,10 +166,10 @@ def _differs(instrument, reading, before):
 
 #the instrument of one page, and whether the page itself names it (True) or carries on from the page before
 #(False): a conductor or full-score page is CONDUCTOR; a page naming exactly one instrument at the top is that
-#instrument. A page naming none, or several (eg. a full score), carries on with the part before it, and so
-#does a page naming another instrument only in its footer
+#instrument. A page naming none, or several, carries on with the part before it, and so does a page naming
+#another instrument only in its footer
 def page_instrument(page, lines, previous):
-    if is_conductor_page(lines):
+    if is_conductor_page(lines) or is_full_score_page(page):
         return CONDUCTOR, True
     top, weight = page.top_instruments()
     if len(top) == 1 and (weight > part_names.FOOTER or previous in (None, top[0])):
@@ -212,6 +212,13 @@ def is_conductor_page(page):
             if label in _staff_abbreviations:
                 labels.add(label)
     return len(labels) >= STAFF_LABELS_FOR_A_SCORE
+
+
+#a full-score page with the instruments' names in full down the side ("Flute", "B> Clarinet 1-2", "Tuba", ...):
+#each is a line of its own, as a part's name is, so the first of them could otherwise be taken for the part
+def is_full_score_page(page):
+    named = {m.instrument for m in page.mentions if m.heading and not m.aside}
+    return len(named) >= STAFF_LABELS_FOR_A_SCORE
 
 
 #pick one instrument for each page
