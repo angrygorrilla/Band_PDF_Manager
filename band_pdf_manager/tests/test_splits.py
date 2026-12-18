@@ -11,8 +11,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import splits  # noqa: E402
 
 
-def seg(name, first, last, skip=False):
-    return {"name": name, "first": first, "last": last, "skip": skip}
+def seg(name, first, last, skip=False, folder=None):
+    return {"name": name, "first": first, "last": last, "skip": skip, "folder": folder}
 
 
 class CleanNameTest(unittest.TestCase):
@@ -68,6 +68,16 @@ class ValidateSplitTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(cleaned, [seg("", 1, 1, True), seg("Tuba", 2, 6)])
 
+    def test_folder_is_cleaned_and_empty_means_the_usual_one(self):
+        cleaned, problems = self.check([seg("Tuba", 1, 2, folder="  Low   Brass "), seg("Horn", 3, 4, folder=" ?? "),
+                                        {"name": "Flute", "first": 5, "last": 6}])
+        self.assertEqual(problems, [])
+        self.assertEqual(cleaned, [seg("Tuba", 1, 2, folder="Low Brass"), seg("Horn", 3, 4), seg("Flute", 5, 6)])
+
+    def test_folder_must_be_a_name(self):
+        self.assertEqual(self.messages([seg("Tuba", 1, 6, folder=["Brass"])]),
+                         [(0, "'folder' must be a folder name, or null for the usual folder.")])
+
     def test_gap(self):
         self.assertEqual(self.messages([seg("Tuba", 1, 2), seg("Horn", 5, 6)]),
                          [(1, "Pages 3–4 are not in any part.")])
@@ -114,6 +124,38 @@ class ValidateSplitTest(unittest.TestCase):
             cleaned, problems = splits.validate_split({"segments": [bad]}, 6)
             self.assertIsNone(cleaned, bad)
             self.assertEqual(problems[0]["segment"], 0, bad)
+
+
+class DriveFoldersTest(unittest.TestCase):
+    def folders(self, segments):
+        return list(zip([name for name, _ in splits.split_to_files(segments)], splits.drive_folders(segments)))
+
+    def test_usual_folders_without_a_choice(self):
+        self.assertEqual(self.folders([seg("Trumpet 1", 1, 1), seg("Trumpet 2", 2, 2), seg("Flute", 3, 3)]),
+                         [("Trumpet 1", "Trumpet"), ("Trumpet 2", "Trumpet"), ("Flute", None)])
+
+    def test_chosen_folder_wins(self):
+        self.assertEqual(
+            self.folders([seg("Flute", 1, 1, folder="Woodwinds"), seg("Trumpet 1", 2, 2),
+                          seg("Trumpet 2", 3, 3, folder="Solo")]),
+            [("Flute", "Woodwinds"), ("Trumpet 1", "Trumpet"), ("Trumpet 2", "Solo")])
+
+    def test_folders_matching_ignoring_case_are_one_with_the_first_spelling(self):
+        self.assertEqual(
+            self.folders([seg("Flute", 1, 1, folder="Woodwinds"), seg("Oboe", 2, 2, folder="woodwinds"),
+                          seg("Horn 1", 3, 3), seg("Horn 2", 4, 4), seg("Mellophone", 5, 5, folder="HORN")]),
+            [("Flute", "Woodwinds"), ("Oboe", "Woodwinds"), ("Horn 1", "Horn"), ("Horn 2", "Horn"),
+             ("Mellophone", "Horn")])
+
+    def test_first_choice_for_a_file_of_several_parts_and_skipped_parts_ignored(self):
+        self.assertEqual(
+            self.folders([seg("Flute", 1, 1), seg("flute", 2, 2, folder="A"), seg("Flute", 3, 3, folder="B"),
+                          seg("Oboe", 4, 4, True, "C"), seg("Oboe", 5, 5)]),
+            [("Flute", "A"), ("Oboe", None)])
+
+    def test_splits_saved_before_folders_could_be_chosen(self):
+        old = [{"name": "Flute", "first": 1, "last": 1, "skip": False}]
+        self.assertEqual(splits.drive_folders(old), [None])
 
 
 class SplitToFilesTest(unittest.TestCase):

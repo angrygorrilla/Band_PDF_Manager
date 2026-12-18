@@ -162,11 +162,96 @@ describe("ReviewSplit", () => {
       method: "PUT",
       body: {
         segments: [
-          { name: "Unlabelled pages", first: 1, last: 1, skip: false },
-          { name: "Flute", first: 2, last: 3, skip: false },
-          { name: "Trumpet 1", first: 4, last: 6, skip: false },
+          { name: "Unlabelled pages", first: 1, last: 1, skip: false, folder: null },
+          { name: "Flute", first: 2, last: 3, skip: false, folder: null },
+          { name: "Trumpet 1", first: 4, last: 6, skip: false, folder: null },
         ],
       },
+    });
+  });
+
+  describe("Add to a folder", () => {
+    const card = (n) => screen.getByLabelText(`Name of part ${n}`).closest("li");
+    const addToFolder = (n, name) => {
+      fireEvent.click(within(card(n)).getByRole("button", { name: "Add to a folder" }));
+      fireEvent.change(within(card(n)).getByLabelText("Folder name"), { target: { value: name } });
+      fireEvent.click(within(card(n)).getByRole("button", { name: "Add" }));
+    };
+
+    it("puts a part in a new folder, and back in its usual one", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Woodwinds");
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(files()[0]).toBe("Woodwinds › Hands of Mercy - Flute.pdfpages 2–3");
+      expect(within(card(2)).getByText("Woodwinds")).toBeTruthy();
+
+      fireEvent.click(within(card(2)).getByRole("button", { name: "Use the usual folder" }));
+      expect(files()[0]).toBe("Hands of Mercy - Flute.pdfpages 2–3");
+      expect(within(card(2)).getByRole("button", { name: "Add to a folder" })).toBeTruthy();
+    });
+
+    it("adds a part to a folder the score already has, whatever the case", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Woodwinds");
+      addToFolder(3, "woodwinds");
+      expect(files()).toEqual([
+        "Woodwinds › Hands of Mercy - Flute.pdfpages 2–3",
+        "Woodwinds › Hands of Mercy - Trumpet.pdfpages 4–6",
+      ]);
+    });
+
+    it("asks 'Did you mean' for a name close to a folder: its button takes the folder", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Woodwinds");
+      addToFolder(3, "Woodwnds");
+      const dialog = screen.getByRole("alertdialog", { name: "Did you mean “Woodwinds”?" });
+      expect(dialog.textContent).toContain("already has a folder");
+      expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Woodwinds", "Woodwnds", "Cancel"]);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Woodwinds" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(files()[1]).toBe("Woodwinds › Hands of Mercy - Trumpet.pdfpages 4–6");
+    });
+
+    it("asks for a name close to an instrument: the typed name's button keeps it", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Flutte");
+      const dialog = screen.getByRole("alertdialog", { name: "Did you mean “Flute”?" });
+      expect(dialog.textContent).toContain("common name for a band folder");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Flutte" }));
+      expect(files()[0]).toBe("Flutte › Hands of Mercy - Flute.pdfpages 2–3");
+    });
+
+    it("goes back to the name box on Cancel, keeping what was typed, and saves nothing", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "Flutte");
+      fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(within(card(2)).getByLabelText("Folder name").value).toBe("Flutte");
+      expect(files()[0]).toBe("Hands of Mercy - Flute.pdfpages 2–3");
+      fireEvent.click(within(card(2)).getByRole("button", { name: "Cancel" }));
+      expect(within(card(2)).queryByLabelText("Folder name")).toBeNull();
+    });
+
+    it("needs a folder name", async () => {
+      renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(2, "  ");
+      expect(within(card(2)).getByRole("alert").textContent).toBe("Type a name for the folder.");
+    });
+
+    it("sends the chosen folder when saving", async () => {
+      const { onSaved } = renderReview();
+      await screen.findByRole("heading", { name: "Hands of Mercy" });
+      addToFolder(3, "Brass");
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onSaved).toHaveBeenCalled());
+      expect(api.json.mock.calls.find(([, o]) => o?.method === "PUT")[1].body.segments[2])
+        .toEqual({ name: "Trumpet", first: 4, last: 6, skip: false, folder: "Brass" });
     });
   });
 

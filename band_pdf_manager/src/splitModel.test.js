@@ -11,10 +11,12 @@ import {
   moveBoundary,
   nameKey,
   numberParts,
+  folderNames,
   previewFiles,
   rename,
   segmentColours,
   segmentIndexForPage,
+  setFolder,
   setSkip,
   skippedPages,
   splitAt,
@@ -22,7 +24,7 @@ import {
   validate,
 } from "./splitModel";
 
-const seg = (name, first, last, skip = false) => ({ name, first, last, skip });
+const seg = (name, first, last, skip = false, folder = null) => ({ name, first, last, skip, folder });
 
 // the mockup's score: 12 pages, a cover page and five instruments
 const PROPOSAL = [
@@ -172,6 +174,51 @@ describe("rename / setSkip", () => {
     expect(plain(rename(segments, 1, "Piccolo"))[2].name).toBe("Clarinet");
     expect(plain(setSkip(segments, 0, false))[0].skip).toBe(false);
     expect(segments[1].name).toBe("Flute");
+  });
+});
+
+describe("setFolder and chosen folders", () => {
+  const files = (segments) => previewFiles(segments).map((f) => [f.name, f.folder]);
+
+  it("sets a part's folder, tidied, and null puts it back in its usual folder", () => {
+    const segments = fromProposal(PROPOSAL);
+    const chosen = setFolder(segments, 1, "  Wood  winds ");
+    expect(chosen[1].folder).toBe("Wood winds");
+    expect(segments[1].folder).toBe(null);
+    expect(setFolder(chosen, 1, null)[1].folder).toBe(null);
+    expect(setFolder(chosen, 1, "%%")[1].folder).toBe(null);
+  });
+
+  it("sends the chosen folder to the server", () => {
+    expect(plain(setFolder(fromProposal(PROPOSAL), 2, "Woodwinds"))[2]).toEqual(seg("Clarinet", 4, 5, false, "Woodwinds"));
+    expect(isChanged(setFolder(fromProposal(PROPOSAL), 2, "Woodwinds"), fromProposal(PROPOSAL))).toBe(true);
+  });
+
+  it("puts a file in the folder chosen for it, over its instrument's folder", () => {
+    expect(files([seg("Flute", 1, 1, false, "Woodwinds"), seg("Trumpet 1", 2, 2), seg("Trumpet 2", 3, 3, false, "Solo")]))
+      .toEqual([["Flute", "Woodwinds"], ["Trumpet 1", "Trumpet"], ["Trumpet 2", "Solo"]]);
+  });
+
+  it("joins folders whose names match ignoring case, with the first spelling, and instrument folders too", () => {
+    expect(files([seg("Flute", 1, 1, false, "Woodwinds"), seg("Oboe", 2, 2, false, "woodwinds"),
+      seg("Horn 1", 3, 3), seg("Horn 2", 4, 4), seg("Mellophone", 5, 5, false, "HORN")]))
+      .toEqual([["Flute", "Woodwinds"], ["Oboe", "Woodwinds"], ["Horn 1", "Horn"], ["Horn 2", "Horn"],
+        ["Mellophone", "Horn"]]);
+  });
+
+  it("takes the first folder chosen for a file of several parts, and ignores skipped parts", () => {
+    expect(files([seg("Flute", 1, 1), seg("Flute", 2, 2, false, "A"), seg("Flute", 3, 3, false, "B"),
+      seg("Oboe", 4, 4, true, "C"), seg("Oboe", 5, 5)]))
+      .toEqual([["Flute", "A"], ["Oboe", null]]);
+  });
+
+  it("keeps the folder when a part is split", () => {
+    expect(splitAt([seg("Flute", 1, 4, false, "Woodwinds")], 3, "")[1].folder).toBe("Woodwinds");
+  });
+
+  it("lists each folder once", () => {
+    expect(folderNames(previewFiles([seg("Flute", 1, 1, false, "Woodwinds"), seg("Horn 1", 2, 2), seg("Horn 2", 3, 3),
+      seg("Oboe", 4, 4, false, "woodwinds"), seg("Tuba", 5, 5)]))).toEqual(["Woodwinds", "Horn"]);
   });
 });
 

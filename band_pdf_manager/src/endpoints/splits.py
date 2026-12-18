@@ -1,6 +1,7 @@
 """Checking and using a split the librarian has approved.
 
-A split is {"page_count": n, "segments": [{"name", "first", "last", "skip"}, ...]}.
+A split is {"page_count": n, "segments": [{"name", "first", "last", "skip", "folder"}, ...]}.
+folder is the Drive folder the librarian chose for the part, or None for the usual one (see drive_folders).
 Segments cover pages 1..n once each, in order. Pages are numbered from 1 here and in the API;
 split_to_files turns them into the 0-based indexes the PDF splitter uses.
 """
@@ -67,6 +68,11 @@ def validate_split(data, page_count):
             problem("'skip' must be true or false.")
             continue
         name = clean_name(seg.get("name", ""))
+        folder = seg.get("folder")
+        if folder is not None and not isinstance(folder, str):
+            problem("'folder' must be a folder name, or null for the usual folder.")
+            continue
+        folder = clean_name(folder) or None
 
         if first != expected_first:
             if first > expected_first:
@@ -80,7 +86,7 @@ def validate_split(data, page_count):
             problem(f"This part ends at page {last}, but the score has {page_count} pages.")
         if not skip and not name:
             problem("Give this part a name, or choose not to save its pages.")
-        segments.append({"name": name, "first": first, "last": last, "skip": skip})
+        segments.append({"name": name, "first": first, "last": last, "skip": skip, "folder": folder})
         expected_first = max(expected_first, last + 1)
 
     if not problems and expected_first <= page_count:
@@ -166,3 +172,29 @@ def split_to_files(segments):
         entry[1].extend(range(seg["first"] - 1, seg["last"]))
     names = number_parts([name for name, _ in files.values()])
     return [(name, sorted(pages)) for name, (_, pages) in zip(names, files.values())]
+
+
+def drive_folders(segments):
+    """The Drive folder each file of split_to_files(segments) goes in, or None for none.
+
+    A folder the librarian chose for a part wins; a file made of several parts takes the first one chosen.
+    Otherwise the file goes in its instrument's folder (see instrument_folders). Chosen folders whose names
+    match ignoring case are one folder, with the first spelling, and an instrument folder of the same name
+    is that folder too. splitModel.js does the same.
+    """
+    chosen = {}
+    for seg in segments:
+        if seg["skip"]:
+            continue
+        key = name_key(seg["name"])
+        if seg.get("folder") and key not in chosen:
+            chosen[key] = clean_name(seg["folder"])
+    names = [name for name, _ in split_to_files(segments)]
+    # split_to_files keeps the files in the order their names first appear, as `chosen` was filled
+    keys = list(dict.fromkeys(name_key(seg["name"]) for seg in segments if not seg["skip"]))
+    folders = [chosen.get(key) or auto for key, auto in zip(keys, instrument_folders(names))]
+    spelling = {}
+    for folder in folders:
+        if folder:
+            spelling.setdefault(name_key(folder), folder)
+    return [spelling[name_key(folder)] if folder else None for folder in folders]
