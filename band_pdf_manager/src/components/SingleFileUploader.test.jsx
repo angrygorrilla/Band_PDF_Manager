@@ -21,13 +21,16 @@ function routes(upload) {
   });
 }
 
+const choose = (file) => fireEvent.change(document.getElementById("file"), { target: { files: [file] } });
+
+// choosing the file is all it takes: there is no separate upload button
 function renderAndUpload() {
   const onJobChange = vi.fn();
   render(<SingleFileUploader job={null} onJobChange={onJobChange} />);
   const file = new File(["%PDF-1.7"], "Score.pdf", { type: "application/pdf" });
-  fireEvent.change(document.getElementById("file"), { target: { files: [file] } });
+  choose(file);
   expect(screen.getByText(/Score\.pdf · 1 KB/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Upload score" }));
+  expect(screen.queryByRole("button")).toBeNull();
   return { onJobChange, file };
 }
 
@@ -70,6 +73,34 @@ describe("SingleFileUploader", () => {
     renderAndUpload();
     expect(await screen.findByText(/Uploading selected file\.\.\. 42%/)).toBeTruthy();
     finish();
+  });
+
+  it("waits for one upload to finish before another file can be chosen", async () => {
+    routes({ url: "/jobs/job1/file", method: "PUT", api: true, headers: {} });
+    let finish;
+    putFile.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderAndUpload();
+    const picker = document.getElementById("file");
+    await waitFor(() => expect(putFile).toHaveBeenCalled());
+    expect(picker.disabled).toBe(true);
+    finish();
+    await waitFor(() => expect(picker.disabled).toBe(false));
+  });
+
+  it("keeps the picker shut while the job is being read", () => {
+    render(<SingleFileUploader job={QUEUED} onJobChange={vi.fn()} />);
+    expect(document.getElementById("file").disabled).toBe(true);
+  });
+
+  it("uploads the same file again when it is chosen again after a failure", async () => {
+    routes({ url: "/jobs/job1/file", method: "PUT", api: true, headers: {} });
+    putFile.mockRejectedValueOnce(new Error("the connection was lost while sending the file"));
+    const { onJobChange, file } = renderAndUpload();
+    await screen.findByRole("alert");
+    expect(document.getElementById("file").value).toBe("");
+    choose(file);
+    await waitFor(() => expect(onJobChange).toHaveBeenLastCalledWith(QUEUED));
+    expect(putFile).toHaveBeenCalledTimes(2);
   });
 
   it("says when sending the file fails", async () => {

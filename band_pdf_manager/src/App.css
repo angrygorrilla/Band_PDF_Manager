@@ -45,15 +45,13 @@ button:disabled {
   cursor: not-allowed;
 }
 
-button.primary,
-.submit {
+button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
 }
 
-button.primary:hover:not(:disabled),
-.submit:hover:not(:disabled) {
+button.primary:hover:not(:disabled) {
   background: #1d4ed8;
   border-color: #1d4ed8;
 }
