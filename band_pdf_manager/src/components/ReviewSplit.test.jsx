@@ -122,11 +122,11 @@ describe("ReviewSplit", () => {
     ]);
   });
 
-  it("splits the selected part in two", async () => {
+  it("splits a part in two from its card", async () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });
-    fireEvent.click(screen.getByLabelText("Name of part 3")); // select Trumpet, pages 4-6
-    fireEvent.click(screen.getByRole("button", { name: "+ Split the selected part in two" }));
+    const trumpet = screen.getByLabelText("Name of part 3").closest(".part"); // Trumpet, pages 4-6
+    fireEvent.click(within(trumpet).getByRole("button", { name: "Split this part in two" }));
     // split at page 6; the scan read "Trumpet in Bb 2" there
     expect(files()).toEqual([
       "Hands of Mercy - Flute.pdfpages 2–3",
@@ -134,7 +134,9 @@ describe("ReviewSplit", () => {
       "Trumpet › Hands of Mercy - Trumpet 2.pdfpage 6",
     ]);
     // the new part is selected; it has one page, so it can't be split again
-    expect(screen.getByRole("button", { name: "+ Split the selected part in two" }).disabled).toBe(true);
+    const second = screen.getByLabelText("Name of part 4").closest(".part");
+    expect(second.classList.contains("selected")).toBe(true);
+    expect(within(second).queryByRole("button", { name: "Split this part in two" })).toBeNull();
   });
 
   it("needs a name before saving, and joins parts with the same name", async () => {
@@ -171,7 +173,7 @@ describe("ReviewSplit", () => {
   });
 
   describe("Add to a folder", () => {
-    const card = (n) => screen.getByLabelText(`Name of part ${n}`).closest("li");
+    const card = (n) => screen.getByLabelText(`Name of part ${n}`).closest(".part");
     const addToFolder = (n, name) => {
       fireEvent.click(within(card(n)).getByRole("button", { name: "Add to a folder" }));
       fireEvent.change(within(card(n)).getByLabelText("Folder name"), { target: { value: name } });
@@ -255,6 +257,22 @@ describe("ReviewSplit", () => {
     });
   });
 
+  it("shows each part's card on its first page, and moves it with the part's start", async () => {
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    const row = (n) => screen.getByLabelText(`Name of part ${n}`).closest(".page-row");
+    expect(within(row(2)).getByText("Page 2", { selector: "strong" })).toBeTruthy();
+    expect(within(row(3)).getByText("Page 4", { selector: "strong" })).toBeTruthy();
+    // the other pages say which part they are in, and offer to start one
+    expect(document.querySelectorAll(".page-row .part")).toHaveLength(3);
+    expect(screen.getAllByRole("button", { name: "Start a new part here" })).toHaveLength(3);
+
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Start of Trumpet" }), { key: "ArrowDown" });
+    expect(within(row(3)).getByText("Page 5", { selector: "strong" })).toBeTruthy();
+    // the files stay on the right, outside the pages
+    expect(screen.getByRole("region", { name: "Files that will be saved" }).closest(".score-pages")).toBeNull();
+  });
+
   it("shows the server's problems next to the part", async () => {
     api.json.mockImplementation(async (path, options = {}) => {
       if (!options.method) return structuredClone(SPLIT);
@@ -288,7 +306,7 @@ describe("ReviewSplit", () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });
     fireEvent.click(screen.getAllByRole("button", { name: "Join with part above" })[1]); // Trumpet joins Flute
-    const cards = screen.getAllByRole("listitem").filter((li) => li.classList.contains("part"));
+    const cards = [...document.querySelectorAll(".part")];
     expect(cards).toHaveLength(2);
     expect(cards[1].classList.contains("selected")).toBe(true);
     expect(screen.getByLabelText("Name of part 2").value).toBe("Flute");

@@ -213,7 +213,8 @@
 .page-image {
   flex: none;
   width: 116px;
-  height: 100%;
+  /* a plain row's height: a part's first page row is taller, to fit the part's card beside it */
+  height: calc(var(--row-height) - 16px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -257,6 +258,8 @@
 }
 
 .page-info {
+  flex: 1;
+  align-self: flex-start; /* as tall as its text, so a part's card can be measured (see MeasuredInfo) */
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -279,18 +282,11 @@
   background: transparent;
 }
 
-/* right: the parts list and what will be saved */
-/* the parts list scrolls on its own, following the score pages (see followPages) */
-.parts {
-  padding: 2px; /* room for the selected card's outline */
-  position: relative; /* so a card's offsetTop is measured from the list */
-  max-height: max(16rem, calc(100vh - 22rem));
-  overflow-y: auto;
-  list-style: none;
-  margin: 0.5rem 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
+/* a part's card, on its first page */
+.page-info .part {
+  align-self: stretch;
+  margin-top: 0.2rem;
+  font-size: 1rem;
 }
 
 .part {
