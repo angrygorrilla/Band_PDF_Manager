@@ -26,8 +26,7 @@ import {
 import { checkFolderName } from "../folderMatch";
 import "./ReviewSplit.css";
 
-// Every page row is ROW_HEIGHT tall, except a part's first page, which holds the part's card and grows to fit it
-// (see ScorePages).
+// Every page row is the same height: ROW_HEIGHT, or taller if a part's card needs more room (see ScorePages).
 export const ROW_HEIGHT = 168;
 const ROW_PADDING = 16; // a page row's padding, top and bottom together
 const DOT_Y = 36; // where a part's dot sits, from the top of its first page's row
@@ -305,7 +304,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
 // The score's pages, with a coloured line beside them showing which part each page goes to.
 // Each part after the first has a dot at its first page: drag it, or focus it and use the arrow keys,
 // to move where the part starts. A part's card (renderPart(index): its name, folder and buttons) sits in its
-// first page's row, which grows to fit it. Holding the mouse over a page shows it big, beside its thumbnail.
+// first page's row. All rows are one height, enough for the tallest card. Holding the mouse over a page shows
+// it big, beside its thumbnail.
 function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onMove, onStartPart, loadImage,
   renderPart }) {
   const scroller = useRef(null);
@@ -313,33 +313,24 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
   const dragging = useRef(null); // index of the part whose dot is being dragged
   const [preview, setPreview] = useState(null); // { page, url, rect } of the page under the mouse
 
-  // row heights: a part's first page is as tall as its card needs (measured, by part id), others ROW_HEIGHT.
-  // tops[p - 1] is where page p's row starts; tops[pageCount] is the height of them all
+  // every row is as tall as the tallest card needs (measured, by part id), and at least ROW_HEIGHT
   const [cardHeights, setCardHeights] = useState({});
   const onCardHeight = useCallback(
     (id, height) => setCardHeights((prev) => (prev[id] === height ? prev : { ...prev, [id]: height })),
     [],
   );
-  const startOf = new Map(segments.map((s, i) => [s.first, i])); // first page -> part index
-  const tops = [0];
-  for (let page = 1; page <= pageCount; page++) {
-    const index = startOf.get(page);
-    const height = index === undefined ? ROW_HEIGHT : Math.max(ROW_HEIGHT, cardHeights[segments[index].id] ?? 0);
-    tops.push(tops[page - 1] + height);
-  }
+  const rowHeight = Math.max(ROW_HEIGHT, ...segments.map((s) => cardHeights[s.id] ?? 0));
+  const rowTop = (page) => (page - 1) * rowHeight;
 
   const showPreview = useCallback((page, url, box) => {
     if (dragging.current === null) setPreview({ page, url, rect: box.getBoundingClientRect() });
   }, []);
   const hidePreview = useCallback((page) => setPreview((p) => (p?.page === page ? null : p)), []);
 
-  // the page part `index` would start at with its dot at clientY. Its card goes with its first page, and the
-  // pages it can start at (after the part above's first page, up to its own last) are otherwise plain rows,
-  // so each page further down is one ROW_HEIGHT further. moveBoundary keeps the answer in that range.
-  const pageAt = (clientY, index) => {
-    const first = segments[index].first;
+  // the page a dot at clientY is at; moveBoundary keeps a part's start where it can be
+  const pageAt = (clientY) => {
     const y = clientY - content.current.getBoundingClientRect().top;
-    return first + Math.round((y - DOT_Y - tops[first - 1]) / ROW_HEIGHT);
+    return Math.min(Math.max(Math.round((y - DOT_Y) / rowHeight) + 1, 1), pageCount);
   };
 
   const onPointerDown = (e, index) => {
@@ -355,9 +346,9 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
     if (dragging.current !== index) return;
     // scroll when dragging near the top or bottom edge
     const box = scroller.current.getBoundingClientRect();
-    if (e.clientY < box.top + 40) scroller.current.scrollBy(0, -ROW_HEIGHT / 8);
-    else if (e.clientY > box.bottom - 40) scroller.current.scrollBy(0, ROW_HEIGHT / 8);
-    onMove(index, pageAt(e.clientY, index));
+    if (e.clientY < box.top + 40) scroller.current.scrollBy(0, -rowHeight / 8);
+    else if (e.clientY > box.bottom - 40) scroller.current.scrollBy(0, rowHeight / 8);
+    onMove(index, pageAt(e.clientY));
   };
   const onPointerUp = () => {
     dragging.current = null;
@@ -385,9 +376,9 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
         ref={scroller}
         onScroll={() => setPreview(null) /* the thumbnail moved out from under it */}
       >
-        <div className="pages" ref={content} style={{ height: tops[pageCount], "--row-height": `${ROW_HEIGHT}px` }}>
+        <div className="pages" ref={content} style={{ height: pageCount * rowHeight, "--row-height": `${rowHeight}px` }}>
           {segments.map((seg, i) => {
-            const top = tops[seg.first - 1];
+            const top = rowTop(seg.first);
             const colour = colours[i];
             const name = seg.name.trim() || "New part";
             return (
@@ -399,7 +390,7 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
                   className={`line${seg.skip ? " skipped" : ""}`}
                   style={{
                     top: top + DOT_Y,
-                    height: tops[seg.last] - top - DOT_Y - 6,
+                    height: (seg.last - seg.first + 1) * rowHeight - DOT_Y - 6,
                     borderColor: colour ?? undefined,
                   }}
                 />
@@ -436,7 +427,7 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
               <div
                 key={page}
                 className={`page-row${starts ? " part-start" : ""}`}
-                style={{ top: tops[page - 1], height: tops[page] - tops[page - 1] }}
+                style={{ top: rowTop(page), height: rowHeight }}
               >
                 <PageImage
                   page={page}
@@ -480,7 +471,7 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
 }
 
 // The text beside a part's first page, holding its card. It tells onHeight(id, px) how tall its row must be
-// to fit it, whenever that changes (as the card grows a folder box, or a problem).
+// to fit it, whenever that changes (as the card shows a problem, say; the folder box opens over the rows).
 function MeasuredInfo({ id, onHeight, children }) {
   const box = useRef(null);
   useEffect(() => {
@@ -575,9 +566,12 @@ function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onS
   const pages = formatPages(Array.from({ length: seg.last - seg.first + 1 }, (_, i) => seg.first + i));
   const read = ocrLines.length ? `scan read ${ocrLines.map((l) => `“${l}”`).join(", ")}` : "no instrument name found";
   return (
-    <div className={`part${selected ? " selected" : ""}${seg.skip ? " skipped" : ""}`} onClick={onSelect}>
+    <div
+      className={`part${selected ? " selected" : ""}${seg.skip ? " skipped" : ""}`}
+      style={{ borderTopColor: colour ?? undefined }}
+      onClick={onSelect}
+    >
       <div className="part-name">
-        <span className={`swatch${seg.skip ? " skipped" : ""}`} style={{ background: colour ?? undefined }} />
         <input
           value={seg.name}
           placeholder="Name this part, eg. Trumpet 2"
@@ -657,12 +651,21 @@ function FolderPicker({ index, current, folders, onOpen, onChoose }) {
     else choose(check.name);
   };
 
-  if (!open) {
-    return <button type="button" onClick={start}>{current ? "Change folder" : "Add to a folder"}</button>;
-  }
+  const button = (
+    <button type="button" aria-expanded={open} onClick={open ? close : start}>
+      {current ? "Change folder" : "Add to a folder"}
+    </button>
+  );
+  if (!open) return button;
   if (question) {
-    return (
-      <div className="folder-question" role="alertdialog" aria-labelledby={`${id}-ask`} aria-describedby={`${id}-why`}>
+    return (<>
+      {button}
+      <div
+        className="folder-pop folder-question"
+        role="alertdialog"
+        aria-labelledby={`${id}-ask`}
+        aria-describedby={`${id}-why`}
+      >
         <p id={`${id}-ask`}><b>Did you mean “{question.suggestion}”?</b></p>
         <p id={`${id}-why`} className="hint">
           {question.existing
@@ -678,10 +681,11 @@ function FolderPicker({ index, current, folders, onOpen, onChoose }) {
           <button type="button" onClick={() => setQuestion(null)}>Cancel</button>
         </div>
       </div>
-    );
+    </>);
   }
-  return (
-    <form className="folder-form" onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && close()}>
+  return (<>
+    {button}
+    <form className="folder-pop folder-form" onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && close()}>
       <label htmlFor={id}>Folder name</label>
       <input
         id={id}
@@ -703,7 +707,7 @@ function FolderPicker({ index, current, folders, onOpen, onChoose }) {
         <button type="button" onClick={close}>Cancel</button>
       </div>
     </form>
-  );
+  </>);
 }
 
 export default ReviewSplit;
