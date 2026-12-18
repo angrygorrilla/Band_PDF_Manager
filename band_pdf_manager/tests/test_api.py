@@ -559,6 +559,26 @@ class SaveTaskTests(WorkerTestCase):
             "Hands of Mercy - french horn.pdf": "job-folder-id",
         })
 
+    def test_parts_go_in_the_folders_the_librarian_chose(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.save(job_id, [
+            dict(seg("Flute", 1, 2), folder="Woodwinds"), dict(seg("Oboe", 3, 3), folder="woodwinds"),
+            seg("Trumpet 1", 4, 4), dict(seg("Trumpet 2", 5, 5), folder="Brass"), seg("Tuba", 6, 6),
+        ])
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(db.get_job(job_id)["final_split"]["segments"][1]["folder"], "woodwinds")
+        # one folder per name, matched ignoring case; Trumpet 1 still goes in its instrument's folder
+        self.assertEqual([name for name, _, _ in self.drive.folders[1:]], ["Woodwinds", "Trumpet", "Brass"])
+        parents = {name: parent for name, parent, props, _ in self.drive.files if props["bpm_kind"] == "part"}
+        self.assertEqual(parents, {
+            "Hands of Mercy - Flute.pdf": "folder-Woodwinds",
+            "Hands of Mercy - Oboe.pdf": "folder-Woodwinds",
+            "Hands of Mercy - Trumpet 1.pdf": "folder-Trumpet",
+            "Hands of Mercy - Trumpet 2.pdf": "folder-Brass",
+            "Hands of Mercy - Tuba.pdf": "job-folder-id",
+        })
+
     def test_every_part_of_an_instrument_with_several_is_numbered(self):
         job_id = self.make_job()
         self.read(job_id)

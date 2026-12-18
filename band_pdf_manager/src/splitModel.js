@@ -1,7 +1,8 @@
 // Plain functions for editing a split on the review screen. No React, so they can be unit-tested.
 //
-// A split is a list of segments [{ id, name, first, last, skip }] that covers pages 1..pageCount
-// exactly once, in order. Every function returns a new list and leaves its input alone.
+// A split is a list of segments [{ id, name, first, last, skip, folder }] that covers pages 1..pageCount
+// exactly once, in order. Every function returns a new list and leaves its input alone. folder is the Drive
+// folder the librarian chose for the part, or null for the usual one (see previewFiles).
 // Each segment after the first starts at a boundary the librarian can move (a dot in the UI).
 // The rules for names match the server's (src/endpoints/splits.py and part_names.py).
 import { parseName } from "./partNames";
@@ -13,12 +14,16 @@ const newId = () => `seg-${nextId++}`;
 
 // the segments the server proposed, with an id each so React can keep track of them
 export function fromProposal(segments) {
-  return segments.map((s) => ({ id: newId(), name: s.name, first: s.first, last: s.last, skip: !!s.skip }));
+  return segments.map((s) => ({
+    id: newId(), name: s.name, first: s.first, last: s.last, skip: !!s.skip, folder: s.folder ?? null,
+  }));
 }
 
 // what PUT /jobs/<id>/split expects
 export function toRequest(segments) {
-  return { segments: segments.map(({ name, first, last, skip }) => ({ name, first, last, skip })) };
+  return {
+    segments: segments.map(({ name, first, last, skip, folder }) => ({ name, first, last, skip, folder: folder ?? null })),
+  };
 }
 
 // tidy a typed name the way the server will: collapse whitespace, drop odd characters, cap the length.
@@ -62,7 +67,7 @@ export function splitAt(segments, page, name = "") {
   return [
     ...segments.slice(0, index),
     { ...seg, last: page - 1 },
-    { id: newId(), name, first: page, last: seg.last, skip: seg.skip },
+    { id: newId(), name, first: page, last: seg.last, skip: seg.skip, folder: seg.folder ?? null },
     ...segments.slice(index + 1),
   ];
 }
@@ -87,6 +92,12 @@ export function rename(segments, index, name) {
 
 export function setSkip(segments, index, skip) {
   return segments.map((s, i) => (i === index ? { ...s, skip } : s));
+}
+
+// put part `index` in the Drive folder `folder`; null puts it back in its usual folder
+export function setFolder(segments, index, folder) {
+  const cleaned = folder === null ? null : cleanName(folder) || null;
+  return segments.map((s, i) => (i === index ? { ...s, folder: cleaned } : s));
 }
 
 // the name without its part number: "Trumpet 2" -> { instrument: "Trumpet", number: 2, numbers: [2] },
@@ -143,8 +154,11 @@ export function instrumentFolders(names) {
 }
 
 // the files that will be saved: [{ name, folder, pages: [1-based] }], in the order their name first
-// appears. Skipped parts are left out, parts with the same name are joined, the parts of an instrument
-// with several are all numbered, and folder is the instrument folder they go in (or null), as on the server.
+// appears. Skipped parts are left out, parts with the same name are joined, and the parts of an instrument
+// with several are all numbered. folder is the Drive folder the file goes in, or null: the one the librarian
+// chose for its part (the first chosen, for a file of several parts), else its instrument's folder (see
+// instrumentFolders). Folders whose names match ignoring case are one, with the first spelling.
+// As on the server (splits.drive_folders).
 export function previewFiles(segments) {
   const files = new Map();
   for (const s of segments) {
@@ -152,14 +166,25 @@ export function previewFiles(segments) {
     const name = cleanName(s.name);
     if (!name) continue;
     const key = nameKey(name);
-    if (!files.has(key)) files.set(key, { name, pages: [] });
-    for (let p = s.first; p <= s.last; p++) files.get(key).pages.push(p);
+    if (!files.has(key)) files.set(key, { name, pages: [], chosen: null });
+    const file = files.get(key);
+    if (!file.chosen && s.folder) file.chosen = cleanName(s.folder) || null;
+    for (let p = s.first; p <= s.last; p++) file.pages.push(p);
   }
   const list = [...files.values()];
   const names = numberParts(list.map((f) => f.name));
-  const folders = instrumentFolders(names);
-  return list.map((f, i) => ({ name: names[i], folder: folders[i], pages: f.pages.sort((a, b) => a - b) }));
+  const folders = instrumentFolders(names).map((auto, i) => list[i].chosen || auto);
+  const spelling = new Map();
+  for (const folder of folders) if (folder && !spelling.has(nameKey(folder))) spelling.set(nameKey(folder), folder);
+  return list.map((f, i) => ({
+    name: names[i],
+    folder: folders[i] ? spelling.get(nameKey(folders[i])) : null,
+    pages: f.pages.sort((a, b) => a - b),
+  }));
 }
+
+// the names of the folders files will be saved in, in order, each once
+export const folderNames = (files) => [...new Set(files.map((f) => f.folder).filter(Boolean))];
 
 export function skippedPages(segments) {
   return segments.filter((s) => s.skip).flatMap((s) => range(s.first, s.last));

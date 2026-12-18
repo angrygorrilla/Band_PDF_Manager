@@ -353,6 +353,58 @@
   margin-top: 0.4rem;
 }
 
+/* "Add to a folder" on a part: the name box, and "Did you mean …?" */
+.folder-form,
+.folder-question {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.2rem;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.folder-form label {
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+.folder-form input {
+  font: inherit;
+  padding: 0.35em 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: Canvas;
+  color: inherit;
+}
+
+.folder-form input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.folder-question p {
+  margin: 0;
+}
+
+.folder-buttons {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.review .primary-small {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+  font-weight: 600;
+}
+
+.part-folder .link-button {
+  font-size: 1em;
+}
+
 .review .wide {
   width: 100%;
 }

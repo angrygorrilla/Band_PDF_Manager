@@ -4,6 +4,7 @@ import { useApi } from "../useApi";
 import {
   driveFileName,
   folderInstrument,
+  folderNames,
   formatPages,
   fromProposal,
   guessPartName,
@@ -15,12 +16,14 @@ import {
   previewFiles,
   rename,
   segmentColours,
+  setFolder,
   setSkip,
   skippedPages,
   splitAt,
   toRequest,
   validate,
 } from "../splitModel";
+import { checkFolderName } from "../folderMatch";
 import "./ReviewSplit.css";
 
 // Every page row has the same height, so page positions (for drawing the part line and for dragging
@@ -111,6 +114,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const pageCount = data?.page_count ?? 0;
   const colours = useMemo(() => segmentColours(segments), [segments]);
   const files = useMemo(() => previewFiles(segments), [segments]);
+  const folders = useMemo(() => folderNames(files), [files]);
   const notSaved = useMemo(() => skippedPages(segments), [segments]);
   const problems = useMemo(() => [...validate(segments), ...serverProblems], [segments, serverProblems]);
   const current = Math.min(selected, segments.length - 1);
@@ -264,11 +268,17 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
                   onSelect={() => setSelected(i)}
                   onRename={(name) => edit((prev) => rename(prev, i, name))}
                   onSkip={(skip) => edit((prev) => setSkip(prev, i, skip))}
+                  folders={folders}
+                  onFolder={(folder) => edit((prev) => setFolder(prev, i, folder))}
                   onJoinAbove={() => join(i - 1)}
                   onJoinBelow={() => join(i)}
                 />
               ))}
             </ol>
+            {/* the folder names a part's "Add to a folder" box offers */}
+            <datalist id="folder-names">
+              {folders.map((f) => <option key={f} value={f} />)}
+            </datalist>
             <button
               className="dashed wide"
               onClick={splitSelected}
@@ -282,7 +292,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
             <h3 id="files-title">Files that will be saved</h3>
             <p className="hint">
               In Google Drive › Band PDF Manager › {title}. Parts with the same name are joined into one file.
-              An instrument with several parts gets a folder of its own, and every part is numbered.
+              An instrument with several parts gets a folder of its own, and every part is numbered. To choose a
+              part's folder yourself, use Add to a folder on the part.
             </p>
             <ul className="files">
               {files.map((f) => (
@@ -543,7 +554,7 @@ function PageImage({ page, loadImage, root, onHover, onLeave }) {
 }
 
 function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onSelect, onRename, onSkip,
-  onJoinAbove, onJoinBelow }) {
+  onJoinAbove, onJoinBelow, folders, onFolder }) {
   const pages = formatPages(Array.from({ length: seg.last - seg.first + 1 }, (_, i) => seg.first + i));
   const read = ocrLines.length ? `scan read ${ocrLines.map((l) => `“${l}”`).join(", ")}` : "no instrument name found";
   return (
@@ -564,6 +575,14 @@ function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onS
         {pages[0].toUpperCase() + pages.slice(1)} · {read}
         {seg.skip && " · not saved"}
       </p>
+      {seg.folder && !seg.skip && (
+        <p className="hint part-folder">
+          In the folder <b>{seg.folder}</b>{" "}
+          <button type="button" className="link-button" onClick={(e) => { e.stopPropagation(); onFolder(null); }}>
+            Use the usual folder
+          </button>
+        </p>
+      )}
       {problems.map((p) => <p key={p.message} role="alert" className="problem">{p.message}</p>)}
       {/* the buttons choose what is selected themselves; a click must not reach the card's onSelect */}
       <div className="part-actions" onClick={(e) => e.stopPropagation()}>
@@ -572,8 +591,98 @@ function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onS
         </button>
         {index > 0 && <button type="button" onClick={onJoinAbove}>Join with part above</button>}
         {index === 0 && count > 1 && <button type="button" onClick={onJoinBelow}>Join with part below</button>}
+        {!seg.skip && (
+          <FolderPicker
+            index={index}
+            current={seg.folder}
+            folders={folders}
+            onOpen={onSelect}
+            onChoose={onFolder}
+          />
+        )}
       </div>
     </li>
+  );
+}
+
+// "Add to a folder": a box to type a folder name in. A name the score already has a folder for puts the part
+// in that folder; any other makes a new one. A name only a little different from one of the score's folders
+// or from a common instrument name asks "Did you mean …?" first: Yes takes the suggestion, No the name as
+// typed, Cancel goes back to the box.
+function FolderPicker({ index, current, folders, onOpen, onChoose }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [question, setQuestion] = useState(null); // checkFolderName's "suggest" answer, while asking
+  const [error, setError] = useState(null);
+  const id = `folder-${index}`;
+
+  const start = () => {
+    onOpen();
+    setText(current ?? "");
+    setError(null);
+    setQuestion(null);
+    setOpen(true);
+  };
+  const close = () => {
+    setOpen(false);
+    setQuestion(null);
+  };
+  const choose = (name) => {
+    onChoose(name);
+    close();
+  };
+  const submit = (e) => {
+    e.preventDefault();
+    const check = checkFolderName(text, folders);
+    if (check.kind === "empty") setError("Type a name for the folder.");
+    else if (check.kind === "suggest") setQuestion(check);
+    else choose(check.name);
+  };
+
+  if (!open) {
+    return <button type="button" onClick={start}>{current ? "Change folder" : "Add to a folder"}</button>;
+  }
+  if (question) {
+    return (
+      <div className="folder-question" role="alertdialog" aria-labelledby={`${id}-ask`} aria-describedby={`${id}-why`}>
+        <p id={`${id}-ask`}><b>Did you mean “{question.suggestion}”?</b></p>
+        <p id={`${id}-why`} className="hint">
+          {question.existing
+            ? `This score already has a folder called “${question.suggestion}”.`
+            : `“${question.suggestion}” is a common name for a band folder.`}{" "}
+          Yes uses “{question.suggestion}”; No uses “{question.name}” as you typed it.
+        </p>
+        <div className="folder-buttons">
+          <button type="button" className="primary-small" autoFocus onClick={() => choose(question.suggestion)}>Yes</button>
+          <button type="button" onClick={() => choose(question.name)}>No</button>
+          <button type="button" onClick={() => setQuestion(null)}>Cancel</button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <form className="folder-form" onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && close()}>
+      <label htmlFor={id}>Folder name</label>
+      <input
+        id={id}
+        value={text}
+        list="folder-names"
+        placeholder="eg. Trumpet or Woodwinds"
+        maxLength={120}
+        autoFocus
+        aria-invalid={!!error}
+        aria-describedby={error ? `${id}-error` : undefined}
+        onChange={(e) => {
+          setText(e.target.value);
+          setError(null);
+        }}
+      />
+      {error && <p id={`${id}-error`} role="alert" className="problem">{error}</p>}
+      <div className="folder-buttons">
+        <button type="submit">Add</button>
+        <button type="button" onClick={close}>Cancel</button>
+      </div>
+    </form>
   );
 }
 

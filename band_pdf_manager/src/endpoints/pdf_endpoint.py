@@ -127,8 +127,9 @@ def split_pdf(pdf_path, files, parts_dir):
 
 
 #put the original score and its parts in a new folder under the user's "Band PDF Manager" folder;
-#an instrument with several parts gets a folder of its own there ("Trumpet" for Trumpet 1 and 2)
-def upload_to_drive(job, pdf_path, parts):
+#a part goes in a folder there if folders says so (splits.drive_folders: the folder the librarian chose,
+#or "Trumpet" for Trumpet 1 and 2, an instrument with several parts)
+def upload_to_drive(job, pdf_path, parts, folders):
     creds = google_auth.get_credentials(job["auth0_sub"])
     if creds is None:
         raise JobError("Google Drive is not connected. Connect it and upload again.")
@@ -144,14 +145,14 @@ def upload_to_drive(job, pdf_path, parts):
             service, title, root_id, {"bpm_kind": "job", "bpm_job_id": job["id"]})
         drive_client.upload_file(service, pdf_path, f"{title}.pdf", folder_id,
                                  {"bpm_kind": "score", "bpm_job_id": job["id"]})
-        instrument_folder_ids = {}
-        for (name, path), instrument in zip(parts, splits.instrument_folders([name for name, _ in parts])):
+        folder_ids = {}
+        for (name, path), folder in zip(parts, folders):
             parent_id = folder_id
-            if instrument:
-                if instrument not in instrument_folder_ids:
-                    instrument_folder_ids[instrument] = drive_client.create_folder(
-                        service, instrument, folder_id, {"bpm_kind": "instrument", "bpm_job_id": job["id"]})
-                parent_id = instrument_folder_ids[instrument]
+            if folder:
+                if folder not in folder_ids:
+                    folder_ids[folder] = drive_client.create_folder(
+                        service, folder, folder_id, {"bpm_kind": "instrument", "bpm_job_id": job["id"]})
+                parent_id = folder_ids[folder]
             drive_client.upload_file(service, path, part_name(title, name), parent_id,
                                      {"bpm_kind": "part", "bpm_job_id": job["id"], "bpm_instrument": name})
         return folder_id
@@ -185,7 +186,9 @@ def read_job(job):
 def save_job(job):
     if not db.update_job(job["id"], "uploading", from_status="splitting"):
         return False
-    files = splits.split_to_files(job["final_split"]["segments"])
+    segments = job["final_split"]["segments"]
+    files = splits.split_to_files(segments)
+    folders = splits.drive_folders(segments)
     with job_files.current().workspace(job["id"]) as work:
         pdf_path = os.path.join(work, SCORE_NAME)
         try:
@@ -195,7 +198,7 @@ def save_job(job):
 
         db.update_job(job["id"], "uploading", parts_count=len(parts))
         try:
-            folder_id = upload_to_drive(job, pdf_path, parts)
+            folder_id = upload_to_drive(job, pdf_path, parts, folders)
         except JobError:
             raise
         except Exception as e:
