@@ -26,9 +26,9 @@ import {
 import { checkFolderName } from "../folderMatch";
 import "./ReviewSplit.css";
 
-// Every page row has the same height, so page positions (for drawing the part line and for dragging
-// a dot) are simple arithmetic and don't need measuring.
+// Every page row is the same height: ROW_HEIGHT, or taller if a part's card needs more room (see ScorePages).
 export const ROW_HEIGHT = 168;
+const ROW_PADDING = 16; // a page row's padding, top and bottom together
 const DOT_Y = 36; // where a part's dot sits, from the top of its first page's row
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -52,7 +52,6 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const [serverProblems, setServerProblems] = useState([]);
   const [busy, setBusy] = useState(null); // "saving" | "cancelling" | null
   const [actionError, setActionError] = useState(null);
-  const partsList = useRef(null);
 
   useEffect(() => {
     let stopped = false;
@@ -157,9 +156,10 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
 
   const startPartAt = (page) => splitPart(segments.findIndex((s) => s.first <= page && page <= s.last), page);
 
-  const splitSelected = () => {
-    const seg = segments[current];
-    splitPart(current, seg.first + Math.ceil((seg.last - seg.first + 1) / 2));
+  // split part `index` in the middle
+  const splitInTwo = (index) => {
+    const seg = segments[index];
+    splitPart(index, seg.first + Math.ceil((seg.last - seg.first + 1) / 2));
   };
 
   const join = (upper) => {
@@ -198,20 +198,6 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
     }
   };
 
-  // scroll the parts list along with the pages: while the top of the pages is part-way through a part,
-  // the list is the same way between that part's card and the next one's
-  const followPages = (scrollTop) => {
-    const list = partsList.current;
-    if (!list || list.scrollHeight <= list.clientHeight) return;
-    const index = segments.findIndex((s) => scrollTop < s.last * ROW_HEIGHT);
-    if (index < 0) return;
-    const seg = segments[index];
-    const progress = (scrollTop - (seg.first - 1) * ROW_HEIGHT) / ((seg.last - seg.first + 1) * ROW_HEIGHT);
-    const cardTop = list.children[index].offsetTop;
-    const nextTop = list.children[index + 1]?.offsetTop ?? list.scrollHeight;
-    list.scrollTop = cardTop + (nextTop - cardTop) * Math.max(progress, 0);
-  };
-
   const problemsFor = (index) => problems.filter((p) => p.segment === index);
   const generalProblems = problems.filter((p) => p.segment === null || p.segment >= segments.length);
   const expires = data.job.expires_at && new Date(data.job.expires_at);
@@ -248,46 +234,35 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
           onMove={(index, first) => edit((prev) => moveBoundary(prev, index, first))}
           onStartPart={startPartAt}
           loadImage={loadImage}
-          onScroll={followPages}
+          renderPart={(i) => {
+            const seg = segments[i];
+            return (
+              <PartCard
+                seg={seg}
+                index={i}
+                count={segments.length}
+                colour={colours[i]}
+                ocrLines={unique(ocr.slice(seg.first - 1, seg.last))}
+                selected={i === current}
+                problems={problemsFor(i)}
+                onSelect={() => setSelected(i)}
+                onRename={(name) => edit((prev) => rename(prev, i, name))}
+                onSkip={(skip) => edit((prev) => setSkip(prev, i, skip))}
+                folders={folders}
+                onFolder={(folder) => edit((prev) => setFolder(prev, i, folder))}
+                onSplit={() => splitInTwo(i)}
+                onJoinAbove={() => join(i - 1)}
+                onJoinBelow={() => join(i)}
+              />
+            );
+          }}
         />
 
         <aside className="review-side">
-          <section className="panel" aria-labelledby="parts-title">
-            <h3 id="parts-title">Parts ({segments.length})</h3>
-            <ol className="parts" ref={partsList}>
-              {segments.map((seg, i) => (
-                <PartCard
-                  key={seg.id}
-                  seg={seg}
-                  index={i}
-                  count={segments.length}
-                  colour={colours[i]}
-                  ocrLines={unique(ocr.slice(seg.first - 1, seg.last))}
-                  selected={i === current}
-                  problems={problemsFor(i)}
-                  onSelect={() => setSelected(i)}
-                  onRename={(name) => edit((prev) => rename(prev, i, name))}
-                  onSkip={(skip) => edit((prev) => setSkip(prev, i, skip))}
-                  folders={folders}
-                  onFolder={(folder) => edit((prev) => setFolder(prev, i, folder))}
-                  onJoinAbove={() => join(i - 1)}
-                  onJoinBelow={() => join(i)}
-                />
-              ))}
-            </ol>
-            {/* the folder names a part's "Add to a folder" box offers */}
-            <datalist id="folder-names">
-              {folders.map((f) => <option key={f} value={f} />)}
-            </datalist>
-            <button
-              className="dashed wide"
-              onClick={splitSelected}
-              disabled={!segments[current] || segments[current].first === segments[current].last}
-            >
-              + Split the selected part in two
-            </button>
-          </section>
-
+          {/* the folder names a part's "Add to a folder" box offers */}
+          <datalist id="folder-names">
+            {folders.map((f) => <option key={f} value={f} />)}
+          </datalist>
           <section className="panel" aria-labelledby="files-title">
             <h3 id="files-title">Files that will be saved</h3>
             <p className="hint">
@@ -328,24 +303,34 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
 
 // The score's pages, with a coloured line beside them showing which part each page goes to.
 // Each part after the first has a dot at its first page: drag it, or focus it and use the arrow keys,
-// to move where the part starts.
-// Holding the mouse over a page shows it big, beside its thumbnail. onScroll(scrollTop) is told
-// where the pages are scrolled to, so the parts list can follow them.
+// to move where the part starts. A part's card (renderPart(index): its name, folder and buttons) sits in its
+// first page's row. All rows are one height, enough for the tallest card. Holding the mouse over a page shows
+// it big, beside its thumbnail.
 function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onMove, onStartPart, loadImage,
-  onScroll }) {
+  renderPart }) {
   const scroller = useRef(null);
   const content = useRef(null);
   const dragging = useRef(null); // index of the part whose dot is being dragged
   const [preview, setPreview] = useState(null); // { page, url, rect } of the page under the mouse
+
+  // every row is as tall as the tallest card needs (measured, by part id), and at least ROW_HEIGHT
+  const [cardHeights, setCardHeights] = useState({});
+  const onCardHeight = useCallback(
+    (id, height) => setCardHeights((prev) => (prev[id] === height ? prev : { ...prev, [id]: height })),
+    [],
+  );
+  const rowHeight = Math.max(ROW_HEIGHT, ...segments.map((s) => cardHeights[s.id] ?? 0));
+  const rowTop = (page) => (page - 1) * rowHeight;
 
   const showPreview = useCallback((page, url, box) => {
     if (dragging.current === null) setPreview({ page, url, rect: box.getBoundingClientRect() });
   }, []);
   const hidePreview = useCallback((page) => setPreview((p) => (p?.page === page ? null : p)), []);
 
+  // the page a dot at clientY is at; moveBoundary keeps a part's start where it can be
   const pageAt = (clientY) => {
     const y = clientY - content.current.getBoundingClientRect().top;
-    return Math.min(Math.max(Math.round((y - DOT_Y) / ROW_HEIGHT) + 1, 1), pageCount);
+    return Math.min(Math.max(Math.round((y - DOT_Y) / rowHeight) + 1, 1), pageCount);
   };
 
   const onPointerDown = (e, index) => {
@@ -361,8 +346,8 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
     if (dragging.current !== index) return;
     // scroll when dragging near the top or bottom edge
     const box = scroller.current.getBoundingClientRect();
-    if (e.clientY < box.top + 40) scroller.current.scrollBy(0, -ROW_HEIGHT / 8);
-    else if (e.clientY > box.bottom - 40) scroller.current.scrollBy(0, ROW_HEIGHT / 8);
+    if (e.clientY < box.top + 40) scroller.current.scrollBy(0, -rowHeight / 8);
+    else if (e.clientY > box.bottom - 40) scroller.current.scrollBy(0, rowHeight / 8);
     onMove(index, pageAt(e.clientY));
   };
   const onPointerUp = () => {
@@ -381,22 +366,19 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
   const pages = Array.from({ length: pageCount }, (_, i) => i + 1);
   return (
     <section className="panel score-pages" aria-labelledby="pages-title">
-      <h3 id="pages-title">Score pages</h3>
+      <h3 id="pages-title">Score pages and parts ({segments.length})</h3>
       <p className="hint">
-        The coloured line shows which part each page goes to. Drag a dot up or down (or focus it and use the
-        arrow keys) to move where a part starts.
+        The coloured line shows which part each page goes to, and each part is named on its first page. Drag a
+        dot up or down (or focus it and use the arrow keys) to move where a part starts.
       </p>
       <div
         className="pages-scroll"
         ref={scroller}
-        onScroll={(e) => {
-          setPreview(null); // the thumbnail moved out from under it
-          onScroll?.(e.currentTarget.scrollTop);
-        }}
+        onScroll={() => setPreview(null) /* the thumbnail moved out from under it */}
       >
-        <div className="pages" ref={content} style={{ height: pageCount * ROW_HEIGHT }}>
+        <div className="pages" ref={content} style={{ height: pageCount * rowHeight, "--row-height": `${rowHeight}px` }}>
           {segments.map((seg, i) => {
-            const top = (seg.first - 1) * ROW_HEIGHT;
+            const top = rowTop(seg.first);
             const colour = colours[i];
             const name = seg.name.trim() || "New part";
             return (
@@ -408,7 +390,7 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
                   className={`line${seg.skip ? " skipped" : ""}`}
                   style={{
                     top: top + DOT_Y,
-                    height: (seg.last - seg.first + 1) * ROW_HEIGHT - DOT_Y - 6,
+                    height: (seg.last - seg.first + 1) * rowHeight - DOT_Y - 6,
                     borderColor: colour ?? undefined,
                   }}
                 />
@@ -440,8 +422,13 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
             const index = segments.findIndex((s) => s.first <= page && page <= s.last);
             const seg = segments[index];
             const lines = ocr[page - 1] ?? [];
+            const starts = seg && seg.first === page;
             return (
-              <div key={page} className="page-row" style={{ top: (page - 1) * ROW_HEIGHT, height: ROW_HEIGHT }}>
+              <div
+                key={page}
+                className={`page-row${starts ? " part-start" : ""}`}
+                style={{ top: rowTop(page), height: rowHeight }}
+              >
                 <PageImage
                   page={page}
                   loadImage={loadImage}
@@ -449,31 +436,52 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
                   onHover={showPreview}
                   onLeave={hidePreview}
                 />
-                <div className="page-info">
-                  <strong>Page {page}</strong>
-                  <span className="hint">
-                    {lines.length ? `Scan read ${lines.map((l) => `“${l}”`).join(", ")}` : "No instrument name found"}
-                  </span>
-                  {seg && (
-                    <span>
-                      Part: <b>{seg.name.trim() || "New part"}</b>{seg.skip && " (not saved)"}
+                {starts ? (
+                  <MeasuredInfo id={seg.id} onHeight={onCardHeight}>
+                    <strong>Page {page}</strong>
+                    {renderPart(index)}
+                  </MeasuredInfo>
+                ) : (
+                  <div className="page-info">
+                    <strong>Page {page}</strong>
+                    <span className="hint">
+                      {lines.length ? `Scan read ${lines.map((l) => `“${l}”`).join(", ")}` : "No instrument name found"}
                     </span>
-                  )}
-                  {seg && seg.first !== page && (
-                    <button type="button" className="dashed" onClick={() => onStartPart(page)}>
-                      Start a new part here
-                    </button>
-                  )}
-                </div>
+                    {seg && (
+                      <span>
+                        Part: <b>{seg.name.trim() || "New part"}</b>{seg.skip && " (not saved)"}
+                      </span>
+                    )}
+                    {seg && (
+                      <button type="button" className="dashed" onClick={() => onStartPart(page)}>
+                        Start a new part here
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       </div>
-      {/* in <body>, so it shows above the parts list: this panel is sticky, a stacking context of its own */}
+      {/* in <body>, so it shows above the panel beside it: this panel is sticky, a stacking context of its own */}
       {preview && createPortal(<PagePreview {...preview} />, document.body)}
     </section>
   );
+}
+
+// The text beside a part's first page, holding its card. It tells onHeight(id, px) how tall its row must be
+// to fit it, whenever that changes (as the card shows a problem, say; the folder box opens over the rows).
+function MeasuredInfo({ id, onHeight, children }) {
+  const box = useRef(null);
+  useEffect(() => {
+    const el = box.current;
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(() => onHeight(id, Math.ceil(el.offsetHeight) + ROW_PADDING));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [id, onHeight]);
+  return <div className="page-info" ref={box}>{children}</div>;
 }
 
 // A page shown big beside its thumbnail (rect), as tall as the window allows, kept inside the window
@@ -554,13 +562,16 @@ function PageImage({ page, loadImage, root, onHover, onLeave }) {
 }
 
 function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onSelect, onRename, onSkip,
-  onJoinAbove, onJoinBelow, folders, onFolder }) {
+  onSplit, onJoinAbove, onJoinBelow, folders, onFolder }) {
   const pages = formatPages(Array.from({ length: seg.last - seg.first + 1 }, (_, i) => seg.first + i));
   const read = ocrLines.length ? `scan read ${ocrLines.map((l) => `“${l}”`).join(", ")}` : "no instrument name found";
   return (
-    <li className={`part${selected ? " selected" : ""}${seg.skip ? " skipped" : ""}`} onClick={onSelect}>
+    <div
+      className={`part${selected ? " selected" : ""}${seg.skip ? " skipped" : ""}`}
+      style={{ borderTopColor: colour ?? undefined }}
+      onClick={onSelect}
+    >
       <div className="part-name">
-        <span className={`swatch${seg.skip ? " skipped" : ""}`} style={{ background: colour ?? undefined }} />
         <input
           value={seg.name}
           placeholder="Name this part, eg. Trumpet 2"
@@ -589,6 +600,7 @@ function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onS
         <button type="button" onClick={() => { onSelect(); onSkip(!seg.skip); }}>
           {seg.skip ? "Save these pages" : "Don't save these pages"}
         </button>
+        {seg.last > seg.first && <button type="button" onClick={onSplit}>Split this part in two</button>}
         {index > 0 && <button type="button" onClick={onJoinAbove}>Join with part above</button>}
         {index === 0 && count > 1 && <button type="button" onClick={onJoinBelow}>Join with part below</button>}
         {!seg.skip && (
@@ -601,7 +613,7 @@ function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onS
           />
         )}
       </div>
-    </li>
+    </div>
   );
 }
 
@@ -639,12 +651,21 @@ function FolderPicker({ index, current, folders, onOpen, onChoose }) {
     else choose(check.name);
   };
 
-  if (!open) {
-    return <button type="button" onClick={start}>{current ? "Change folder" : "Add to a folder"}</button>;
-  }
+  const button = (
+    <button type="button" aria-expanded={open} onClick={open ? close : start}>
+      {current ? "Change folder" : "Add to a folder"}
+    </button>
+  );
+  if (!open) return button;
   if (question) {
-    return (
-      <div className="folder-question" role="alertdialog" aria-labelledby={`${id}-ask`} aria-describedby={`${id}-why`}>
+    return (<>
+      {button}
+      <div
+        className="folder-pop folder-question"
+        role="alertdialog"
+        aria-labelledby={`${id}-ask`}
+        aria-describedby={`${id}-why`}
+      >
         <p id={`${id}-ask`}><b>Did you mean “{question.suggestion}”?</b></p>
         <p id={`${id}-why`} className="hint">
           {question.existing
@@ -660,10 +681,11 @@ function FolderPicker({ index, current, folders, onOpen, onChoose }) {
           <button type="button" onClick={() => setQuestion(null)}>Cancel</button>
         </div>
       </div>
-    );
+    </>);
   }
-  return (
-    <form className="folder-form" onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && close()}>
+  return (<>
+    {button}
+    <form className="folder-pop folder-form" onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && close()}>
       <label htmlFor={id}>Folder name</label>
       <input
         id={id}
@@ -685,7 +707,7 @@ function FolderPicker({ index, current, folders, onOpen, onChoose }) {
         <button type="button" onClick={close}>Cancel</button>
       </div>
     </form>
-  );
+  </>);
 }
 
 export default ReviewSplit;
