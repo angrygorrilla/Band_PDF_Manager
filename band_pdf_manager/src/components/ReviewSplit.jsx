@@ -607,8 +607,8 @@ function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onS
 
 // "Add to a folder": a box to type a folder name in. A name the score already has a folder for puts the part
 // in that folder; any other makes a new one. A name only a little different from one of the score's folders
-// or from a common instrument name asks "Did you mean …?" first: Yes takes the suggestion, No the name as
-// typed, Cancel goes back to the box.
+// or from a common instrument name asks "Did you mean …?" first, with a button for each name: the suggestion
+// and the name as typed. Cancel goes back to the box.
 function FolderPicker({ index, current, folders, onOpen, onChoose }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
@@ -650,11 +650,13 @@ function FolderPicker({ index, current, folders, onOpen, onChoose }) {
           {question.existing
             ? `This score already has a folder called “${question.suggestion}”.`
             : `“${question.suggestion}” is a common name for a band folder.`}{" "}
-          Yes uses “{question.suggestion}”; No uses “{question.name}” as you typed it.
+          Choose the name to use.
         </p>
         <div className="folder-buttons">
-          <button type="button" className="primary-small" autoFocus onClick={() => choose(question.suggestion)}>Yes</button>
-          <button type="button" onClick={() => choose(question.name)}>No</button>
+          <button type="button" className="primary-small" autoFocus onClick={() => choose(question.suggestion)}>
+            {question.suggestion}
+          </button>
+          <button type="button" onClick={() => choose(question.name)}>{question.name}</button>
           <button type="button" onClick={() => setQuestion(null)}>Cancel</button>
         </div>
       </div>
