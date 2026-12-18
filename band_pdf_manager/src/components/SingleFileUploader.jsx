@@ -7,7 +7,7 @@ const POLL_MS = 3000
 // statuses where the worker has nothing more to do until the librarian acts (or ever)
 const SETTLED = ["review", "done", "error", "cancelled", "expired"]
 
-// Uploads a score and follows its job. The job lives in the parent, so it can also follow a job
+// Uploads a score as soon as it is chosen, and follows its job. The job lives in the parent, so it can also follow a job
 // the librarian has just saved from the review screen.
 // onReview(jobId) opens the review screen; it is called once when a followed job finishes reading.
 // onJobDone is called when a job's parts are in Drive.
@@ -48,17 +48,19 @@ const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
     }
   }, [api, jobId, jobSettled])
 
+  // choosing a file uploads it. The picker is emptied, so choosing the same file again (after a failed
+  // upload, say) uploads it again; the file's name is shown below it
   const handleFileChange = e => {
-    if (e.target.files) {
-      setUploadError(null)
-      setFile(e.target.files[0])
-    }
+    const chosen = e.target.files?.[0]
+    e.target.value = ""
+    if (!chosen) return
+    setFile(chosen)
+    upload(chosen)
   }
 
   // three steps (plan step G3): start the job, send the PDF where the API says (a Cloud Storage URL,
   // or the API itself), then tell the API it has arrived so it is read
-  const handleUpload = async () => {
-    if (!file) return
+  const upload = async (file) => {
     setUploading(true)
     setProgress(0)
     setUploadError(null)
@@ -83,15 +85,11 @@ const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
 
   return (
     <>
-      <p className="hint">One PDF with every part in it, up to 100 MB.</p>
+      <p className="hint">One PDF with every part in it, up to 100 MB. It uploads as soon as you choose it.</p>
       <div className="picker">
+        {/* one upload at a time: the picker waits while a file is sent and while its job is being worked on */}
         <input id="file" type="file" accept="application/pdf,.pdf" onChange={handleFileChange}
-               aria-label="Choose a PDF score" />
-        {file && (
-          <button onClick={handleUpload} className="submit" disabled={uploading || !jobSettled}>
-            Upload score
-          </button>
-        )}
+               aria-label="Choose a PDF score to upload" disabled={uploading || !jobSettled} />
       </div>
       {file && <p className="chosen hint">{file.name} · {formatSize(file.size)}</p>}
 
