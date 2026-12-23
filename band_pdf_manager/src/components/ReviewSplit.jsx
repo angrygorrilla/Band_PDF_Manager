@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useApi } from "../useApi";
+import { useMediaQuery } from "../useMediaQuery";
 import {
   driveFileName,
   folderInstrument,
@@ -27,7 +28,11 @@ import { checkFolderName } from "../folderMatch";
 import "./ReviewSplit.css";
 
 // Every page row is the same height: ROW_HEIGHT, or taller if a part's card needs more room (see ScorePages).
+// On a phone each row is only as tall as it needs to be, and at least PHONE_ROW_HEIGHT.
 export const ROW_HEIGHT = 168;
+const PHONE_ROW_HEIGHT = 116;
+// a phone, upright or on its side; the same query as the phone rules in ReviewSplit.css
+const PHONE = "(max-width: 640px), (max-height: 500px) and (pointer: coarse)";
 const ROW_PADDING = 16; // a page row's padding, top and bottom together
 const DOT_Y = 36; // where a part's dot sits, from the top of its first page's row
 
@@ -234,11 +239,12 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
           onMove={(index, first) => edit((prev) => moveBoundary(prev, index, first))}
           onStartPart={startPartAt}
           loadImage={loadImage}
-          renderPart={(i) => {
+          renderPart={(i, thumbnail) => {
             const seg = segments[i];
             return (
               <PartCard
                 seg={seg}
+                thumbnail={thumbnail}
                 index={i}
                 count={segments.length}
                 colour={colours[i]}
@@ -305,32 +311,49 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
 // Each part after the first has a dot at its first page: drag it, or focus it and use the arrow keys,
 // to move where the part starts. A part's card (renderPart(index): its name, folder and buttons) sits in its
 // first page's row. All rows are one height, enough for the tallest card. Holding the mouse over a page shows
-// it big, beside its thumbnail.
+// it big, beside its thumbnail; clicking or tapping it opens it over the whole screen.
+// On a phone the card takes the row's full width with the thumbnail inside it (renderPart's second argument),
+// each row has its own height, and the pages scroll with the window rather than in a box of their own.
 function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onMove, onStartPart, loadImage,
   renderPart }) {
   const scroller = useRef(null);
   const content = useRef(null);
   const dragging = useRef(null); // index of the part whose dot is being dragged
   const [preview, setPreview] = useState(null); // { page, url, rect } of the page under the mouse
+  const [opened, setOpened] = useState(null); // { page, url } of the page filling the screen
+  const phone = useMediaQuery(PHONE);
 
-  // every row is as tall as the tallest card needs (measured, by part id), and at least ROW_HEIGHT
-  const [cardHeights, setCardHeights] = useState({});
-  const onCardHeight = useCallback(
-    (id, height) => setCardHeights((prev) => (prev[id] === height ? prev : { ...prev, [id]: height })),
+  // the height each row's text or card needs (measured): by part id for a part's first page, else "page-<n>"
+  const [heights, setHeights] = useState({});
+  const onHeight = useCallback(
+    (id, height) => setHeights((prev) => (prev[id] === height ? prev : { ...prev, [id]: height })),
     [],
   );
-  const rowHeight = Math.max(ROW_HEIGHT, ...segments.map((s) => cardHeights[s.id] ?? 0));
-  const rowTop = (page) => (page - 1) * rowHeight;
+  const rowId = (page) => segments.find((s) => s.first === page)?.id ?? `page-${page}`;
+  // every row is as tall as the tallest card needs, and at least ROW_HEIGHT
+  const rowHeight = Math.max(ROW_HEIGHT, ...segments.map((s) => heights[s.id] ?? 0));
+  const tops = [0]; // tops[i] is where page i + 1's row starts; the last one is where the pages end
+  for (let page = 1; page <= pageCount; page++) {
+    tops.push(tops[page - 1] + (phone ? Math.max(PHONE_ROW_HEIGHT, heights[rowId(page)] ?? 0) : rowHeight));
+  }
+  const rowTop = (page) => tops[page - 1];
 
   const showPreview = useCallback((page, url, box) => {
     if (dragging.current === null) setPreview({ page, url, rect: box.getBoundingClientRect() });
   }, []);
   const hidePreview = useCallback((page) => setPreview((p) => (p?.page === page ? null : p)), []);
+  const openPage = useCallback((page, url) => {
+    setPreview(null);
+    setOpened({ page, url });
+  }, []);
+  const closePage = useCallback(() => setOpened(null), []);
 
-  // the page a dot at clientY is at; moveBoundary keeps a part's start where it can be
+  // the page whose dot would be nearest clientY; moveBoundary keeps a part's start where it can be
   const pageAt = (clientY) => {
-    const y = clientY - content.current.getBoundingClientRect().top;
-    return Math.min(Math.max(Math.round((y - DOT_Y) / rowHeight) + 1, 1), pageCount);
+    const y = clientY - content.current.getBoundingClientRect().top - DOT_Y;
+    let page = 1;
+    while (page < pageCount && y >= (rowTop(page) + rowTop(page + 1)) / 2) page++;
+    return page;
   };
 
   const onPointerDown = (e, index) => {
@@ -344,10 +367,12 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
   };
   const onPointerMove = (e, index) => {
     if (dragging.current !== index) return;
-    // scroll when dragging near the top or bottom edge
-    const box = scroller.current.getBoundingClientRect();
-    if (e.clientY < box.top + 40) scroller.current.scrollBy(0, -rowHeight / 8);
-    else if (e.clientY > box.bottom - 40) scroller.current.scrollBy(0, rowHeight / 8);
+    // scroll when dragging near the top or bottom edge (on a phone the save button covers the bottom one)
+    const box = phone ? { top: 0, bottom: window.innerHeight - 60 } : scroller.current.getBoundingClientRect();
+    const scrolls = phone ? window : scroller.current;
+    const step = (phone ? ROW_HEIGHT : rowHeight) / 8;
+    if (e.clientY < box.top + 40) scrolls.scrollBy(0, -step);
+    else if (e.clientY > box.bottom - 40) scrolls.scrollBy(0, step);
     onMove(index, pageAt(e.clientY));
   };
   const onPointerUp = () => {
@@ -370,13 +395,14 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
       <p className="hint">
         The coloured line shows which part each page goes to, and each part is named on its first page. Drag a
         dot up or down (or focus it and use the arrow keys) to move where a part starts.
+        Click or tap a page to see it bigger.
       </p>
       <div
         className="pages-scroll"
         ref={scroller}
         onScroll={() => setPreview(null) /* the thumbnail moved out from under it */}
       >
-        <div className="pages" ref={content} style={{ height: pageCount * rowHeight, "--row-height": `${rowHeight}px` }}>
+        <div className="pages" ref={content} style={{ height: tops[pageCount], "--row-height": `${rowHeight}px` }}>
           {segments.map((seg, i) => {
             const top = rowTop(seg.first);
             const colour = colours[i];
@@ -390,7 +416,7 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
                   className={`line${seg.skip ? " skipped" : ""}`}
                   style={{
                     top: top + DOT_Y,
-                    height: (seg.last - seg.first + 1) * rowHeight - DOT_Y - 6,
+                    height: rowTop(seg.last + 1) - top - DOT_Y - 6,
                     borderColor: colour ?? undefined,
                   }}
                 />
@@ -423,42 +449,44 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
             const seg = segments[index];
             const lines = ocr[page - 1] ?? [];
             const starts = seg && seg.first === page;
+            const thumbnail = (
+              <PageImage
+                page={page}
+                loadImage={loadImage}
+                root={phone ? null : scroller}
+                onHover={showPreview}
+                onLeave={hidePreview}
+                onOpen={openPage}
+              />
+            );
+            const inCard = phone && starts;
             return (
               <div
                 key={page}
                 className={`page-row${starts ? " part-start" : ""}`}
-                style={{ top: rowTop(page), height: rowHeight }}
+                style={{ top: rowTop(page), height: rowTop(page + 1) - rowTop(page) }}
               >
-                <PageImage
-                  page={page}
-                  loadImage={loadImage}
-                  root={scroller}
-                  onHover={showPreview}
-                  onLeave={hidePreview}
-                />
-                {starts ? (
-                  <MeasuredInfo id={seg.id} onHeight={onCardHeight}>
-                    <strong>Page {page}</strong>
-                    {renderPart(index)}
-                  </MeasuredInfo>
-                ) : (
-                  <div className="page-info">
-                    <strong>Page {page}</strong>
-                    <span className="hint">
-                      {lines.length ? `Scan read ${lines.map((l) => `“${l}”`).join(", ")}` : "No instrument name found"}
-                    </span>
-                    {seg && (
-                      <span>
-                        Part: <b>{seg.name.trim() || "New part"}</b>{seg.skip && " (not saved)"}
+                {!inCard && thumbnail}
+                <MeasuredInfo id={rowId(page)} onHeight={onHeight}>
+                  <strong>Page {page}</strong>
+                  {starts ? renderPart(index, inCard ? thumbnail : null) : (
+                    <>
+                      <span className="hint">
+                        {lines.length ? `Scan read ${lines.map((l) => `“${l}”`).join(", ")}` : "No instrument name found"}
                       </span>
-                    )}
-                    {seg && (
-                      <button type="button" className="dashed" onClick={() => onStartPart(page)}>
-                        Start a new part here
-                      </button>
-                    )}
-                  </div>
-                )}
+                      {seg && (
+                        <span>
+                          Part: <b>{seg.name.trim() || "New part"}</b>{seg.skip && " (not saved)"}
+                        </span>
+                      )}
+                      {seg && (
+                        <button type="button" className="dashed" onClick={() => onStartPart(page)}>
+                          Start a new part here
+                        </button>
+                      )}
+                    </>
+                  )}
+                </MeasuredInfo>
               </div>
             );
           })}
@@ -466,12 +494,13 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
       </div>
       {/* in <body>, so it shows above the panel beside it: this panel is sticky, a stacking context of its own */}
       {preview && createPortal(<PagePreview {...preview} />, document.body)}
+      {opened && createPortal(<PageViewer {...opened} onClose={closePage} />, document.body)}
     </section>
   );
 }
 
-// The text beside a part's first page, holding its card. It tells onHeight(id, px) how tall its row must be
-// to fit it, whenever that changes (as the card shows a problem, say; the folder box opens over the rows).
+// The text beside a page, holding the part's card on its first page. It tells onHeight(id, px) how tall its
+// row must be to fit it, whenever that changes (as the card shows a problem, say; the folder box opens over the rows).
 function MeasuredInfo({ id, onHeight, children }) {
   const box = useRef(null);
   useEffect(() => {
@@ -497,8 +526,53 @@ function PagePreview({ page, url, rect }) {
   );
 }
 
-// One page's image, fetched only when it scrolls near the view
-function PageImage({ page, loadImage, root, onHover, onLeave }) {
+// A page filling the screen, for reading it on a phone. Tapping the page zooms in and out; zoomed in, it scrolls.
+function PageViewer({ page, url, onClose }) {
+  const [zoomed, setZoomed] = useState(false);
+  const closeButton = useRef(null);
+
+  // the page behind can't be scrolled or focused meanwhile; the focus goes back to the thumbnail afterwards
+  useEffect(() => {
+    const opener = document.activeElement;
+    const app = document.getElementById("root");
+    const { overflow } = document.body.style;
+    closeButton.current.focus();
+    document.body.style.overflow = "hidden";
+    if (app) app.inert = true;
+    return () => {
+      document.body.style.overflow = overflow;
+      if (app) app.inert = false;
+      opener?.focus?.({ preventScroll: true });
+    };
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="page-viewer" role="dialog" aria-modal="true" aria-label={`Page ${page}`}>
+      <div className="page-viewer-bar">
+        <strong>Page {page}</strong>
+        <button type="button" onClick={() => setZoomed((z) => !z)}>{zoomed ? "Zoom out" : "Zoom in"}</button>
+        <button type="button" ref={closeButton} onClick={onClose}>Close</button>
+      </div>
+      <div className="page-viewer-scroll">
+        <img
+          className={zoomed ? "zoomed" : ""}
+          src={url}
+          alt={`Page ${page}, full screen`}
+          draggable={false}
+          onClick={() => setZoomed((z) => !z)}
+        />
+      </div>
+    </div>
+  );
+}
+
+// One page's image, fetched only when it scrolls near the view: root's (a ref), or the window's if root is null
+function PageImage({ page, loadImage, root, onHover, onLeave, onOpen }) {
   const box = useRef(null);
   const [url, setUrl] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -524,7 +598,7 @@ function PageImage({ page, loadImage, root, onHover, onLeave }) {
           load();
         }
       },
-      { root: root.current, rootMargin: `${ROW_HEIGHT * 3}px 0px` },
+      { root: root?.current ?? null, rootMargin: `${ROW_HEIGHT * 3}px 0px` },
     );
     observer.observe(box.current);
     return () => {
@@ -542,11 +616,14 @@ function PageImage({ page, loadImage, root, onHover, onLeave }) {
     <div
       className="page-image"
       ref={box}
-      onMouseEnter={() => url && onHover?.(page, url, box.current)}
-      onMouseLeave={() => onLeave?.(page)}
+      // a mouse only: a tap opens the page instead
+      onPointerEnter={(e) => e.pointerType === "mouse" && url && onHover?.(page, url, box.current)}
+      onPointerLeave={() => onLeave?.(page)}
     >
       {url ? (
-        <img src={url} alt={`Page ${page}`} draggable={false} />
+        <button type="button" className="page-open" onClick={() => onOpen(page, url)}>
+          <img src={url} alt={`Page ${page}`} draggable={false} />
+        </button>
       ) : (
         <span className="hint">
           {failed ? (
@@ -561,7 +638,7 @@ function PageImage({ page, loadImage, root, onHover, onLeave }) {
   );
 }
 
-function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onSelect, onRename, onSkip,
+function PartCard({ seg, thumbnail, index, count, colour, ocrLines, selected, problems, onSelect, onRename, onSkip,
   onSplit, onJoinAbove, onJoinBelow, folders, onFolder }) {
   const pages = formatPages(Array.from({ length: seg.last - seg.first + 1 }, (_, i) => seg.first + i));
   const read = ocrLines.length ? `scan read ${ocrLines.map((l) => `“${l}”`).join(", ")}` : "no instrument name found";
@@ -571,21 +648,26 @@ function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onS
       style={{ borderTopColor: colour ?? undefined }}
       onClick={onSelect}
     >
-      <div className="part-name">
-        <input
-          value={seg.name}
-          placeholder="Name this part, eg. Trumpet 2"
-          aria-label={`Name of part ${index + 1}`}
-          aria-invalid={problems.length > 0}
-          maxLength={120}
-          onFocus={onSelect}
-          onChange={(e) => onRename(e.target.value)}
-        />
+      <div className="part-top">
+        {thumbnail}
+        <div className="part-about">
+          <div className="part-name">
+            <input
+              value={seg.name}
+              placeholder="Name this part, eg. Trumpet 2"
+              aria-label={`Name of part ${index + 1}`}
+              aria-invalid={problems.length > 0}
+              maxLength={120}
+              onFocus={onSelect}
+              onChange={(e) => onRename(e.target.value)}
+            />
+          </div>
+          <p className="hint">
+            {pages[0].toUpperCase() + pages.slice(1)} · {read}
+            {seg.skip && " · not saved"}
+          </p>
+        </div>
       </div>
-      <p className="hint">
-        {pages[0].toUpperCase() + pages.slice(1)} · {read}
-        {seg.skip && " · not saved"}
-      </p>
       {seg.folder && !seg.skip && (
         <p className="hint part-folder">
           In the folder <b>{seg.folder}</b>{" "}

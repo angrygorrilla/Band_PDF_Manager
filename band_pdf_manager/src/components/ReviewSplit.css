@@ -95,7 +95,7 @@
   align-items: start;
 }
 
-@media (max-width: 800px) {
+@media (max-width: 900px) {
   .review-body {
     grid-template-columns: 1fr;
   }
@@ -113,6 +113,13 @@
 .score-pages {
   position: sticky;
   top: 0.5rem;
+}
+
+/* in one column it would slide over the files below it */
+@media (max-width: 900px) {
+  .score-pages {
+    position: static;
+  }
 }
 
 .pages-scroll {
@@ -230,8 +237,21 @@
   user-select: none;
 }
 
-.page-image img {
+.review .page-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
   cursor: zoom-in;
+}
+
+.review .page-open:focus-visible {
+  outline-offset: -4px; /* .page-image clips what is outside it */
 }
 
 /* a page shown big while the mouse is over its thumbnail */
@@ -251,6 +271,50 @@
   height: 100%;
   max-width: 100%;
   object-fit: contain;
+}
+
+/* a page filling the screen, after a click or tap. In <body>, so outside .review */
+.page-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: Canvas;
+  color: CanvasText;
+}
+
+.page-viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.page-viewer-bar strong {
+  flex: 1;
+}
+
+.page-viewer-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.page-viewer-scroll img {
+  display: block;
+  width: 100%;
+  max-width: 60rem;
+  margin: 0 auto;
+  cursor: zoom-in;
+}
+
+.page-viewer-scroll img.zoomed {
+  width: 220%;
+  max-width: none;
+  cursor: zoom-out;
 }
 
 .page-image .hint {
@@ -474,4 +538,145 @@
 .review .danger {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+}
+
+/* fingers need bigger targets than a mouse */
+@media (pointer: coarse) {
+  /* App.css makes buttons 44px tall; these keep their size, and a dot gets an area around it instead */
+  .review button:is(.dot, .link-button, .page-open) {
+    min-height: 0;
+  }
+
+  .page-viewer button {
+    min-height: 44px;
+  }
+
+  .review .link-button {
+    padding: 0.6rem 0;
+  }
+
+  .review button.dot::before {
+    content: "";
+    position: absolute;
+    inset: -15px;
+  }
+}
+
+/* phones, upright or on their side: the same query as PHONE in ReviewSplit.jsx */
+@media (max-width: 640px), (max-height: 500px) and (pointer: coarse) {
+  .review {
+    width: auto;
+  }
+
+  .review h2 {
+    font-size: 1.4em;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+  }
+
+  .review-intro {
+    font-size: 0.9em;
+  }
+
+  /* only the step you are on */
+  .review-steps li:not([aria-current="step"]) {
+    display: none;
+  }
+
+  .review .panel {
+    padding: 0.75rem;
+  }
+
+  /* the pages scroll with the window, and the save button stays in reach at the bottom of it. For that, the
+     button's container has to be the whole body of the screen, not just the column of files after the pages */
+  .review-body,
+  .score-pages {
+    display: block;
+    position: static;
+  }
+
+  .review-side {
+    display: contents;
+  }
+
+  .pages-scroll {
+    max-height: none;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .review .primary.wide {
+    position: sticky;
+    bottom: 0.5rem;
+    z-index: 10;
+    box-shadow: 0 2px 12px rgb(0 0 0 / 0.3);
+  }
+
+  /* see-through would show the pages going by underneath */
+  .review .primary.wide:disabled {
+    opacity: 1;
+    background: #6b7280;
+    border-color: #6b7280;
+  }
+
+  /* the line of parts, closer to the edge. Its name tags would cover the cards, which say the same */
+  .part-tag {
+    display: none;
+  }
+
+  .line {
+    left: 9px;
+  }
+
+  .line.skipped {
+    left: 10px;
+  }
+
+  .dot {
+    left: 0;
+  }
+
+  .dot.fixed {
+    left: 4px;
+  }
+
+  .page-row {
+    left: 32px;
+    gap: 0.75rem;
+  }
+
+  .page-image {
+    width: 72px;
+    height: 96px;
+  }
+
+  .page-info {
+    padding-top: 0;
+  }
+
+  .part-top {
+    display: flex;
+    gap: 0.75rem;
+  }
+
+  .part-about {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* always look like a box to type in: there is no hovering to find out */
+  .part-name input {
+    margin-left: 0;
+    border-color: var(--border);
+  }
+
+  .part-actions > button {
+    flex: 1 1 8rem;
+    line-height: 1.2;
+  }
+
+  /* typing in it, it stays clear of the save button */
+  .folder-form input {
+    scroll-margin-bottom: 9rem;
+  }
 }
