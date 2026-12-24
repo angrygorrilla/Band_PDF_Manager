@@ -71,6 +71,9 @@ class Config:
             "FRONTEND_ORIGINS": ",".join(self.site_origins),
             "TOKEN_KEY_PATH": "/var/bpm/key/token_enc.key",
             "GOOGLE_CLIENT_SECRETS": "/var/bpm/client/google_web_client.json",
+            # who triages bug reports: from this machine's environment (in CI, a GitHub secret), since the
+            # repository is public
+            "BPM_ADMIN_EMAILS": os.environ.get("BPM_ADMIN_EMAILS", ""),
         }
         if service_url:
             values["BPM_SERVICE_URL"] = service_url
@@ -298,6 +301,8 @@ def deploy(c, r, tag=None):
     if r.exists(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}", *p]):
         url = r.run(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}",
                      "--format=value(status.url)", *p], capture=True)
+    if not os.environ.get("BPM_ADMIN_EMAILS"):
+        print("Note: BPM_ADMIN_EMAILS is not set, so nobody will be able to see the bug reports users send.")
     # the settings go in a file: gcloud.cmd runs through cmd.exe, which would split them at | or ^
     env_file = write_temp_json(c.env_vars(url))
     service_args = [

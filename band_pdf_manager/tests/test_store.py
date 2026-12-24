@@ -91,6 +91,31 @@ class StoreTest(unittest.TestCase):
         db.release_vision_pages("2026-12", 700)
         self.assertEqual(db.vision_pages_used("2026-12"), 0)
 
+    def test_bug_reports(self):
+        def create(report_id, about):
+            db.create_bug_report(report_id, auth0_sub="auth0|alice", email="a@example.com", about=about,
+                                 reported_at="2026-12-24T06:00:00+00:00", browser=None, screen="Home", job_id=None,
+                                 actions=[{"at": "2026-12-24T05:59:00+00:00", "label": "Refresh"}],
+                                 window_size="390 × 844", screenshot_type=None)
+        create("r1", "First")
+        create("r2", "Second")
+        self.assertEqual([r["id"] for r in db.list_bug_reports()], ["r2", "r1"])
+        self.assertEqual(len(db.list_bug_reports(limit=1)), 1)
+        report = db.get_bug_report("r1")
+        self.assertEqual((report["about"], report["status"], report["priority"], report["notes"]),
+                         ("First", "new", None, ""))
+        self.assertEqual(report["actions"][0]["label"], "Refresh")
+
+        self.assertTrue(db.update_bug_report("r1", status="accepted", priority="high"))
+        self.assertEqual((db.get_bug_report("r1")["status"], db.get_bug_report("r1")["priority"]), ("accepted", "high"))
+        self.assertEqual(db.get_bug_report("r2")["status"], "new")
+        self.assertFalse(db.update_bug_report("no-such-report", status="fixed"))
+        with self.assertRaises(ValueError):
+            db.update_bug_report("r1", about="Something else")
+
+        db.delete_bug_report("r1")
+        self.assertIsNone(db.get_bug_report("r1"))
+
 
 if __name__ == "__main__":
     unittest.main()

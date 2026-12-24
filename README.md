@@ -111,6 +111,12 @@ Open http://localhost:5173, log in, click **Connect Google Drive**, and upload a
 $env:BPM_VISION_MODE = "live"
 ```
 
+**Bug reports:** anyone logged in can press **Report a problem** at the edge of the window. The report goes in the `bug_reports` table (SQLite here, Firestore when hosted) and its screenshot in a file beside it. Admins triage the reports in the app, from **Bug reports** at the bottom of the home page. To be an admin, start the API with your login's email address (separate several with commas):
+
+```powershell
+$env:BPM_ADMIN_EMAILS = "you@example.com"
+```
+
 To run the tests:
 
 ```powershell
@@ -133,4 +139,6 @@ Merging a pull request into `main` deploys it. The GitHub Actions workflow [`.gi
 
 The workflow signs in to Google Cloud as the `bpm-deployer` service account through Workload Identity Federation, so no key is stored in GitHub. Google Cloud accepts that sign-in only from this repository's `main` branch. `deploy/deploy.py setup-ci` creates this access, and running it again is safe.
 
-You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`.
+**Who sees bug reports:** the live app's admins come from a repository secret, `BPM_ADMIN_EMAILS` (**Settings → Secrets and variables → Actions**), so the addresses stay out of this public repository. Set it before deploying, and redeploy after changing it. Without it, reports are still saved but nobody can open them in the app. The app trusts the email address in the login, so keep Auth0 letting in only verified addresses (the Login Allow List Action above).
+
+You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`. Set `BPM_ADMIN_EMAILS` in your terminal first, or the deploy clears the admins.

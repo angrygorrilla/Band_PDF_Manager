@@ -1,0 +1,156 @@
+/* The tab at the right edge of the window, in reach however far the page is scrolled */
+.report-tab {
+  position: fixed;
+  right: 0;
+  top: 50%;
+  z-index: 15;
+  transform: translateY(-50%);
+  writing-mode: vertical-rl;
+  padding: 0.9rem 0.3rem;
+  border-right: none;
+  border-radius: 8px 0 0 8px;
+  background: Canvas;
+  color: inherit;
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+
+.report-tab:hover,
+.report-tab:focus-visible {
+  border-color: var(--accent);
+}
+
+/* The box. In <body>, outside #root, so it has the colours again */
+.report-backdrop {
+  --border: color-mix(in srgb, currentColor 18%, transparent);
+  --muted: color-mix(in srgb, currentColor 65%, transparent);
+  --accent: #2563eb;
+  --danger: #dc2626;
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1rem;
+  background: rgb(0 0 0 / 0.5);
+}
+
+.report-box {
+  box-sizing: border-box;
+  width: min(32rem, 100%);
+  margin: auto; /* centred, and still scrolls from its top when taller than the window */
+  padding: 1.25rem;
+  border-radius: 12px;
+  background: Canvas;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.3);
+  text-align: left;
+}
+
+.report-box:focus {
+  outline: none;
+}
+
+.report-box h2 {
+  margin: 0 0 0.75rem;
+}
+
+.report-box h3 {
+  margin: 1rem 0 0.4rem;
+  font-size: 1em;
+}
+
+.report-box label[for] {
+  font-weight: 600;
+}
+
+.report-box textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit; /* 16px, or an iPhone zooms in on it */
+  resize: vertical;
+}
+
+.report-picture {
+  display: block;
+  max-width: 100%;
+  max-height: 14rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.report-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+.report-buttons.end {
+  justify-content: flex-end;
+  margin-top: 1.25rem;
+}
+
+.report-buttons button,
+.report-choose {
+  padding: 0.5em 1em;
+}
+
+/* a file input that looks like the buttons beside it */
+.report-choose {
+  box-sizing: border-box;
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.report-choose input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.report-choose:focus-within {
+  outline: 2px solid var(--accent);
+}
+
+.report-box details {
+  margin-top: 1rem;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.report-box summary {
+  cursor: pointer;
+}
+
+.report-box ul,
+.report-box ol {
+  margin: 0.4rem 0;
+  padding-left: 1.4rem;
+}
+
+.report-box ol {
+  max-height: 10rem;
+  overflow-y: auto;
+}
+
+/* fingers need bigger targets than a mouse */
+@media (pointer: coarse) {
+  .report-buttons button,
+  .report-choose {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}

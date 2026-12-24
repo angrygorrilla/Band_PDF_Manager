@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import App from "./App";
 
 const auth = vi.hoisted(() => ({ isAuthenticated: false, isLoading: false, user: null }));
@@ -12,6 +12,10 @@ vi.mock("@auth0/auth0-react", () => ({
 vi.mock("./components/ConnectDriveButton", () => ({ default: () => <p>drive button</p> }));
 vi.mock("./components/SingleFileUploader", () => ({ default: () => <p>uploader</p> }));
 vi.mock("./components/FileList", () => ({ default: () => <p>file list</p> }));
+
+vi.mock("./components/Triage", () => ({ default: () => <p>triage table</p> }));
+const api = vi.hoisted(() => ({ json: vi.fn(async () => ({ admin: false })) }));
+vi.mock("./useApi", () => ({ useApi: () => api }));
 
 describe("App", () => {
   afterEach(() => {
@@ -73,5 +77,24 @@ describe("App", () => {
     render(<App />);
     expect(screen.getByText("Loading…")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Log/ })).toBeNull();
+  });
+
+  it("lets anyone logged in report a problem, and only admins see the reports", async () => {
+    render(<App />);
+    expect(screen.queryByRole("button", { name: "Report a problem" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Report a problem" })).toBeTruthy(); // to GitHub
+    cleanup();
+
+    Object.assign(auth, { isAuthenticated: true, user: { name: "A Librarian" } });
+    render(<App />);
+    expect(screen.getByRole("button", { name: "Report a problem" })).toBeTruthy();
+    await vi.waitFor(() => expect(api.json).toHaveBeenCalledWith("/me"));
+    expect(screen.queryByRole("button", { name: "Bug reports" })).toBeNull();
+    cleanup();
+
+    api.json.mockResolvedValueOnce({ admin: true });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Bug reports" }));
+    expect(screen.getByText("triage table")).toBeTruthy();
   });
 });
