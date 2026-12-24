@@ -20,6 +20,16 @@ EMAIL_KEY = os.environ.get("AUTH0_EMAIL_CLAIM", "https://my-app.example.com/emai
 jwks_client = jwt.PyJWKClient(f"https://{AUTH0_DOMAIN}/.well-known/jwks.json")
 
 
+# Who may see and triage bug reports: email addresses, separated by commas. Nobody, if it isn't set.
+# This trusts the token's email, so Auth0 must let in only verified addresses (the Login Allow List Action does).
+ADMIN_EMAILS_VAR = "BPM_ADMIN_EMAILS"
+
+
+def is_admin(email):
+    admins = {e.strip().lower() for e in os.environ.get(ADMIN_EMAILS_VAR, "").split(",") if e.strip()}
+    return email.strip().lower() in admins
+
+
 class AuthError(Exception):
     def __init__(self, error, status_code):
         super().__init__(error)
@@ -97,5 +107,16 @@ def requires_auth(f):
                              "description": f"Token must include 'sub' and '{EMAIL_KEY}'"}, 401)
         g.auth0_sub = payload["sub"]
         g.current_user = email
+        return f(*args, **kwargs)
+    return decorated
+
+
+def requires_admin(f):
+    """requires_auth, and the caller must be one of BPM_ADMIN_EMAILS."""
+    @wraps(f)
+    @requires_auth
+    def decorated(*args, **kwargs):
+        if not is_admin(g.current_user):
+            raise AuthError({"code": "forbidden", "description": "Only the app's admins can do this."}, 403)
         return f(*args, **kwargs)
     return decorated

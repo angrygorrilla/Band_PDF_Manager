@@ -45,6 +45,28 @@ CREATE TABLE IF NOT EXISTS vision_usage (
     month TEXT PRIMARY KEY,
     pages INTEGER NOT NULL
 );
+
+-- problems users reported, for triage (reports.py); actions is JSON: the buttons they pressed before it.
+-- The screenshot is a file (report_files.py); screenshot_type is its MIME type, or null if there is none
+CREATE TABLE IF NOT EXISTS bug_reports (
+    id              TEXT PRIMARY KEY,
+    auth0_sub       TEXT NOT NULL,
+    email           TEXT NOT NULL,
+    about           TEXT NOT NULL,
+    reported_at     TEXT NOT NULL,
+    actions         TEXT NOT NULL,
+    screen          TEXT,
+    job_id          TEXT,
+    browser         TEXT,
+    window_size     TEXT,
+    screenshot_type TEXT,
+    status          TEXT NOT NULL,
+    priority        TEXT,
+    notes           TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bug_reports_by_time ON bug_reports (created_at);
 """
 
 JOB_STATUSES = ("awaiting_file", "queued", "reading", "review", "splitting", "uploading", "done", "error", "cancelled", "expired")
@@ -53,6 +75,12 @@ UNFINISHED_STATUSES = ("queued", "reading", "processing", "splitting", "uploadin
 JSON_FIELDS = ("proposed_split", "final_split")
 JOB_FIELDS = {"drive_folder_id", "parts_count", "error", "page_count", "proposed_split", "final_split",
               "reviewed_at"}
+REPORT_STATUSES = ("new", "accepted", "in_progress", "fixed", "wont_fix")
+REPORT_PRIORITIES = ("high", "medium", "low")  # or None, until someone has decided
+# what the user's report says, and what triage may change afterwards
+REPORT_FIELDS = ("auth0_sub", "email", "about", "reported_at", "actions", "screen", "job_id", "browser",
+                 "window_size", "screenshot_type")
+REPORT_TRIAGE_FIELDS = {"status", "priority", "notes"}
 # columns added after the first release; added to older databases when they are opened
 ADDED_JOB_COLUMNS = {"page_count": "INTEGER", "proposed_split": "TEXT", "final_split": "TEXT",
                      "reviewed_at": "TEXT"}
@@ -242,13 +270,69 @@ def release_vision_pages(month, pages):
     with closing(_connect()) as conn, conn:
         conn.execute("UPDATE vision_usage SET pages = MAX(0, pages - ?) WHERE month = ?", (pages, month))
 
+
+def _report(row):
+    return {**row, "actions": json.loads(row["actions"])} if row else None
+
+
+def _new_report(fields):
+    """Every column of a new report but its id."""
+    if set(fields) != set(REPORT_FIELDS):
+        raise ValueError(f"a report needs exactly {sorted(REPORT_FIELDS)}")
+    now = _now()
+    return {**fields, "actions": json.dumps(fields["actions"]), "status": "new", "priority": None, "notes": "",
+            "created_at": now, "updated_at": now}
+
+
+def _report_changes(changes):
+    unknown = set(changes) - REPORT_TRIAGE_FIELDS
+    if unknown:
+        raise ValueError(f"triage cannot change {sorted(unknown)}")
+    return {**changes, "updated_at": _now()}
+
+
+def create_bug_report(report_id, **fields):
+    values = {"id": report_id, **_new_report(fields)}
+    with closing(_connect()) as conn, conn:
+        conn.execute(f"INSERT INTO bug_reports ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})",
+                     tuple(values.values()))
+
+
+def get_bug_report(report_id):
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT * FROM bug_reports WHERE id = ?", (report_id,)).fetchone()
+        return _report(dict(row)) if row else None
+
+
+#every user's reports, newest first
+def list_bug_reports(limit=500):
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT * FROM bug_reports ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        return [_report(dict(r)) for r in rows]
+
+
+#change any of REPORT_TRIAGE_FIELDS; returns False if there is no such report
+def update_bug_report(report_id, **changes):
+    values = _report_changes(changes)
+    with closing(_connect()) as conn, conn:
+        cur = conn.execute(f"UPDATE bug_reports SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                           (*values.values(), report_id))
+        return cur.rowcount == 1
+
+
+def delete_bug_report(report_id):
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM bug_reports WHERE id = ?", (report_id,))
+
+
 # Which store: "sqlite" (the default; this file) or "firestore" (db_firestore.py, for the hosted app).
 # With firestore, the public functions above are replaced by db_firestore's, so callers never change.
 STORES = ("sqlite", "firestore")
 PUBLIC_FUNCTIONS = ("get_google_account", "upsert_google_account", "set_root_folder_id", "delete_google_account",
                     "create_job", "get_job", "list_jobs", "update_job", "job_ids_with_status",
                     "jobs_older_than", "review_jobs_older_than", "fail_unfinished_jobs", "vision_pages_used", "reserve_vision_pages",
-                    "release_vision_pages")
+                    "release_vision_pages", "create_bug_report", "get_bug_report", "list_bug_reports",
+                    "update_bug_report", "delete_bug_report")
 STORE = os.environ.get("BPM_STORE", "sqlite").strip().lower()
 if STORE not in STORES:
     raise ValueError(f"BPM_STORE must be one of {', '.join(STORES)}, not {STORE!r}")

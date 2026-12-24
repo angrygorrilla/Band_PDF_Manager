@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAuth0 } from '@auth0/auth0-react';
 import './App.css';
 
@@ -8,6 +8,10 @@ import SingleFileUploader from './components/SingleFileUploader';
 import FileList from './components/FileList';
 import ConnectDriveButton from './components/ConnectDriveButton';
 import ReviewSplit from './components/ReviewSplit';
+import ReportProblem from './components/ReportProblem';
+import Triage from './components/Triage';
+import { recordActions } from './actionLog';
+import { useApi } from './useApi';
 
 // The page before logging in: what the app does, and how.
 // A login Auth0 refused: the "Login Allow List" Action turns away anyone not on its list, or whose
@@ -66,8 +70,23 @@ const Home = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => (
   </>
 );
 
+// Whether the logged-in user may triage bug reports. The API checks it again; this only shows the way in.
+const useIsAdmin = () => {
+  const { isAuthenticated } = useAuth0();
+  const api = useApi();
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    api.json("/me").then((me) => setAdmin(me.admin === true), (e) => console.error("Could not check for admin access", e));
+  }, [api, isAuthenticated]);
+  return isAuthenticated && admin;
+};
+
 function App() {
   const { isAuthenticated, isLoading } = useAuth0();
+  const isAdmin = useIsAdmin();
+  // the buttons pressed lately, to go with a bug report
+  useEffect(recordActions, []);
   // bumped whenever the files in Drive or the list of jobs may have changed, so the list reloads
   const [filesVersion, setFilesVersion] = useState(0);
   const refreshFiles = useCallback(() => setFilesVersion((v) => v + 1), []);
@@ -75,6 +94,9 @@ function App() {
   const [job, setJob] = useState(null);
   // the job whose split is being checked, or null
   const [reviewJobId, setReviewJobId] = useState(null);
+  // an admin is looking at the bug reports
+  const [triaging, setTriaging] = useState(false);
+  const closeTriage = useCallback(() => setTriaging(false), []);
 
   const closeReview = useCallback(() => {
     setReviewJobId(null);
@@ -86,11 +108,13 @@ function App() {
   }, [closeReview]);
 
   let content;
+  let screen = "Home";
   if (isLoading) {
     content = <p className="hint">Loading…</p>;
   } else if (!isAuthenticated) {
     content = <Welcome />;
   } else if (reviewJobId) {
+    screen = "Check the parts";
     content = (
       <ReviewSplit
         key={reviewJobId}
@@ -100,6 +124,9 @@ function App() {
         onCancelled={reviewDone}
       />
     );
+  } else if (triaging && isAdmin) {
+    screen = "Bug reports";
+    content = <Triage onClose={closeTriage} />;
   } else {
     content = (
       <Home job={job} setJob={setJob} setReviewJobId={setReviewJobId}
@@ -115,11 +142,24 @@ function App() {
         <a href="/roadmap.html">What's next</a>
         <span aria-hidden="true">·</span>
         <a href="/privacy.html">Privacy policy</a>
-        <span aria-hidden="true">·</span>
-        <a href="https://github.com/angrygorrilla/Band_PDF_Manager/issues" target="_blank" rel="noreferrer">
-          Report a problem
-        </a>
+        {/* once logged in, the tab at the edge of the window sends a report from here instead */}
+        {!isAuthenticated && (
+          <>
+            <span aria-hidden="true">·</span>
+            <a href="https://github.com/angrygorrilla/Band_PDF_Manager/issues" target="_blank" rel="noreferrer">
+              Report a problem
+            </a>
+          </>
+        )}
+        {/* not while checking a score: leaving that screen could lose changes */}
+        {isAdmin && !reviewJobId && !triaging && (
+          <>
+            <span aria-hidden="true">·</span>
+            <button type="button" className="footer-link" onClick={() => setTriaging(true)}>Bug reports</button>
+          </>
+        )}
       </footer>
+      {isAuthenticated && <ReportProblem screen={screen} jobId={reviewJobId ?? job?.id ?? null} />}
     </>
   );
 }

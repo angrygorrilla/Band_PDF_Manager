@@ -20,6 +20,7 @@ import splits
 import task_queue
 from auth import register_auth_error_handler, requires_auth
 from google_auth import google_bp
+from reports import reports_bp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 CORS(app, origins=FRONTEND_ORIGINS, allow_headers=["Authorization", "Content-Type"])
 register_auth_error_handler(app)
 app.register_blueprint(google_bp)
+app.register_blueprint(reports_bp)
 
 #setup queue for simple multithreading - could eventually be switched to celery
 #items are (READ or SAVE, job_id)
