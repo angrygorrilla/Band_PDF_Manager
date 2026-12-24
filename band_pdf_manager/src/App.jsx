@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { useAuth0 } from '@auth0/auth0-react';
 import './App.css';
 
+import Concerts from './components/Concerts';
 import Header from './components/Header';
 import HowItWorks from './components/HowItWorks';
 import SingleFileUploader from './components/SingleFileUploader';
@@ -45,8 +46,8 @@ const Welcome = () => {
   );
 };
 
-// The tools once logged in: connect Drive, upload a score, then the scores waiting and saved.
-const Home = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => (
+// The Scores tab: connect Drive, upload a score, then the scores waiting and saved.
+const Scores = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => (
   <>
     <div className="tools">
       <section className="card" aria-labelledby="drive-step">
@@ -65,6 +66,23 @@ const Home = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => (
     </details>
   </>
 );
+
+// The app once logged in: scores on one tab, concerts on the other.
+const Home = (props) => {
+  const [tab, setTab] = useState("scores");
+  return (
+    <>
+      <nav className="tabs" aria-label="Main">
+        {[["scores", "Scores"], ["concerts", "Concerts"]].map(([id, label]) => (
+          <button key={id} type="button" aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      {tab === "concerts" ? <Concerts /> : <Scores {...props} />}
+    </>
+  );
+};
 
 function App() {
   const { isAuthenticated, isLoading } = useAuth0();

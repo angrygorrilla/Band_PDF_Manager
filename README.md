@@ -127,6 +127,28 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 .venv\Scripts\python band_pdf_manager\tools\test_with_firestore.py
 ```
 
+## Concerts and sections
+
+On the **Concerts** tab, a **section** ("Trumpets") has the instruments it plays and a list of email addresses, and is kept for every concert. A **concert** ("Christmas 2026") has scores chosen from those saved in Drive. **Update Drive** then makes this, sharing each section's folder (view only) with its addresses, and having Google email them a link if you choose:
+
+```
+Band PDF Manager/
+  Christmas 2026/
+    Trumpets Christmas 2026/
+      Humoreske - Trumpet 1.pdf    a copy; the score's own folder is never shared
+```
+
+Sections and concerts are kept in the app's database, along with a record of what was made in Drive. Everything made is also tagged in Drive, so the two can be compared each time a concert is opened:
+
+| What happened | What the app does |
+|---|---|
+| A folder or part was deleted in Drive | Asks whether to make it again or drop it. Nothing is updated until you answer |
+| An update was cut short | The next update finds what was made and carries on |
+| A score, section or address was removed in the app | The next update trashes its copies and ends that access |
+| A concert was deleted but its folders were kept | **Look for old folders** can bring it back, or trash it |
+
+Trashing a folder first ends its players' access, because Google lets people open shared files that are in the trash. The rules are in `band_pdf_manager/src/endpoints/concerts.py`.
+
 ## Deploying
 
 Merging a pull request into `main` deploys it. The GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend and frontend tests on every pull request and every push to `main`. When they pass on `main`, it runs `deploy/deploy.py deploy`: the API goes to Cloud Run and the site to Firebase Hosting. To redeploy `main` without a new commit, use **Actions → Test and deploy → Run workflow**.
