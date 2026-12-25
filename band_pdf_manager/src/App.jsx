@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useAuth0 } from '@auth0/auth0-react';
 import './App.css';
+import { SETTLED } from './jobStatus';
 
 import Concerts from './components/Concerts';
 import Header from './components/Header';
@@ -76,7 +77,8 @@ const Scores = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => 
         <SingleFileUploader job={job} onJobChange={setJob} onReview={setReviewJobId} onJobDone={refreshFiles} />
       </section>
     </div>
-    <FileList refreshKey={filesVersion} onReview={setReviewJobId} />
+    <FileList refreshKey={filesVersion} onReview={setReviewJobId} onReopened={setJob}
+              busy={!!job && !SETTLED.includes(job.status)} />
     <details className="help">
       <summary>How it works, and what it puts in your Drive</summary>
       <HowItWorks />

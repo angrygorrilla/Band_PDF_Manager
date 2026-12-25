@@ -273,6 +273,18 @@ describe("ReviewSplit", () => {
     expect(api.json).toHaveBeenCalledWith("/jobs/job1/scan", { method: "POST" });
   });
 
+  it("speaks of changes, not an upload, for a saved score opened again", async () => {
+    api.json.mockImplementation(async () => ({
+      ...SPLIT, job: { ...SPLIT.job, replaces: "job0" }, proposed_split: { ...SPLIT.proposed_split, source: "saved" },
+    }));
+    renderReview();
+    expect(await screen.findByText(/You saved 2 instruments.*Nothing changes in Google Drive.*, these changes are dropped/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Scan the pages again" })).toBeTruthy();
+    expect(screen.getByText(/Parts you don't change keep their files/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel these changes" }));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/The saved score stays as it is/));
+  });
+
   it("shows each part's card on its first page, and moves it with the part's start", async () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });

@@ -1,0 +1,48 @@
+import { useState } from "react";
+import { useApi } from "../useApi";
+import Confirm from "./Confirm";
+
+// Under a saved score: open it again to change its parts, or remove it.
+// onReopened(job) gets the job that changes the score; onRemoved() is called once its folder is in the trash.
+// busy: another job is being followed, so a second one can't be started yet.
+const ScoreActions = ({ score, concerts, busy, onReopened, onRemoved }) => {
+  const api = useApi();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState(null);
+  const inConcerts = concerts.filter((c) => c.score_ids.includes(score.job_id)).map((c) => c.name);
+
+  const run = async (action) => {
+    setWorking(true);
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <div className="row">
+      <button type="button" className="small" disabled={busy || working} aria-label={`Change the parts of ${score.title}`}
+              onClick={() => run(async () => onReopened(await api.json(`/jobs/${score.job_id}/reopen`, { method: "POST" })))}>
+        Change parts
+      </button>
+      <Confirm
+        label="Remove"
+        ariaLabel={`Remove ${score.title}`}
+        disabled={working}
+        question={`Move this score's folder, and everything in it, to your Drive's trash? ${inConcerts.length > 0
+          ? `Parts already copied for ${inConcerts.join(", ")} stay there. ` : ""}Google deletes it after 30 days; until then, restoring the folder in Drive brings the score back.`}
+        choices={[{ label: "Move to trash", danger: true, onChoose: () => run(async () => {
+          await api.json(`/scores/${score.job_id}`, { method: "DELETE" });
+          await onRemoved();
+        }) }]}
+      />
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
+};
+
+export default ScoreActions;

@@ -149,6 +149,17 @@ Sections and concerts are kept in the app's database, along with a record of wha
 
 Trashing a folder first ends its players' access, because Google lets people open shared files that are in the trash. The rules are in `band_pdf_manager/src/endpoints/concerts.py`.
 
+## Changing or removing a saved score
+
+**Change parts** under a saved score opens it again on the review screen, with the split it was saved with, and no OCR. Nothing in Drive changes until it is saved. Then:
+
+- a part with the same name, pages and folder keeps its file and its link;
+- the other parts get new files, and the files they replace go to Drive's trash. A folder left empty by this stays;
+- the full score keeps its file, with new bookmarks;
+- a concert with the score shows the difference, and its next update swaps the outdated copies.
+
+**Remove** moves the score's folder, and everything in it, to the trash. Restoring the folder in Drive brings the score back to the list. Copies already made for a concert stay. The rules are in `band_pdf_manager/src/endpoints/reopen.py`.
+
 ## Bookmarks
 
 The full score saved to Drive has a bookmark for each part, and each part PDF one with its name. The score's own bookmarks are kept, under "Original bookmarks". A score uploaded with bookmarks that name its parts, such as one saved by this app, is split from them: no pages are sent to Vision, so none of the month's 1,000 are used. The librarian still checks the split, and can choose **Scan the pages instead**. The rules are in `band_pdf_manager/src/endpoints/bookmarks.py`.

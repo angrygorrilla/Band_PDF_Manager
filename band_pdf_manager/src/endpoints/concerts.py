@@ -122,6 +122,13 @@ def still_shared(folder, item):
     return {email: pid for email, pid in folder["shared"].items() if pid in permissions}
 
 
+#whether a copy's original was replaced when its score was opened again and changed (reopen.py), rather than lost
+def was_replaced(sources, source_id, record):
+    files = sources.get(record["job"], [])
+    return (any(f["appProperties"].get("bpm_rev") for f in files)
+            and source_id not in {f["id"] for f in files})
+
+
 def wants_file(concert, section, source_id, record):
     return (record["job"] in concert["score_ids"]
             and splits.name_key(record["instrument"] or "") in {splits.name_key(i) for i in section["instruments"]}
@@ -157,7 +164,7 @@ def make_plan(concert, sections, sources, tree, owner_email=None):
                         wanted[f["id"]] = {"name": f["name"], "job": job_id, "instrument": instrument}
         # a copy whose original has gone from Drive stays while its score is in the concert
         keep = {source_id: r for source_id, r in folder["files"].items()
-                if wants_file(concert, section, source_id, r)}
+                if wants_file(concert, section, source_id, r) and not was_replaced(sources, source_id, r)}
         remove = [{"source": source_id, **r} for source_id, r in folder["files"].items() if source_id not in keep]
         if folder_gone and not concert_gone and (wanted or keep):
             missing.append({"key": folder["folder_id"], "kind": "section", "name": folder["name"]})

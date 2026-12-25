@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     page_count      INTEGER,
     proposed_split  TEXT,
     final_split     TEXT,
-    reviewed_at     TEXT
+    reviewed_at     TEXT,
+    replaces        TEXT -- the saved job this one changes, if it was opened again (see reopen.py)
 );
 CREATE INDEX IF NOT EXISTS jobs_by_user ON jobs (auth0_sub, created_at);
 
@@ -51,11 +52,11 @@ JOB_STATUSES = ("awaiting_file", "queued", "reading", "review", "splitting", "up
 # jobs the worker is (or should be) busy with; "processing" is the old name for reading + splitting
 UNFINISHED_STATUSES = ("queued", "reading", "processing", "splitting", "uploading")
 JSON_FIELDS = ("proposed_split", "final_split")
-JOB_FIELDS = {"drive_folder_id", "parts_count", "error", "page_count", "proposed_split", "final_split",
+JOB_FIELDS = {"drive_folder_id", "parts_count", "error", "page_count", "proposed_split", "final_split", "replaces",
               "reviewed_at"}
 # columns added after the first release; added to older databases when they are opened
 ADDED_JOB_COLUMNS = {"page_count": "INTEGER", "proposed_split": "TEXT", "final_split": "TEXT",
-                     "reviewed_at": "TEXT"}
+                     "reviewed_at": "TEXT", "replaces": "TEXT"}
 
 
 def _now():

@@ -10,6 +10,7 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - Not yet covered: sections, score order, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
 - **Concerts and sections** (the Concerts tab, `concerts.py`): the librarian makes a concert from saved scores, and lists each section's instruments and email addresses. "Update Drive" copies the parts to a folder per section and shares it with those people.
 - In Drive, each score is one flat folder: the full score, plus `<score> - <part>.pdf` for each part.
+- **Saved scores** can be opened again to change their split, which replaces only the files that differ (`reopen.py`), or removed.
 - **Bookmarks:** every PDF saved is bookmarked with its parts' names. A score uploaded with such bookmarks is not scanned, unless the librarian asks for it on the review screen.
 
 ## 1. Part grouping, more instruments, and part types (UI)
@@ -88,14 +89,6 @@ Not yet agreed: ideas to pick from, roughly in the order I'd do them.
    - a usage page showing Vision pages left this month;
    - an export of the job history;
    - an accessibility pass: keyboard use and screen reader labels.
-
-### Nice to have: review a saved score again
-
-Reopen a saved score's split, fix it, and replace its files in Drive. Today, saving again makes a second folder. Also allow removing a score, and its folder, from the app.
-
-The full score saved to Drive has a bookmark per part, and an upload whose bookmarks name its parts is split from them with no OCR (`bookmarks.py`). So a saved score can already be downloaded and uploaded again to fix its split without using Vision pages; what is left is doing that in the app.
-
-Reviewing a saved score again then means opening its bookmarked full score from Drive: the split comes back from the bookmarks, with no new upload and no OCR.
 
 ## 4. Blue sky
 
