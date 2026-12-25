@@ -11,6 +11,7 @@ import os
 import requests
 from cryptography.fernet import Fernet, InvalidToken
 from flask import Blueprint, g, jsonify, request
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from google.oauth2.credentials import Credentials
@@ -101,6 +102,18 @@ def get_credentials(auth0_sub):
         client_secret=web["client_secret"],
         scopes=account["scopes"].split(),
     )
+
+
+DRIVE_REVOKED_MESSAGE = "Google Drive access has expired or was removed. Connect Drive again."
+
+
+#Google refuses the refresh token when the user revoked access, or (in Testing mode) after 7 days;
+#forget the account so the app asks them to connect again. Returns True if that happened.
+def disconnect_if_revoked(error, auth0_sub):
+    if isinstance(error, RefreshError) and "invalid_grant" in str(error):
+        db.delete_google_account(auth0_sub)
+        return True
+    return False
 
 
 @google_bp.route("/google/status", methods=["GET"])
