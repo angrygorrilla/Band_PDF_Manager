@@ -149,6 +149,10 @@ Sections and concerts are kept in the app's database, along with a record of wha
 
 Trashing a folder first ends its players' access, because Google lets people open shared files that are in the trash. The rules are in `band_pdf_manager/src/endpoints/concerts.py`.
 
+## Bookmarks
+
+The full score saved to Drive has a bookmark for each part, and each part PDF one with its name. The score's own bookmarks are kept, under "Original bookmarks". A score uploaded with bookmarks that name its parts, such as one saved by this app, is split from them: no pages are sent to Vision, so none of the month's 1,000 are used. The librarian still checks the split, and can choose **Scan the pages instead**. The rules are in `band_pdf_manager/src/endpoints/bookmarks.py`.
+
 ## Deploying
 
 Merging a pull request into `main` deploys it. The GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend and frontend tests on every pull request and every push to `main`. When they pass on `main`, it runs `deploy/deploy.py deploy`: the API goes to Cloud Run and the site to Firebase Hosting. To redeploy `main` without a new commit, use **Actions → Test and deploy → Run workflow**.

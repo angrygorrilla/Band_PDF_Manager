@@ -129,6 +129,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   if (!data) return <section className="review"><p>⏳ Loading the pages…</p></section>;
 
   const title = data.job.title;
+  const fromBookmarks = data.proposed_split.source === "bookmarks";
   // Trumpet 1 and Trumpet 2 are one instrument, and so are Horn in F and Horn in E♭
   const instruments = new Set(original.filter((s) => !s.skip).map((s) => nameKey(folderInstrument(s.name)))).size;
 
@@ -185,6 +186,19 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
     }
   };
 
+  // the split came from the PDF's bookmarks: read the pages instead. The upload goes back to being read
+  const scan = async () => {
+    if (changed && !window.confirm("Scan the pages? Your changes here will be lost.")) return;
+    setBusy("scanning");
+    setActionError(null);
+    try {
+      onSaved(await api.json(`/jobs/${jobId}/scan`, { method: "POST" }));
+    } catch (error) {
+      setActionError(error.message);
+      setBusy(null);
+    }
+  };
+
   const cancel = async () => {
     if (!window.confirm("Cancel this upload? Nothing will be saved to Google Drive. "
       + "To split this score later, upload the PDF again.")) return;
@@ -215,7 +229,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
       </header>
       <h2 id="review-title">{title}</h2>
       <p className="review-intro">
-        {plural(pageCount, "page")}. The scan found {plural(instruments, "instrument")}. Check where each part
+        {plural(pageCount, "page")}. {fromBookmarks ? "The PDF's bookmarks name" : "The scan found"}{" "}
+        {plural(instruments, "instrument")}. Check where each part
         starts, give each part a name, then save. Nothing is in Google Drive until you save.
         {expires && (
           <> If nobody saves it by {expires.toLocaleDateString(undefined, { dateStyle: "medium" })}, this
@@ -223,11 +238,21 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
         )}
       </p>
 
+      {fromBookmarks && (
+        <p className="hint">
+          The parts come from the PDF's own bookmarks, so its pages were not scanned.{" "}
+          <button type="button" className="link-button" onClick={scan} disabled={busy !== null}>
+            {busy === "scanning" ? "Starting…" : "Scan the pages instead"}
+          </button>
+        </p>
+      )}
+
       <div className="review-body">
         <ScorePages
           segments={segments}
           colours={colours}
           ocr={ocr}
+          scanned={!fromBookmarks}
           pageCount={pageCount}
           selected={current}
           onSelect={setSelected}
@@ -242,6 +267,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
                 index={i}
                 count={segments.length}
                 colour={colours[i]}
+                scanned={!fromBookmarks}
                 ocrLines={unique(ocr.slice(seg.first - 1, seg.last))}
                 selected={i === current}
                 problems={problemsFor(i)}
@@ -306,7 +332,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
 // to move where the part starts. A part's card (renderPart(index): its name, folder and buttons) sits in its
 // first page's row. All rows are one height, enough for the tallest card. Holding the mouse over a page shows
 // it big, beside its thumbnail.
-function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onMove, onStartPart, loadImage,
+function ScorePages({ segments, colours, ocr, scanned, pageCount, selected, onSelect, onMove, onStartPart, loadImage,
   renderPart }) {
   const scroller = useRef(null);
   const content = useRef(null);
@@ -445,7 +471,7 @@ function ScorePages({ segments, colours, ocr, pageCount, selected, onSelect, onM
                   <div className="page-info">
                     <strong>Page {page}</strong>
                     <span className="hint">
-                      {lines.length ? `Scan read ${lines.map((l) => `“${l}”`).join(", ")}` : "No instrument name found"}
+                      {!scanned ? "" : lines.length ? `Scan read ${lines.map((l) => `“${l}”`).join(", ")}` : "No instrument name found"}
                     </span>
                     {seg && (
                       <span>
@@ -561,10 +587,10 @@ function PageImage({ page, loadImage, root, onHover, onLeave }) {
   );
 }
 
-function PartCard({ seg, index, count, colour, ocrLines, selected, problems, onSelect, onRename, onSkip,
+function PartCard({ seg, index, count, colour, ocrLines, scanned, selected, problems, onSelect, onRename, onSkip,
   onSplit, onJoinAbove, onJoinBelow, folders, onFolder }) {
   const pages = formatPages(Array.from({ length: seg.last - seg.first + 1 }, (_, i) => seg.first + i));
-  const read = ocrLines.length ? `scan read ${ocrLines.map((l) => `“${l}”`).join(", ")}` : "no instrument name found";
+  const read = !scanned ? "from the bookmarks" : ocrLines.length ? `scan read ${ocrLines.map((l) => `“${l}”`).join(", ")}` : "no instrument name found";
   return (
     <div
       className={`part${selected ? " selected" : ""}${seg.skip ? " skipped" : ""}`}

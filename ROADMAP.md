@@ -10,6 +10,7 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - Not yet covered: sections, score order, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
 - **Concerts and sections** (the Concerts tab, `concerts.py`): the librarian makes a concert from saved scores, and lists each section's instruments and email addresses. "Update Drive" copies the parts to a folder per section and shares it with those people.
 - In Drive, each score is one flat folder: the full score, plus `<score> - <part>.pdf` for each part.
+- **Bookmarks:** every PDF saved is bookmarked with its parts' names. A score uploaded with such bookmarks is not scanned, unless the librarian asks for it on the review screen.
 
 ## 1. Part grouping, more instruments, and part types (UI)
 
@@ -92,14 +93,7 @@ Not yet agreed: ideas to pick from, roughly in the order I'd do them.
 
 Reopen a saved score's split, fix it, and replace its files in Drive. Today, saving again makes a second folder. Also allow removing a score, and its folder, from the app.
 
-Bookmarks would make this cheap, and help on their own:
-
-- **Mark the PDFs with bookmarks:** each saved part PDF gets a bookmark with its part name, on its first page.
-- **Save a complete score with bookmarks:** the full score saved to Drive gets one bookmark per part, at the page where it starts, so it can be navigated in any PDF reader. Today the full score is saved exactly as uploaded.
-- **Check for bookmarks before OCR:** when a score is uploaded, look for part bookmarks first.
-  - If they cover the pages, propose the split from them and skip Vision. That saves pages from the monthly 1,000.
-  - If they don't, read the pages as now.
-  - Either way, the librarian still checks the split.
+The full score saved to Drive has a bookmark per part, and an upload whose bookmarks name its parts is split from them with no OCR (`bookmarks.py`). So a saved score can already be downloaded and uploaded again to fix its split without using Vision pages; what is left is doing that in the app.
 
 Reviewing a saved score again then means opening its bookmarked full score from Drive: the split comes back from the bookmarks, with no new upload and no OCR.
 

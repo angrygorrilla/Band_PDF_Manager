@@ -75,16 +75,27 @@ def ocr_engine():
 #so the librarian can see the pages while checking the split
 #engine overrides BPM_OCR; easyocr reads one page at a time, so only one big rendered page is in memory
 PREVIEW_ZOOM = 1
+def _save_previews(doc, pages_dir, count):
+    preview = fitz.Matrix(PREVIEW_ZOOM, PREVIEW_ZOOM)
+    for index in range(count):
+        doc.load_page(index).get_pixmap(matrix=preview).save(os.path.join(pages_dir, f"{index + 1}.png"))
+
+
+#save the page images read_pages would, without reading any text
+def save_page_images(pdf_file, pages_dir):
+    os.makedirs(pages_dir, exist_ok=True)
+    with fitz.open(pdf_file) as doc:
+        _save_previews(doc, pages_dir, len(doc))
+
+
 def read_pages(pdf_file, pages_dir=None, max_pages=None, engine=None):
     engine = engine or ocr_engine()
     if pages_dir is not None:
         os.makedirs(pages_dir, exist_ok=True)
-    preview = fitz.Matrix(PREVIEW_ZOOM, PREVIEW_ZOOM)
     with fitz.open(pdf_file) as doc:
         count = len(doc) if max_pages is None else min(len(doc), max_pages)
         if pages_dir is not None:
-            for index in range(count):
-                doc.load_page(index).get_pixmap(matrix=preview).save(os.path.join(pages_dir, f"{index + 1}.png"))
+            _save_previews(doc, pages_dir, count)
         if engine == "vision":
             import ocr_vision
             return ocr_vision.read_pdf_pages(doc, count)
@@ -285,7 +296,8 @@ def instrument_pages_to_slices(instrument_list):
 
 #out_dir is where the per-instrument pdfs are written - defaults to a folder named after the pdf
 #returns the paths of the pdfs it wrote
-def pdf_splitter(slices,instruments,pdf,out_dir=None):
+#titles, if given, are the names of the parts: each pdf gets a bookmark with its name
+def pdf_splitter(slices,instruments,pdf,out_dir=None,titles=None):
     doc = PdfReader(pdf)
     name=os.path.splitext(os.path.basename(pdf))[0]
     if out_dir is None:
@@ -297,6 +309,8 @@ def pdf_splitter(slices,instruments,pdf,out_dir=None):
         output = PdfWriter()
         for i in page_indexes:
             output.add_page(doc.pages[i])
+        if titles is not None:
+            output.add_outline_item(titles[index], 0)
         out_path=os.path.join(out_dir,f"{name}_{instruments[index]}.pdf")
         with open(out_path, "wb") as outputStream:
             output.write(outputStream)

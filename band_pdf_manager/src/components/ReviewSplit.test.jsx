@@ -257,6 +257,22 @@ describe("ReviewSplit", () => {
     });
   });
 
+  it("says when the split came from bookmarks, and can have the pages scanned instead", async () => {
+    const json = api.json.getMockImplementation();
+    api.json.mockImplementation(async (path, options) => {
+      if (path === "/jobs/job1/scan") return { id: "job1", status: "queued" };
+      if (options) return json(path, options);
+      return { ...SPLIT, ocr_text_per_page: [[], [], [], [], [], []],
+               proposed_split: { ...SPLIT.proposed_split, source: "bookmarks" } };
+    });
+    const { onSaved } = renderReview();
+    expect(await screen.findByText(/The PDF's bookmarks name 2 instruments/)).toBeTruthy();
+    expect(screen.queryByText(/No instrument name found/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Scan the pages instead" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ id: "job1", status: "queued" }));
+    expect(api.json).toHaveBeenCalledWith("/jobs/job1/scan", { method: "POST" });
+  });
+
   it("shows each part's card on its first page, and moves it with the part's start", async () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });

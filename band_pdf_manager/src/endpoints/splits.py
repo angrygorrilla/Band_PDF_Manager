@@ -174,6 +174,13 @@ def split_to_files(segments):
     return [(name, sorted(pages)) for name, (_, pages) in zip(names, files.values())]
 
 
+def segment_names(segments):
+    """The name each segment's pages are saved under, numbered as split_to_files does; a skipped one keeps its own."""
+    keys = list(dict.fromkeys(name_key(seg["name"]) for seg in segments if not seg["skip"]))
+    saved = dict(zip(keys, (name for name, _ in split_to_files(segments))))
+    return [seg["name"] if seg["skip"] else saved[name_key(seg["name"])] for seg in segments]
+
+
 def drive_folders(segments):
     """The Drive folder each file of split_to_files(segments) goes in, or None for none.
 
