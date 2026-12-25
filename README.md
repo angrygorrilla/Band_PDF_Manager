@@ -127,6 +127,10 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 .venv\Scripts\python band_pdf_manager\tools\test_with_firestore.py
 ```
 
+## Finding parts
+
+"Your scores" lists each score's parts in score order (flutes first, percussion last), the order of `instruments.json`. **By instrument** shows every part for one instrument across all the scores instead, such as all the Tuba parts. When checking a split, the review screen says if a numbered part seems to be missing, such as a Trumpet 1 and 3 with no 2.
+
 ## Concerts and sections
 
 On the **Concerts** tab, a **section** ("Trumpets") has the instruments it plays and a list of email addresses, and is kept for every concert. A **concert** ("Christmas 2026") has scores chosen from those saved in Drive. **Update Drive** then makes this, sharing each section's folder (view only) with its addresses, and having Google email them a link if you choose:
