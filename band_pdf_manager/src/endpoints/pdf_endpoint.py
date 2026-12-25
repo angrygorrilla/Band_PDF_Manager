@@ -33,6 +33,7 @@ PAGES_DIR = job_files.PAGES_DIR
 # the worker's kinds of task: two for a score, and one for a concert
 READ = "read"  # OCR the score and propose a split, then wait for the librarian
 SAVE = "save"  # split the score as the librarian approved and upload it to Drive
+SCAN = {"scan": True}  # in place of a proposed split: read the pages, whatever bookmarks the score has
 CONCERT = "concert"  # bring a concert's folders in Drive up to date (concerts.py); its id is the concert's
 
 # a job still being worked on after this was stopped part way (a lost task, or a stopped server): it fails
@@ -107,12 +108,33 @@ def propose_split(page_texts):
     return pdf_page_titles.propose_split(page_texts)
 
 
+#the split the score's bookmarks give, with the page images saved for the librarian; None if it has none
+def read_bookmarks(pdf_path, pages_dir):
+    import bookmarks
+    import pdf_page_titles
+    proposal = bookmarks.read(pdf_path)
+    if proposal:
+        pdf_page_titles.save_page_images(pdf_path, pages_dir)
+    return proposal
+
+
+#a copy of the score with a bookmark for each part, or the score itself if it can't be given any
+def bookmark_score(pdf_path, out_path, segments):
+    import bookmarks
+    try:
+        bookmarks.write(pdf_path, out_path, segments, splits.segment_names(segments))
+        return out_path
+    except Exception:
+        log.exception("could not bookmark the score; saving it as it was uploaded")
+        return pdf_path
+
+
 #write one pdf per file of the approved split; returns [(name, path), ...]
 def split_pdf(pdf_path, files, parts_dir):
     import pdf_page_titles
     # files on disk are numbered, so names typed by the librarian never reach the file system
     paths = pdf_page_titles.pdf_splitter([pages for _, pages in files], [str(i + 1) for i in range(len(files))],
-                                         pdf_path, parts_dir)
+                                         pdf_path, parts_dir, titles=[name for name, _ in files])
     return [(name, path) for (name, _), path in zip(files, paths)]
 
 
@@ -152,15 +174,18 @@ def upload_to_drive(job, pdf_path, parts, folders):
         raise
 
 
-#step 1: read the score with OCR and propose a split for the librarian to check.
+#step 1: propose a split for the librarian to check, from the score's bookmarks if it has them (unless the
+#librarian asked for a scan, see scan_pages), else by reading its pages with OCR.
 #returns False, doing nothing, if the job is not queued: a repeated task (Cloud Tasks may run one twice)
 def read_job(job):
     if not db.update_job(job["id"], "reading", from_status="queued"):
         return False
     try:
         with job_files.current().workspace(job["id"]) as work:
-            page_texts = read_pages(os.path.join(work, SCORE_NAME), os.path.join(work, PAGES_DIR))
-        proposal = propose_split(page_texts)
+            pdf_path, pages_dir = os.path.join(work, SCORE_NAME), os.path.join(work, PAGES_DIR)
+            proposal = None if job["proposed_split"] == SCAN else read_bookmarks(pdf_path, pages_dir)
+            if proposal is None:
+                proposal = propose_split(read_pages(pdf_path, pages_dir))
     except Exception as e:
         # an OCR service that failed (eg. Cloud Vision) says so, rather than blaming the PDF
         message = getattr(e, "user_message", None) or "Could not read this PDF. Check that it is a valid, unencrypted PDF."
@@ -188,7 +213,8 @@ def save_job(job):
 
         db.update_job(job["id"], "uploading", parts_count=len(parts))
         try:
-            folder_id = upload_to_drive(job, pdf_path, parts, folders)
+            score_path = bookmark_score(pdf_path, os.path.join(work, "bookmarked.pdf"), segments)
+            folder_id = upload_to_drive(job, score_path, parts, folders)
         except JobError:
             raise
         except Exception as e:
@@ -437,9 +463,25 @@ def get_split(job_id):
     return jsonify({
         "job": job_json(job),
         "page_count": job["page_count"],
-        "proposed_split": {"page_count": proposal["page_count"], "segments": proposal["segments"]},
+        "proposed_split": {"page_count": proposal["page_count"], "segments": proposal["segments"],
+                           "source": proposal.get("source", "scan")},
         "ocr_text_per_page": proposal["ocr_text_per_page"],
     })
+
+
+#the split came from the score's bookmarks and they are no use: read the pages with OCR after all
+@app.route("/jobs/<string:job_id>/scan", methods=["POST"])
+@requires_auth
+def scan_pages(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "review" or job["proposed_split"].get("source") != "bookmarks":
+        return not_in_review(job)
+    if not db.update_job(job_id, "queued", from_status="review", proposed_split=SCAN):
+        return not_in_review(db.get_job(job_id))
+    enqueue(READ, job_id)
+    return jsonify(job_json(db.get_job(job_id)))
 
 
 #one page of the score as a PNG, numbered from 1

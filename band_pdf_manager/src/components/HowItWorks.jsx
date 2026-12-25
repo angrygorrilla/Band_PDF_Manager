@@ -21,7 +21,7 @@ const DriveTree = () => (
               <li>
                 <span className="folder">Humoreske</span> <span className="note">one folder per score, named after the PDF</span>
                 <ul>
-                  <li><span className="file">Humoreske.pdf</span> <span className="note">the full score, as uploaded</span></li>
+                  <li><span className="file">Humoreske.pdf</span> <span className="note">the full score, with a bookmark for each part</span></li>
                   <li><span className="file">Humoreske - Clarinet.pdf</span></li>
                   <li><span className="file">Humoreske - Horn 1.pdf</span></li>
                   <li><span className="file">Humoreske - Tuba.pdf</span> <span className="note">… one PDF per part</span></li>
