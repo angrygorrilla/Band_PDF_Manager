@@ -29,7 +29,7 @@ button.small {
   padding: 0.35em 0.8em;
 }
 
-button.danger {
+.confirm button.danger {
   background: var(--danger);
   border-color: var(--danger);
   color: #fff;
