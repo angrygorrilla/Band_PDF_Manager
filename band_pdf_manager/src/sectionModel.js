@@ -31,6 +31,10 @@ export function partInstrument(name) {
   return instrumentNamed(base)?.name ?? base;
 }
 
+// the addresses in pasted text, as the server reads them (it reports what is not an address)
+export const emailsIn = (text) =>
+  [...new Set((text.toLowerCase().match(/[^\s@<>,;:"()[\]]+@[^\s@<>,;:"()[\]]+\.[^\s@<>,;:"()[\]]+/g) ?? []))];
+
 // the instruments a section with this name most likely plays: "Clarinets" is every clarinet, "Low Brass" the
 // trombones, euphoniums and tubas. [] when the name says nothing
 export function suggestInstruments(sectionName) {

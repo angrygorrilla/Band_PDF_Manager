@@ -107,12 +107,11 @@ Reviewing a saved score again then means opening its bookmarked full score from 
 
 Not part of this tool for now. Recorded so the design doesn't rule them out.
 
-- **People and the part each plays:** sections have a list of addresses today, and everyone in one gets all its parts. Naming each person's part ("Trumpet 2") would let them be sent only that.
 - **Your own names:** add an instrument the app doesn't know, and fix a name once so it's right next time.
   - **Custom instruments:** in review, a part name the app doesn't know is offered as a new instrument. Once confirmed, it's recognised from then on.
   - **Learn from corrections:** when the librarian renames an OCR result (for example "Trpt" → "Trumpet"), the app stores that alias. Future scans then get it right.
   - Open question: per librarian, or shared with everyone using the app?
-- **Parts as attachments:** Google emails players a link to their section's folder today. Attachments would need a mail service of our own.
+- **Parts as attachments:** Google emails players a link today, to their section's folder or to one with only the part they play. Attachments would need a mail service of our own.
 
 ## Open questions
 

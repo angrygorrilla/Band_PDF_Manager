@@ -72,15 +72,16 @@ def _connect():
 
 
 def _add_missing_columns(conn):
-    have = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
-    for column, kind in ADDED_JOB_COLUMNS.items():
-        if column not in have:
-            try:
-                conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
-            except sqlite3.OperationalError as e:
-                # another connection added it between our check and now
-                if "duplicate column" not in str(e):
-                    raise
+    for table, columns in (("jobs", ADDED_JOB_COLUMNS), ("sections", ADDED_SECTION_COLUMNS)):
+        have = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for column, kind in columns.items():
+            if column not in have:
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                except sqlite3.OperationalError as e:
+                    # another connection added it between our check and now
+                    if "duplicate column" not in str(e):
+                        raise
     conn.commit()
 
 
@@ -212,7 +213,8 @@ def fail_unfinished_jobs(message):
 # ---- sections and concerts (concerts.py) ----
 
 SCHEMA += """
--- a section of the band ("Trumpets"): the instruments it plays and who gets its music (both JSON lists)
+-- a section of the band ("Trumpets"): the instruments it plays and who gets its music (both JSON lists), and
+-- the parts of those who get only their own (JSON: {email: ["Trumpet 1", ...]})
 CREATE TABLE IF NOT EXISTS sections (
     id          TEXT PRIMARY KEY,
     auth0_sub   TEXT NOT NULL,
@@ -220,7 +222,8 @@ CREATE TABLE IF NOT EXISTS sections (
     instruments TEXT NOT NULL,
     emails      TEXT NOT NULL,
     created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
+    updated_at  TEXT NOT NULL,
+    players     TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS sections_by_user ON sections (auth0_sub);
 
@@ -251,11 +254,13 @@ CREATE INDEX IF NOT EXISTS concerts_by_user ON concerts (auth0_sub);
 BUSY_CONCERT = ("queued", "working")
 IDLE_CONCERT = ("draft", "done", "error")
 CONCERT_JSON = ("score_ids", "skip_sections", "dropped", "made", "task", "problems")
-SECTION_JSON = ("instruments", "emails")
+SECTION_JSON = ("instruments", "emails", "players")
+# columns added to the sections table after it was first made
+ADDED_SECTION_COLUMNS = {"players": "TEXT NOT NULL DEFAULT '{}'"}
 NEW_CONCERT = {"status": "draft", "score_ids": [], "skip_sections": [], "dropped": [], "made": {}, "task": None,
                "problems": [], "error": None, "progress_done": None, "progress_total": None, "synced_at": None}
 CONCERT_FIELDS = {"name", *NEW_CONCERT}
-SECTION_FIELDS = {"name", "instruments", "emails"}
+SECTION_FIELDS = {"name", "instruments", "emails", "players"}
 
 
 def _to_store(fields, allowed, json_fields):
@@ -272,10 +277,11 @@ def _from_store(row, json_fields):
 
 
 #the stored values of a new section or concert, without its id
-def _new_section(auth0_sub, name, instruments, emails):
+def _new_section(auth0_sub, name, instruments, emails, players=None):
     now = _now()
     return {"auth0_sub": auth0_sub, "created_at": now, "updated_at": now, **_to_store(
-        {"name": name, "instruments": instruments, "emails": emails}, SECTION_FIELDS, SECTION_JSON)}
+        {"name": name, "instruments": instruments, "emails": emails, "players": players or {}},
+        SECTION_FIELDS, SECTION_JSON)}
 
 
 def _new_concert(auth0_sub, name, fields):
@@ -294,9 +300,9 @@ def _insert(table, values):
                      tuple(values.values()))
 
 
-def create_section(auth0_sub, name, instruments, emails):
+def create_section(auth0_sub, name, instruments, emails, players=None):
     section_id = uuid.uuid4().hex
-    _insert("sections", {"id": section_id, **_new_section(auth0_sub, name, instruments, emails)})
+    _insert("sections", {"id": section_id, **_new_section(auth0_sub, name, instruments, emails, players)})
     return section_id
 
 

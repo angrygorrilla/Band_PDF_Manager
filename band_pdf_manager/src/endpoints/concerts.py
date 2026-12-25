@@ -4,13 +4,17 @@
       Christmas 2026/                     one folder per concert
         Trumpets Christmas 2026/          one per section, shared with the section's email addresses
           Humoreske - Trumpet 1.pdf       copies: the score's own folder is never shared or changed
+        Trumpet 2 Christmas 2026/         a chair: shared with the players who get only that part
+
+A section can say which parts some of its people play. Each such part is a "chair", handled everywhere below as
+one more small section (with_chairs): it has its own folder, holding only the files for that part.
 
 What the librarian chose (sections, concerts, the scores in them) is kept in the database, and so is a record
 of what was made in Drive: a concert's `made`,
 
     {"folder_id", "name", "sections": {<section id>: {
         "folder_id", "name",
-        "files": {<Drive id of the original>: {"id", "name", "job", "instrument"}},
+        "files": {<Drive id of the original>: {"id", "name", "job", "instrument", "part"}},
         "shared": {<email>: <permission id>}}}}
 
 Everything made is also tagged in Drive (appProperties bpm_concert_id, bpm_section_id, bpm_source_id), so the
@@ -23,6 +27,7 @@ two can be compared:
 make_plan compares what is wanted with what exists. The same plan is shown to the librarian and carried out by
 the worker, so an update only does what is left to do and can be run again at any time.
 """
+import hashlib
 import logging
 import re
 
@@ -41,6 +46,7 @@ concerts_bp = Blueprint("concerts", __name__)
 
 FULL_SCORE = "Full score"  # listed among a section's instruments, it gives the section the full score
 MAX_EMAILS = 200
+MAX_PARTS = 10  # that one person plays in a section
 MAX_MESSAGE = 2000
 SAVE_EVERY = 5  # steps between saving progress
 
@@ -74,6 +80,56 @@ def file_instrument(f):
     if props.get("bpm_kind") == "score":
         return FULL_SCORE
     return canonical_instrument(props.get("bpm_instrument") or f["name"])
+
+
+#the part a file is, as its name gives it: "Trumpet 2"
+def file_part(f):
+    props = f.get("appProperties", {})
+    return FULL_SCORE if props.get("bpm_kind") == "score" else props.get("bpm_instrument") or f["name"]
+
+
+#a part name spelled the app's way: "trumpet 2" -> "Trumpet 2", "Eb horn" -> "Horn in E♭"
+def tidy_part(name):
+    instrument = part_names.instrument_named(canonical_instrument(name))
+    if instrument is None:
+        return FULL_SCORE if canonical_instrument(name) == FULL_SCORE else name
+    read = part_names.parse_name(name)
+    number = read["number"] and read["number"].capitalize()
+    return part_names.part_name(instrument, read["key"], read["clef"], number, bool(read["key"]), bool(read["clef"]))
+
+
+#whether a file is for someone who plays `chair`, both parts of one instrument. Whatever only one of them names
+#does not tell them apart: "Trumpet 2" plays from "Trumpet" in a score with a single trumpet part, and "Trombone 1"
+#from "Trombone 1 & 2"
+def plays(chair, part):
+    a, b = part_names.parse_name(chair), part_names.parse_name(part)
+    for field in ("key", "clef"):
+        if a[field] and b[field] and a[field] != b[field]:
+            return False
+    if not a["number"] or not b["number"]:
+        return True
+    return a["number"].lower() == b["number"].lower() or bool(
+        set(re.findall(r"\d+", a["number"])) & set(re.findall(r"\d+", b["number"])))
+
+
+#each section, less the people who get only their own part, followed by its chairs: a section for each part named
+def with_chairs(sections):
+    result = []
+    for s in sections:
+        chairs = {}
+        for email in s["emails"]:
+            for part in s["players"].get(email, []):
+                chairs.setdefault(splits.name_key(part), (part, []))[1].append(email)
+        result.append({**s, "emails": [e for e in s["emails"] if not s["players"].get(e)], "part": None, "parent": None})
+        # the id follows from the part's name, so a chair keeps its folder as people come and go
+        result += [{"id": f"{s['id']}-{hashlib.sha1(key.encode()).hexdigest()[:8]}", "name": part, "part": part,
+                    "parent": s["id"], "instruments": [canonical_instrument(part)], "emails": emails}
+                   for key, (part, emails) in sorted(chairs.items())]
+    return result
+
+
+def list_sections_with_chairs(auth0_sub):
+    return with_chairs(db.list_sections(auth0_sub))
 
 
 #{job id: [its files in Drive]}, the full score first and then the parts by name
@@ -112,7 +168,8 @@ def adopt(made, tree):
             files = section(section_id)["files"]
             if files.get(props["bpm_source_id"], {}).get("id") not in present:
                 files[props["bpm_source_id"]] = {"id": f["id"], "name": f["name"], "job": props.get("bpm_job_id"),
-                                                 "instrument": props.get("bpm_instrument")}
+                                                 "instrument": props.get("bpm_instrument"),
+                                                 "part": props.get("bpm_part")}
     return made
 
 
@@ -125,14 +182,15 @@ def still_shared(folder, item):
 def wants_file(concert, section, source_id, record):
     return (record["job"] in concert["score_ids"]
             and splits.name_key(record["instrument"] or "") in {splits.name_key(i) for i in section["instruments"]}
+            and (not section["part"] or not record.get("part") or plays(section["part"], record["part"]))
             and [section["id"], source_id] not in concert["dropped"])
 
 
-#what an update would do. Changes concert["made"] only to match Drive (see adopt); saves nothing.
+#what an update would do. sections come from with_chairs. Changes concert["made"] only to match Drive (see adopt); saves nothing.
 def make_plan(concert, sections, sources, tree, owner_email=None):
     made = adopt(concert["made"], tree)
     items = {f["id"]: f for f in tree}
-    active = [s for s in sections if s["id"] not in concert["skip_sections"]]
+    active = [s for s in sections if not {s["id"], s["parent"]} & set(concert["skip_sections"])]
     active_ids = {s["id"] for s in active}
     missing = []
 
@@ -146,15 +204,22 @@ def make_plan(concert, sections, sources, tree, owner_email=None):
         folder = made["sections"].get(section["id"]) or {"folder_id": None, "name": None, "files": {}, "shared": {}}
         folder_gone = bool(folder["folder_id"]) and folder["folder_id"] not in items
         exists = bool(folder["folder_id"]) and not folder_gone
-        wanted = {}
+        wanted, no_part = {}, []
         instruments = {splits.name_key(i) for i in section["instruments"]}
         for job_id in concert["score_ids"]:
+            named = matched = False  # the score has the instrument; it has this chair's part
             for f in sources.get(job_id, []):
-                instrument = file_instrument(f)
+                instrument, part = file_instrument(f), file_part(f)
                 if splits.name_key(instrument) in instruments:
+                    named = True
                     used.add(splits.name_key(instrument))
+                    if section["part"] and not plays(section["part"], part):
+                        continue
+                    matched = True
                     if [section["id"], f["id"]] not in concert["dropped"]:
-                        wanted[f["id"]] = {"name": f["name"], "job": job_id, "instrument": instrument}
+                        wanted[f["id"]] = {"name": f["name"], "job": job_id, "instrument": instrument, "part": part}
+            if named and not matched:
+                no_part.append(job_id)
         # a copy whose original has gone from Drive stays while its score is in the concert
         keep = {source_id: r for source_id, r in folder["files"].items()
                 if wants_file(concert, section, source_id, r)}
@@ -176,6 +241,7 @@ def make_plan(concert, sections, sources, tree, owner_email=None):
             "section": section, "folder": folder,
             "exists": exists, "rename": exists and folder["name"] != section_folder_name(section["name"], concert["name"]),
             "empty": not wanted and not present,
+            "no_part": no_part,
             "present": present,
             "copy": [{"source": source_id, **f} for source_id, f in wanted.items() if source_id not in present],
             "remove": [r for r in remove if exists and r["id"] in items],
@@ -283,7 +349,7 @@ class Update:
     def sync(self, notify, message):
         concert, service = self.concert, self.service
         account = db.get_google_account(concert["auth0_sub"])
-        plan = make_plan(concert, db.list_sections(concert["auth0_sub"]), sources_by_job(service),
+        plan = make_plan(concert, list_sections_with_chairs(concert["auth0_sub"]), sources_by_job(service),
                          drive_client.list_concert_files(service, concert["id"]), account["google_email"])
         if plan["missing"]:
             raise ConcertError("Something was deleted in Google Drive. Choose what to do about it, then update again.")
@@ -338,10 +404,10 @@ class Update:
                 f"Could not copy “{f['name']}” for {section['name']}.", drive_client.copy_file, f["source"],
                 f["name"], folder["folder_id"],
                 {**tags, "bpm_kind": "concert_part", "bpm_source_id": f["source"], "bpm_job_id": f["job"],
-                 "bpm_instrument": f["instrument"]})
+                 "bpm_instrument": f["instrument"], "bpm_part": f["part"]})
             if copy_id:
                 folder["files"][f["source"]] = {"id": copy_id, "name": f["name"], "job": f["job"],
-                                                "instrument": f["instrument"]}
+                                                "instrument": f["instrument"], "part": f["part"]}
 
         # people last, so the music is there when Google's email arrives
         for email, permission_id in p["unshare"].items():
@@ -474,7 +540,8 @@ def _name_problem(name, others, own_id, what):
 
 
 def section_json(section):
-    return {k: section[k] for k in ("id", "name", "instruments", "emails")}
+    return {**{k: section[k] for k in ("id", "name", "instruments", "emails", "players")},
+            "chairs": [{k: c[k] for k in ("id", "name", "emails")} for c in with_chairs([section])[1:]]}
 
 
 @concerts_bp.route("/sections", methods=["GET"])
@@ -502,7 +569,29 @@ def _section_fields(own_id=None):
         return None, _error("bad_emails", f"Not an email address: {', '.join(bad[:5])}", 400, emails=bad)
     if len(emails) > MAX_EMAILS:
         return None, _error("too_many_emails", f"A section can have up to {MAX_EMAILS} addresses.", 400)
-    return {"name": name, "instruments": instruments, "emails": emails}, None
+    players, problem = _players(body.get("players"), emails, instruments, name)
+    if problem:
+        return None, problem
+    return {"name": name, "instruments": instruments, "emails": emails, "players": players}, None
+
+
+#who gets only their own part: {email: [part, ...]} for addresses in the section, or a response saying what is wrong
+def _players(value, emails, instruments, section_name):
+    players = {}
+    allowed = {splits.name_key(i) for i in instruments}
+    for email, parts in value.items() if isinstance(value, dict) else ():
+        email = email.strip().lower()
+        if email not in emails or not isinstance(parts, list):
+            continue  # someone taken out of the list
+        named = {splits.name_key(p): p for p in (tidy_part(splits.clean_name(p)) for p in parts if splits.clean_name(p))}
+        for part in named.values():
+            if splits.name_key(canonical_instrument(part)) not in allowed:
+                return None, _error("bad_part", f"“{part}” for {email} is not one of the parts {section_name} gets.", 400)
+        if len(named) > MAX_PARTS:
+            return None, _error("too_many_parts", f"{email} can have up to {MAX_PARTS} parts.", 400)
+        if named:
+            players[email] = list(named.values())
+    return players, None
 
 
 @concerts_bp.route("/sections", methods=["POST"])
@@ -567,6 +656,8 @@ def plan_json(plan, concert, sources):
             "to_copy": [f["name"] for f in p["copy"]],
             "to_remove": [r["name"] for r in p["remove"]],
             "people": p["people"],
+            # scores that have the instrument, but not this player's part of it
+            "no_part": [titles[j] for j in p["no_part"]],
             "to_unshare": sorted(p["unshare"]),
         } for p in plan["sections"]],
     }
@@ -576,7 +667,7 @@ def plan_json(plan, concert, sources):
 def _read_plan(concert):
     def read(service):
         sources = sources_by_job(service)
-        plan = make_plan(concert, db.list_sections(g.auth0_sub), sources,
+        plan = make_plan(concert, list_sections_with_chairs(g.auth0_sub), sources,
                          drive_client.list_concert_files(service, concert["id"]),
                          (db.get_google_account(g.auth0_sub) or {}).get("google_email"))
         return plan, sources
@@ -792,7 +883,7 @@ def restore_concert(concert_id):
         name = next(n for n in (name, *(f"{name} ({i})" for i in range(2, 1000))) if splits.name_key(n) not in taken)
         # who the app shared each folder with is not tagged in Drive: match the sections' own lists
         permissions = {f["id"]: f.get("permissions", []) for f in tree}
-        emails = {s["id"]: set(s["emails"]) for s in db.list_sections(g.auth0_sub)}
+        emails = {s["id"]: set(s["emails"]) for s in list_sections_with_chairs(g.auth0_sub)}
         for section_id, section in made["sections"].items():
             section["shared"] = {p["emailAddress"].lower(): p["id"] for p in permissions.get(section["folder_id"], [])
                                  if (p.get("emailAddress") or "").lower() in emails.get(section_id, ())
