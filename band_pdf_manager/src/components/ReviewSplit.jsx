@@ -24,6 +24,7 @@ import {
   validate,
 } from "../splitModel";
 import { checkFolderName } from "../folderMatch";
+import { missingParts } from "../scoreOrder";
 import "./ReviewSplit.css";
 
 // Every page row is the same height: ROW_HEIGHT, or taller if a part's card needs more room (see ScorePages).
@@ -114,6 +115,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const colours = useMemo(() => segmentColours(segments), [segments]);
   const files = useMemo(() => previewFiles(segments), [segments]);
   const folders = useMemo(() => folderNames(files), [files]);
+  const missing = useMemo(() => missingParts(files.map((f) => f.name)), [files]);
   const notSaved = useMemo(() => skippedPages(segments), [segments]);
   const problems = useMemo(() => [...validate(segments), ...serverProblems], [segments, serverProblems]);
   const current = Math.min(selected, segments.length - 1);
@@ -283,6 +285,12 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
             </p>
           </section>
 
+          {missing.length > 0 && (
+            <p className="hint" role="status">
+              No {missing.join(", ")} found. If the score has {missing.length === 1 ? "it" : "them"}, check that
+              each part starts on the right page. You can save either way.
+            </p>
+          )}
           {generalProblems.map((p) => <p key={p.message} role="alert" className="problem">{p.message}</p>)}
           {actionError && !problems.length && <p role="alert" className="problem">{actionError}</p>}
 

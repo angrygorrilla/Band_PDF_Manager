@@ -7,7 +7,8 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - A librarian uploads a full score. Vision reads the part name on each page, and the app proposes a split. The librarian checks it on the review screen and saves one PDF per part to their Google Drive.
 - **Instruments come from one data file**, `band_pdf_manager/src/endpoints/instruments.json`, read by the backend (`part_names.py`) and the review screen (`partNames.js`). It lists instrument families with the types in each ("Bass Clarinet" is a bass in the Clarinet family), each instrument's usual key, and which instruments have treble- and bass-clef parts. Parts are named `<instrument> [in <key>] [<clef>] [<number>]`, such as "Horn in E♭" or "Euphonium T.C. 2". The key and clef are shown only where they tell parts of one instrument apart. All parts of an instrument share its Drive folder.
 - Text at the top of a page, top left most of all, counts more than text lower down when choosing a page's instrument. Live Vision answers give each line's position. The recorded test scores predate that, so they fall back to reading order (top of the page first) until they are recorded again.
-- Not yet covered: sections, score order, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
+- **Score order** is the order of `instruments.json` (`scoreOrder.js`). "Your scores" lists parts in it, and can show one instrument's parts across every score. The review screen hints at numbered parts a score seems to lack.
+- Not yet covered: sections on the review screen, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
 - **Concerts and sections** (the Concerts tab, `concerts.py`): the librarian makes a concert from saved scores, and lists each section's instruments and email addresses. "Update Drive" copies the parts to a folder per section and shares it with those people.
 - In Drive, each score is one flat folder: the full score, plus `<score> - <part>.pdf` for each part.
 
@@ -61,7 +62,6 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - **Better matching:** the most specific name wins ("Bass Clarinet" over "Clarinet"), with abbreviations and keys understood.
 - **Score order:** parts are listed and saved in the order a conductor expects, not alphabetically.
 - **Sections for free:** 1a's sections come from the hierarchy, and can still be changed by hand.
-- **Checks:** for example "this score has Trumpet 1 and 3 but no 2", shown as a hint in review.
 
 ### Steps
 
@@ -79,10 +79,9 @@ Not yet agreed: ideas to pick from, roughly in the order I'd do them.
    - Merge the serverless PRs in order.
    - Upload a scan over 32 MiB on the hosted app.
    - Run the tests on every pull request with GitHub Actions, and deploy from `main`.
-2. **An instrument library view:** every part for one instrument across all scores, such as all Tuba parts. This is what players actually look for.
-3. **A shared band library:** several librarians working on one library, in a shared Drive, with a choice of who can upload and who can only view.
-4. **Batch upload:** several scores at once, each read in turn and waiting for review.
-5. **Smaller things:**
+2. **A shared band library:** several librarians working on one library, in a shared Drive, with a choice of who can upload and who can only view.
+3. **Batch upload:** several scores at once, each read in turn and waiting for review.
+4. **Smaller things:**
    - a custom domain;
    - a usage page showing Vision pages left this month;
    - an export of the job history;
