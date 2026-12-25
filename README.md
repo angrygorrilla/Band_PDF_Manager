@@ -127,10 +127,6 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 .venv\Scripts\python band_pdf_manager\tools\test_with_firestore.py
 ```
 
-## Bookmarks
-
-The full score saved to Drive has a bookmark for each part, and each part PDF one with its name. The score's own bookmarks are kept, under "Original bookmarks". A score uploaded with bookmarks that name its parts, such as one saved by this app, is split from them: no pages are sent to Vision, so none of the month's 1,000 are used. The librarian still checks the split, and can choose **Scan the pages instead**. The rules are in `band_pdf_manager/src/endpoints/bookmarks.py`.
-
 ## Concerts and sections
 
 On the **Concerts** tab, a **section** ("Trumpets") has the instruments it plays and a list of email addresses, and is kept for every concert. A **concert** ("Christmas 2026") has scores chosen from those saved in Drive. **Update Drive** then makes this, sharing each section's folder (view only) with its addresses, and having Google email them a link if you choose:
@@ -152,6 +148,10 @@ Sections and concerts are kept in the app's database, along with a record of wha
 | A concert was deleted but its folders were kept | **Look for old folders** can bring it back, or trash it |
 
 Trashing a folder first ends its players' access, because Google lets people open shared files that are in the trash. The rules are in `band_pdf_manager/src/endpoints/concerts.py`.
+
+## Bookmarks
+
+The full score saved to Drive has a bookmark for each part, and each part PDF one with its name. The score's own bookmarks are kept, under "Original bookmarks". A score uploaded with bookmarks that name its parts, such as one saved by this app, is split from them: no pages are sent to Vision, so none of the month's 1,000 are used. The librarian still checks the split, and can choose **Scan the pages instead**. The rules are in `band_pdf_manager/src/endpoints/bookmarks.py`.
 
 ## Deploying
 
