@@ -129,7 +129,9 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   if (!data) return <section className="review"><p>⏳ Loading the pages…</p></section>;
 
   const title = data.job.title;
-  const fromBookmarks = data.proposed_split.source === "bookmarks";
+  const { source } = data.proposed_split;
+  const fromBookmarks = source === "bookmarks";
+  const replaces = !!data.job.replaces; // a saved score, opened again
   // Trumpet 1 and Trumpet 2 are one instrument, and so are Horn in F and Horn in E♭
   const instruments = new Set(original.filter((s) => !s.skip).map((s) => nameKey(folderInstrument(s.name)))).size;
 
@@ -200,8 +202,10 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   };
 
   const cancel = async () => {
-    if (!window.confirm("Cancel this upload? Nothing will be saved to Google Drive. "
-      + "To split this score later, upload the PDF again.")) return;
+    if (!window.confirm(data.job.replaces
+      ? "Cancel these changes? The saved score stays as it is."
+      : "Cancel this upload? Nothing will be saved to Google Drive. "
+        + "To split this score later, upload the PDF again.")) return;
     setBusy("cancelling");
     setActionError(null);
     try {
@@ -229,20 +233,22 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
       </header>
       <h2 id="review-title">{title}</h2>
       <p className="review-intro">
-        {plural(pageCount, "page")}. {fromBookmarks ? "The PDF's bookmarks name" : "The scan found"}{" "}
+        {plural(pageCount, "page")}. {source === "saved" ? "You saved" : fromBookmarks ? "The PDF's bookmarks name" : "The scan found"}{" "}
         {plural(instruments, "instrument")}. Check where each part
-        starts, give each part a name, then save. Nothing is in Google Drive until you save.
+        starts, give each part a name, then save. {replaces ? "Nothing changes" : "Nothing is"} in Google Drive until you save.
         {expires && (
-          <> If nobody saves it by {expires.toLocaleDateString(undefined, { dateStyle: "medium" })}, this
-            upload is removed.</>
+          <> If nobody saves it by {expires.toLocaleDateString(undefined, { dateStyle: "medium" })},{" "}
+            {replaces ? "these changes are dropped" : "this upload is removed"}.</>
         )}
       </p>
 
-      {fromBookmarks && (
+      {(fromBookmarks || source === "saved") && (
         <p className="hint">
-          The parts come from the PDF's own bookmarks, so its pages were not scanned.{" "}
+          {fromBookmarks
+            ? "The parts come from the PDF's own bookmarks, so its pages were not scanned."
+            : "This is how the score was split when you last saved it."}{" "}
           <button type="button" className="link-button" onClick={scan} disabled={busy !== null}>
-            {busy === "scanning" ? "Starting…" : "Scan the pages instead"}
+            {busy === "scanning" ? "Starting…" : fromBookmarks ? "Scan the pages instead" : "Scan the pages again"}
           </button>
         </p>
       )}
@@ -305,7 +311,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
               ))}
             </ul>
             <p className="hint">
-              {notSaved.length ? `Not saved: ${formatPages(notSaved)}. ` : ""}The full score is always saved too.
+              {replaces && "Parts you don't change keep their files. The old files of the others go to your Drive's trash. "}
+              {notSaved.length ? `Not saved: ${formatPages(notSaved)}. ` : ""}{replaces ? "The full score stays." : "The full score is always saved too."}
             </p>
           </section>
 
@@ -318,7 +325,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
           <div className="review-actions">
             <button onClick={() => edit(() => original)} disabled={!changed || busy !== null}>Undo my changes</button>
             <button className="danger" onClick={cancel} disabled={busy !== null}>
-              {busy === "cancelling" ? "Cancelling…" : "Cancel this upload"}
+              {busy === "cancelling" ? "Cancelling…" : replaces ? "Cancel these changes" : "Cancel this upload"}
             </button>
           </div>
         </aside>

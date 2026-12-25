@@ -3,6 +3,7 @@ import io
 import logging
 import os
 import re
+import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from queue import Queue
@@ -174,16 +175,80 @@ def upload_to_drive(job, pdf_path, parts, folders):
         raise
 
 
+#the user's Drive, for changing a score saved there
+def drive_service_for(job):
+    creds = google_auth.get_credentials(job["auth0_sub"])
+    if creds is None:
+        raise JobError("Google Drive is not connected. Connect it and try again.")
+    return drive_client.build_service(creds)
+
+
+#run f(), turning what can go wrong while changing a saved score into messages for the librarian
+def changing_score(job, f):
+    import reopen
+    try:
+        return f()
+    except reopen.ReopenError as e:
+        raise JobError(str(e)) from e
+    except RefreshError as e:
+        if google_auth.disconnect_if_revoked(e, job["auth0_sub"]):
+            raise JobError(google_auth.DRIVE_REVOKED_MESSAGE + " Then try again.") from e
+        raise
+
+
+#a score opened again: get the full score back from Drive into the job's files
+def fetch_saved_score(job):
+    import reopen
+    service = drive_service_for(job)
+    score, _ = reopen.score_files(service, job["replaces"])
+    with tempfile.TemporaryFile() as pdf:
+        drive_client.download(service, score["id"], pdf)
+        pdf.seek(0)
+        job_files.current().save_score(job["id"], pdf)
+
+
+#the split a reopened score was saved with, with its page images; None if it isn't one or the split doesn't fit
+def read_saved_split(job, pdf_path, pages_dir):
+    if not job.get("replaces"):
+        return None
+    import pdf_page_titles
+    import reopen
+    proposal = reopen.saved_split(db.get_job(job["replaces"]), pdf_path)
+    if proposal:
+        pdf_page_titles.save_page_images(pdf_path, pages_dir)
+    return proposal
+
+
+#put a reopened score's new split in Drive in place of the old one; returns the score's folder
+def replace_in_drive(job, score_path, parts, folders):
+    import reopen
+    saved = db.get_job(job["replaces"])
+    title = score_title(saved["filename"])
+    reopen.replace_files(drive_service_for(job), saved, job, parts, folders, score_path,
+                         lambda name: part_name(title, name))
+    return saved["drive_folder_id"]
+
+
 #step 1: propose a split for the librarian to check, from the score's bookmarks if it has them (unless the
-#librarian asked for a scan, see scan_pages), else by reading its pages with OCR.
+#librarian asked for a scan, see scan_pages), else by reading its pages with OCR. A saved score that was opened
+#again (reopen.py) starts from the split it was saved with.
 #returns False, doing nothing, if the job is not queued: a repeated task (Cloud Tasks may run one twice)
 def read_job(job):
     if not db.update_job(job["id"], "reading", from_status="queued"):
         return False
+    if job.get("replaces") and job["proposed_split"] != SCAN:
+        try:
+            changing_score(job, lambda: fetch_saved_score(job))
+        except JobError:
+            raise
+        except Exception as e:
+            raise JobError("Could not get this score from Google Drive. Try again later.") from e
     try:
         with job_files.current().workspace(job["id"]) as work:
             pdf_path, pages_dir = os.path.join(work, SCORE_NAME), os.path.join(work, PAGES_DIR)
-            proposal = None if job["proposed_split"] == SCAN else read_bookmarks(pdf_path, pages_dir)
+            proposal = None
+            if job["proposed_split"] != SCAN:
+                proposal = read_saved_split(job, pdf_path, pages_dir) or read_bookmarks(pdf_path, pages_dir)
             if proposal is None:
                 proposal = propose_split(read_pages(pdf_path, pages_dir))
     except Exception as e:
@@ -214,7 +279,10 @@ def save_job(job):
         db.update_job(job["id"], "uploading", parts_count=len(parts))
         try:
             score_path = bookmark_score(pdf_path, os.path.join(work, "bookmarked.pdf"), segments)
-            folder_id = upload_to_drive(job, score_path, parts, folders)
+            if job.get("replaces"):
+                folder_id = changing_score(job, lambda: replace_in_drive(job, score_path, parts, folders))
+            else:
+                folder_id = upload_to_drive(job, score_path, parts, folders)
         except JobError:
             raise
         except Exception as e:
@@ -372,6 +440,7 @@ def job_json(job):
         "updated_at": job["updated_at"],
         "reviewed_at": job["reviewed_at"],
         "expires_at": expires_at(job),
+        "replaces": job.get("replaces"),  # the saved score this changes, if it was opened again
     }
 
 
@@ -469,14 +538,54 @@ def get_split(job_id):
     })
 
 
-#the split came from the score's bookmarks and they are no use: read the pages with OCR after all
+#open a saved score again to change its split (see reopen.py). Opening one that is already open gives the same job
+@app.route("/jobs/<string:job_id>/reopen", methods=["POST"])
+@requires_auth
+def reopen_job(job_id):
+    saved = own_job(job_id)
+    if saved is None or saved["status"] != "done" or saved.get("replaces"):
+        return not_found()
+    if db.get_google_account(g.auth0_sub) is None:
+        return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive first."}), 409
+    open_already = next((j for j in db.list_jobs(g.auth0_sub, limit=500) if j.get("replaces") == job_id
+                         and j["status"] in ("review", *db.UNFINISHED_STATUSES)), None)
+    if open_already:
+        return jsonify(job_json(open_already))
+    new_id = db.create_job(g.auth0_sub, saved["filename"], status="awaiting_file")
+    db.update_job(new_id, "queued", replaces=job_id)
+    enqueue(READ, new_id)
+    return jsonify(job_json(db.get_job(new_id))), 202
+
+
+#remove a saved score: its folder in Drive, and everything in it, goes to the trash. The list of scores follows
+#Drive (see list_files), so taking the folder out of the trash brings the score back
+@app.route("/scores/<string:job_id>", methods=["DELETE"])
+@requires_auth
+def remove_score(job_id):
+    job = own_job(job_id)
+    if job is None or job["status"] != "done" or not job["drive_folder_id"]:
+        return not_found()
+    creds = google_auth.get_credentials(g.auth0_sub)
+    if creds is None:
+        return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive first."}), 409
+    try:
+        drive_client.trash(drive_client.build_service(creds), job["drive_folder_id"])
+    except Exception as e:
+        if google_auth.disconnect_if_revoked(e, g.auth0_sub):
+            return jsonify({"code": "drive_not_connected", "description": google_auth.DRIVE_REVOKED_MESSAGE}), 409
+        log.exception("could not remove score %s", job_id)
+        return jsonify({"code": "drive_error", "description": "Could not change your Google Drive. Try again."}), 502
+    return jsonify({"removed": True})
+
+
+#the split came from the score's bookmarks (or, for a score opened again, its last save) and they are no use: read the pages with OCR after all
 @app.route("/jobs/<string:job_id>/scan", methods=["POST"])
 @requires_auth
 def scan_pages(job_id):
     job = own_job(job_id)
     if job is None:
         return not_found()
-    if job["status"] != "review" or job["proposed_split"].get("source") != "bookmarks":
+    if job["status"] != "review" or job["proposed_split"].get("source") not in ("bookmarks", "saved"):
         return not_in_review(job)
     if not db.update_job(job_id, "queued", from_status="review", proposed_split=SCAN):
         return not_in_review(db.get_job(job_id))

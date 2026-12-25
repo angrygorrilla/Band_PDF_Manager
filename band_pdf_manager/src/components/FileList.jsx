@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAuth0 } from "@auth0/auth0-react";
 import { useApi } from "../useApi";
+import ScoreActions from "./ScoreActions";
 import { partLabel } from "../partLabel";
 import AddToConcert from "./AddToConcert";
 
@@ -8,8 +9,9 @@ const formatDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateSt
 
 
 // Uploads waiting for the librarian to check their parts, then the user's split scores from Google Drive.
-// refreshKey changes when it should reload; onReview(jobId) opens the review screen.
-const FileList = ({ refreshKey, onReview }) => {
+// refreshKey changes when it should reload; onReview(jobId) opens the review screen. onReopened(job) follows a
+// saved score that is being opened again; busy says a job is already being followed.
+const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
   const { isAuthenticated } = useAuth0();
   const api = useApi();
   const [scores, setScores] = useState(null); // null until the first load finishes
@@ -49,6 +51,9 @@ const FileList = ({ refreshKey, onReview }) => {
 
   if (!isAuthenticated) return null;
 
+  // one that was open already may be waiting to be checked: go straight to it
+  const reopened = (job) => (job.status === "review" ? onReview(job.id) : onReopened(job));
+
   return (
     <section className="file-list">
       {waiting.length > 0 && (
@@ -59,7 +64,7 @@ const FileList = ({ refreshKey, onReview }) => {
               <li key={job.id}>
                 <strong>{job.title}</strong>{" "}
                 <span className="hint">
-                  · {job.page_count} pages · uploaded {formatDate(job.created_at)}
+                  · {job.replaces && "changing a saved score · "}{job.page_count} pages · {job.replaces ? "opened" : "uploaded"} {formatDate(job.created_at)}
                   {job.expires_at && ` · removed on ${formatDate(job.expires_at)} if not saved`}
                 </span>{" "}
                 <button onClick={() => onReview(job.id)}>Check parts</button>
@@ -101,6 +106,7 @@ const FileList = ({ refreshKey, onReview }) => {
                 ))}
               </ul>
               <AddToConcert score={score} concerts={concerts} onChange={setConcerts} />
+              <ScoreActions score={score} concerts={concerts} busy={busy} onReopened={reopened} onRemoved={load} />
             </article>
           ))}
         </div>

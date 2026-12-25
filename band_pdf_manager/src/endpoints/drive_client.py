@@ -1,7 +1,7 @@
 """Google Drive helpers. Uses the drive.file scope, so only files this app created are visible."""
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaFileUpload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 PDF_MIME = "application/pdf"
@@ -89,6 +89,31 @@ def upload_file(service, local_path, name, parent_id, app_props, mime=PDF_MIME):
         # MediaFileUpload keeps the file open; on Windows that blocks deleting the job folder
         media.stream().close()
     return created["id"]
+
+
+#give a file the app made new contents, and add to its tags; its id, name and link stay
+def replace_file(service, file_id, local_path, app_props, mime=PDF_MIME):
+    media = MediaFileUpload(local_path, mimetype=mime, resumable=True)
+    try:
+        service.files().update(fileId=file_id, body={"appProperties": app_props}, media_body=media,
+                               fields="id").execute(num_retries=RETRIES)
+    finally:
+        media.stream().close()
+
+
+#write a file's contents to `out`, a file open for writing, a piece at a time
+def download(service, file_id, out):
+    downloader = MediaIoBaseDownload(out, service.files().get_media(fileId=file_id), chunksize=8 * 1024 * 1024)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk(num_retries=RETRIES)
+
+
+#the folders made in a score's folder for instruments with several parts, not in the trash
+def list_instrument_folders(service, job_id):
+    query = ("trashed=false and appProperties has { key='bpm_kind' and value='instrument' } and "
+             f"appProperties has {{ key='bpm_job_id' and value='{job_id}' }}")
+    return _list_all(service, query, "id, name")
 
 
 #what the app made for one concert (its folder, section folders and copies) that is not in the trash
