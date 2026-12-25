@@ -138,6 +138,8 @@ Band PDF Manager/
       Humoreske - Trumpet 1.pdf    a copy; the score's own folder is never shared
 ```
 
+People in a section get all its parts, unless you say which they play. Someone who plays "Trumpet 2" gets a folder of their own beside the section's, `Trumpet 2 Christmas 2026`, shared with everyone who plays it. In a score with a single trumpet part, they get that. If a score has trumpets but no Trumpet 2, the concert page says so.
+
 Sections and concerts are kept in the app's database, along with a record of what was made in Drive. Everything made is also tagged in Drive, so the two can be compared each time a concert is opened:
 
 | What happened | What the app does |

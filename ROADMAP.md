@@ -8,7 +8,7 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - **Instruments come from one data file**, `band_pdf_manager/src/endpoints/instruments.json`, read by the backend (`part_names.py`) and the review screen (`partNames.js`). It lists instrument families with the types in each ("Bass Clarinet" is a bass in the Clarinet family), each instrument's usual key, and which instruments have treble- and bass-clef parts. Parts are named `<instrument> [in <key>] [<clef>] [<number>]`, such as "Horn in E♭" or "Euphonium T.C. 2". The key and clef are shown only where they tell parts of one instrument apart. All parts of an instrument share its Drive folder.
 - Text at the top of a page, top left most of all, counts more than text lower down when choosing a page's instrument. Live Vision answers give each line's position. The recorded test scores predate that, so they fall back to reading order (top of the page first) until they are recorded again.
 - Not yet covered: sections, score order, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
-- **Concerts and sections** (the Concerts tab, `concerts.py`): the librarian makes a concert from saved scores, and lists each section's instruments and email addresses. "Update Drive" copies the parts to a folder per section and shares it with those people.
+- **Concerts and sections** (the Concerts tab, `concerts.py`): the librarian makes a concert from saved scores, and lists each section's instruments and email addresses. "Update Drive" copies the parts to a folder per section and shares it with those people. Someone can be given only the part they play ("Trumpet 2"), in a folder of its own.
 - In Drive, each score is one flat folder: the full score, plus `<score> - <part>.pdf` for each part.
 
 ## 1. Part grouping, more instruments, and part types (UI)
@@ -107,7 +107,6 @@ Reviewing a saved score again then means opening its bookmarked full score from 
 
 Not part of this tool for now. Recorded so the design doesn't rule them out.
 
-- **People and the part each plays:** sections have a list of addresses today, and everyone in one gets all its parts. Naming each person's part ("Trumpet 2") would let them be sent only that.
 - **Your own names:** add an instrument the app doesn't know, and fix a name once so it's right next time.
   - **Custom instruments:** in review, a part name the app doesn't know is offered as a new instrument. Once confirmed, it's recognised from then on.
   - **Learn from corrections:** when the librarian renames an OCR result (for example "Trpt" → "Trumpet"), the app stores that alias. Future scans then get it right.

@@ -147,12 +147,14 @@ def fail_unfinished_jobs(message):
 # Sections and concerts
 
 def _section(snap):
-    return db._from_store({"id": snap.id, **snap.to_dict()}, db.SECTION_JSON) if snap.exists else None
+    # players came after the first sections were made
+    return db._from_store({"id": snap.id, "players": "{}", **snap.to_dict()}, db.SECTION_JSON) if snap.exists else None
 
 
-def create_section(auth0_sub, name, instruments, emails):
+def create_section(auth0_sub, name, instruments, emails, players=None):
     section_id = uuid.uuid4().hex
-    _col("sections").document(section_id).create(db._new_section(auth0_sub, name, instruments, emails))
+    _col("sections").document(section_id).create(
+        db._new_section(auth0_sub, name, instruments, emails, players))
     return section_id
 
 

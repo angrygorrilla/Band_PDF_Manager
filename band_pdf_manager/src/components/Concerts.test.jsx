@@ -21,12 +21,12 @@ const planOf = (extra = {}, section = {}) => ({
   missing: [], unassigned: [], rename: false, remove_folders: [],
   scores: [{ job_id: "j1", title: "Sleigh Ride", in_drive: true }],
   sections: [{ id: "s1", name: "Trumpets", empty: false, folder_url: null, copied: [], to_copy: ["Sleigh Ride - Trumpet 1.pdf"],
-               to_remove: [], people: [{ email: "ann@x.org", has_access: false }], to_unshare: [], ...section }],
+               to_remove: [], people: [{ email: "ann@x.org", has_access: false }], to_unshare: [], no_part: [], ...section }],
   ...extra,
 });
-const SECTION = { id: "s1", name: "Trumpets", instruments: ["Trumpet"], emails: ["ann@x.org"] };
+const SECTION = { id: "s1", name: "Trumpets", instruments: ["Trumpet"], emails: ["ann@x.org"], players: {}, chairs: [] };
 
-let concert, plan, routes;
+let concert, plan, routes, section;
 const sent = (method) => api.json.mock.calls.filter(([, o]) => o?.method === method).map(([path, o]) => [path, o.body]);
 const button = (name) => screen.getByRole("button", { name });
 const press = (name) => fireEvent.click(button(name));
@@ -34,13 +34,14 @@ const press = (name) => fireEvent.click(button(name));
 beforeEach(() => {
   concert = concertOf();
   plan = planOf();
+  section = SECTION;
   routes = {};
   api.json.mockImplementation(async (path, { method = "GET", body } = {}) => {
     const route = routes[`${method} ${path}`];
     if (route) return route(body);
     if (method === "GET") {
       if (path === "/concerts") return [concert];
-      if (path === "/sections") return [SECTION];
+      if (path === "/sections") return [section];
       if (path === "/files") return SCORES;
       if (path === "/concerts/c1") return { ...concert, plan: concert.busy ? null : plan };
       if (path === "/concert-folders") return [];
@@ -87,9 +88,10 @@ describe("Concerts", () => {
     expect(within(form).getByLabelText("Horn").checked).toBe(true);
     fireEvent.click(within(form).getByLabelText("Kazoo")); // from the librarian's own scores
     fireEvent.change(within(form).getByLabelText(/Email addresses/), { target: { value: "h@x.org, i@x.org" } });
+    fireEvent.change(within(form).getByLabelText("i@x.org"), { target: { value: "Horn 1, Horn 2" } });
     press("Save section");
     await waitFor(() => expect(sent("POST")).toEqual(
-      [["/sections", { name: "Horns", instruments: ["Horn", "Kazoo"], emails: "h@x.org, i@x.org" }]]));
+      [["/sections", { name: "Horns", instruments: ["Horn", "Kazoo"], emails: "h@x.org, i@x.org", players: { "i@x.org": ["Horn 1", " Horn 2"] } }]]));
     expect(await screen.findByRole("button", { name: "Add a section" })).toBeTruthy();
   });
 
@@ -173,6 +175,16 @@ describe("ConcertDetail", () => {
     await waitFor(() => expect(sent("POST")).toEqual(
       [["/concerts/c1/resolve", { choices: { f1: "recreate", f2: "drop" } }]]));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Missing from your Drive" })).toBeNull());
+  });
+
+  it("shows a player's own part under their section, and can leave it out", async () => {
+    section = { ...SECTION, players: { "ann@x.org": ["Trumpet 4"] }, chairs: [{ id: "s1-a", name: "Trumpet 4", emails: ["ann@x.org"] }] };
+    plan = planOf();
+    plan.sections.push({ ...plan.sections[0], id: "s1-a", name: "Trumpet 4", empty: true, to_copy: [], no_part: ["Sleigh Ride"] });
+    await openConcert();
+    expect(await screen.findByText(/No Trumpet 4 part in Sleigh Ride/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/^Trumpet 4/));
+    await waitFor(() => expect(sent("PUT")).toEqual([["/concerts/c1", { skip_sections: ["s1-a"] }]]));
   });
 
   it("lists what did not work", async () => {

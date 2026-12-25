@@ -116,6 +116,25 @@ button.danger {
   margin-top: 0.25rem;
 }
 
+.concert .problem {
+  color: var(--danger);
+}
+
+.player {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  margin: 0.4rem 0;
+  overflow-wrap: anywhere;
+}
+
+/* a part some players get on its own, under its section */
+.chair {
+  margin: 0.75rem 0 0 1.5rem;
+}
+
 .concerts fieldset,
 .missing fieldset {
   margin: 0;
