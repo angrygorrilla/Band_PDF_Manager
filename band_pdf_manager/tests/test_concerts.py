@@ -310,6 +310,101 @@ class SyncTests(ConcertTestCase):
         self.assertEqual(self.left_to_do(concert_id), [])
 
 
+class PlayerPartTests(ConcertTestCase):
+    """People who get only the part they play."""
+
+    def trumpets(self, players, emails="ann@x.org, bob@x.org, cat@x.org", status=201, **extra):
+        return self.call("post", "/sections", {"name": "Trumpets", "instruments": ["Trumpet"], "emails": emails,
+                                               "players": players, **extra}, status)
+
+    def test_a_player_gets_a_folder_with_only_their_part(self):
+        section = self.trumpets({"ann@x.org": ["trumpet 1"], "bob@x.org": ["Trumpet 2"]})
+        self.assertEqual(section["players"], {"ann@x.org": ["Trumpet 1"], "bob@x.org": ["Trumpet 2"]})
+        concert_id = self.concert(self.sleigh, self.carol)
+        self.sync(concert_id, notify=True)
+        tree = self.drive.tree()
+        # Carol has one trumpet part, so everyone plays it
+        self.assertEqual(tree["Trumpet 1 Christmas 2026"], ["Carol - Trumpet.pdf", "Sleigh Ride - Trumpet 1.pdf"])
+        self.assertEqual(tree["Trumpet 2 Christmas 2026"], ["Carol - Trumpet.pdf", "Sleigh Ride - Trumpet 2.pdf"])
+        self.assertEqual(len(tree["Trumpets Christmas 2026"]), 3)
+        self.assertEqual(self.drive.readers("Trumpets Christmas 2026"), ["cat@x.org"])
+        self.assertEqual(self.drive.readers("Trumpet 1 Christmas 2026"), ["ann@x.org"])
+        self.assertEqual(len(self.drive.emails), 3)
+        self.assertEqual(self.left_to_do(concert_id), [])
+
+    def test_changing_a_player_moves_their_access(self):
+        section = self.trumpets({})
+        concert_id = self.concert(self.sleigh)
+        self.sync(concert_id)
+        body = {k: section[k] for k in ("name", "instruments", "emails")}
+        self.call("put", f"/sections/{section['id']}", {**body, "players": {"ann@x.org": ["Trumpet 1"]}})
+        self.sync(concert_id)
+        self.assertEqual(self.drive.readers("Trumpets Christmas 2026"), ["bob@x.org", "cat@x.org"])
+        self.assertEqual(self.drive.readers("Trumpet 1 Christmas 2026"), ["ann@x.org"])
+        self.call("put", f"/sections/{section['id']}", {**body, "players": {"ann@x.org": ["Trumpet 2"]}})
+        old = self.drive.named("Trumpet 1 Christmas 2026")
+        self.sync(concert_id)
+        self.assertIsNone(self.drive.named("Trumpet 1 Christmas 2026"))
+        self.assertEqual([p["role"] for p in old["permissions"]], ["owner"])
+        self.assertEqual(self.drive.readers("Trumpet 2 Christmas 2026"), ["ann@x.org"])
+
+    def test_the_librarian_is_told_when_a_score_lacks_the_part(self):
+        self.trumpets({"ann@x.org": ["Trumpet 3"]})
+        chair = self.plan(self.concert(self.sleigh, self.carol))["sections"][1]
+        self.assertEqual((chair["name"], chair["no_part"], chair["to_copy"]), ("Trumpet 3", ["Sleigh Ride"], ["Carol - Trumpet.pdf"]))
+
+    def test_a_chair_deleted_in_drive_can_be_dropped_and_its_section_switched_off(self):
+        section = self.trumpets({"ann@x.org": ["Trumpet 1"]})
+        concert_id = self.concert(self.sleigh)
+        self.sync(concert_id)
+        self.drive.named("Trumpet 1 Christmas 2026")["trashed"] = True
+        [missing] = self.plan(concert_id)["missing"]
+        self.call("post", f"/concerts/{concert_id}/resolve", {"choices": {missing["key"]: "drop"}})
+        self.assertEqual(self.call("get", "/concerts")[0]["skip_sections"], [section["chairs"][0]["id"]])
+        self.assertEqual(self.left_to_do(concert_id), [])
+        self.call("put", f"/concerts/{concert_id}", {"skip_sections": [section["id"]]})
+        self.assertEqual(self.plan(concert_id)["sections"], [])  # its chairs go with it
+
+    def test_a_run_cut_short_and_a_restored_concert_keep_chairs(self):
+        self.trumpets({"ann@x.org": ["Trumpet 1"]})
+        concert_id = self.concert(self.sleigh)
+        self.sync(concert_id)
+        self.call("delete", f"/concerts/{concert_id}?drive=keep")
+        self.call("post", f"/concert-folders/{concert_id}", {}, 201)
+        self.assertEqual(self.left_to_do(concert_id), [])
+        self.drive.writes.clear()
+        self.sync(concert_id)
+        self.assertEqual(self.drive.writes, [])
+
+    def test_players_are_checked(self):
+        self.assertEqual(self.trumpets({"ann@x.org": ["Tuba"]}, status=400)["code"], "bad_part")
+        self.assertEqual(self.trumpets({"ann@x.org": [f"Trumpet {n}" for n in range(1, 12)]}, status=400)["code"], "too_many_parts")
+        section = self.trumpets({"gone@x.org": ["Trumpet 1"], "ANN@x.org": ["trumpet 1", "Trumpet 1", " "], "bob@x.org": []})
+        self.assertEqual(section["players"], {"ann@x.org": ["Trumpet 1"]})
+
+    def test_which_part_is_whose(self):
+        for chair, part, expected in [
+            ("Trumpet 1", "Trumpet 1", True), ("Trumpet 1", "Trumpet 2", False), ("Trumpet 1", "Trumpet", True),
+            ("Trumpet", "Trumpet 2", True), ("Trombone 2", "Trombone 1 & 2", True), ("Trombone 3", "Trombone 1 & 2", False),
+            ("Clarinet Solo", "Clarinet solo", True), ("Clarinet Solo", "Clarinet 1", False),
+            ("Trumpet 1", "Trumpet 11", False), ("Euphonium T.C.", "Euphonium B.C.", False),
+            ("Euphonium T.C.", "Euphonium", True), ("Horn in F 1", "Horn 1", True), ("Horn in F 1", "Horn in E♭ 1", False)]:
+            self.assertEqual(concerts.plays(chair, part), expected, (chair, part))
+        self.assertEqual([concerts.tidy_part(p) for p in ("trumpet 2", "french horn in f 1", "euphonium t.c.", "FULL score", "Kazoo 1")],
+                         ["Trumpet 2", "Horn in F 1", "Euphonium T.C.", "Full score", "Kazoo 1"])
+
+    def test_a_section_made_before_players_existed(self):
+        import sqlite3
+        if db.STORE != "sqlite":
+            self.skipTest("SQLite only")
+        self.section()
+        conn = sqlite3.connect(db.DB_PATH)
+        conn.execute("ALTER TABLE sections DROP COLUMN players")
+        conn.commit()
+        conn.close()
+        self.assertEqual(self.call("get", "/sections")[0]["players"], {})
+
+
 class MissingInDriveTests(ConcertTestCase):
     def setUp(self):
         super().setUp()

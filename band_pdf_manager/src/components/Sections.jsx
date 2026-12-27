@@ -1,22 +1,26 @@
 import { useState } from "react";
 import { useApi } from "../useApi";
 import { INSTRUMENT_NAMES } from "../folderMatch";
-import { FULL_SCORE, partInstrument, suggestInstruments } from "../sectionModel";
+import { FULL_SCORE, emailsIn, partInstrument, suggestInstruments } from "../sectionModel";
 import Confirm from "./Confirm";
 
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // The form for a new section, or for changing one. Its instruments are filled in from its name until the
-// librarian changes them. found: the instruments the librarian's scores have parts for.
-const SectionForm = ({ section, found, onSaved, onCancel }) => {
+// librarian changes them. found: the instruments the librarian's scores have parts for; partNames: those parts.
+const SectionForm = ({ section, found, partNames, onSaved, onCancel }) => {
   const api = useApi();
   const [name, setName] = useState(section?.name ?? "");
   const [chosen, setChosen] = useState(section?.instruments ?? null); // null: follow the name
   const [other, setOther] = useState("");
   const [emails, setEmails] = useState(section?.emails.join("\n") ?? "");
+  // what each person plays, as typed: { email: "Trumpet 1, Cornet" }; nothing means all the section's parts
+  const [players, setPlayers] = useState(
+    Object.fromEntries(Object.entries(section?.players ?? {}).map(([email, parts]) => [email, parts.join(", ")])));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
+  const people = emailsIn(emails);
   const instruments = chosen ?? suggestInstruments(name);
   const options = [...new Set([...instruments, ...found, FULL_SCORE])];
   const toggle = (instrument) => setChosen(
@@ -33,7 +37,10 @@ const SectionForm = ({ section, found, onSaved, onCancel }) => {
     setError(null);
     try {
       onSaved(await api.json(section ? `/sections/${section.id}` : "/sections", {
-        method: section ? "PUT" : "POST", body: { name, instruments, emails },
+        method: section ? "PUT" : "POST", body: {
+          name, instruments, emails,
+          players: Object.fromEntries(people.filter((e) => players[e]?.trim()).map((e) => [e, players[e].split(",")])),
+        },
       }));
     } catch (err) {
       setError(err.message);
@@ -71,6 +78,22 @@ const SectionForm = ({ section, found, onSaved, onCancel }) => {
                   onChange={(e) => setEmails(e.target.value)} />
         <span className="hint">One per line, or paste a list with commas. Nobody is contacted until you update a concert.</span>
       </label>
+      {people.length > 0 && (
+        <details open={Object.keys(section?.players ?? {}).length > 0}>
+          <summary>Send someone only their own part</summary>
+          <p className="hint">Leave a box empty to send that person all the section's parts. For two parts, put a comma between them.</p>
+          <datalist id="section-parts">
+            {partNames.filter((p) => instruments.includes(partInstrument(p))).map((p) => <option key={p} value={p} />)}
+          </datalist>
+          {people.map((email) => (
+            <label key={email} className="player">
+              <span>{email}</span>
+              <input list="section-parts" placeholder="All parts" value={players[email] ?? ""}
+                     onChange={(e) => setPlayers({ ...players, [email]: e.target.value })} />
+            </label>
+          ))}
+        </details>
+      )}
       {error && <p role="alert">{error}</p>}
       <div className="row">
         <button type="submit" className="primary" disabled={busy || !name.trim()}>Save section</button>
@@ -86,6 +109,7 @@ const Sections = ({ sections, scores, onChange }) => {
   const [editing, setEditing] = useState(null); // a section's id, "new", or null
   const [error, setError] = useState(null);
   const found = [...new Set(scores.flatMap((s) => s.parts.map((p) => partInstrument(p.instrument ?? p.name))))].sort();
+  const partNames = [...new Set(scores.flatMap((s) => s.parts.map((p) => p.instrument).filter(Boolean)))].sort();
 
   const saved = () => {
     setEditing(null);
@@ -110,12 +134,16 @@ const Sections = ({ sections, scores, onChange }) => {
         {sections.map((section) => (
           <li key={section.id}>
             {editing === section.id ? (
-              <SectionForm section={section} found={found} onSaved={saved} onCancel={() => setEditing(null)} />
+              <SectionForm section={section} found={found} partNames={partNames} onSaved={saved} onCancel={() => setEditing(null)} />
             ) : (
               <div className="score">
                 <h3>{section.name} <span className="hint">· {count(section.emails.length, "address", "addresses")}</span></h3>
                 <p className="hint">{section.instruments.join(", ")}</p>
-                {section.emails.length > 0 && <p className="emails">{section.emails.join(", ")}</p>}
+                {section.emails.length > 0 && (
+                  <p className="emails">
+                    {section.emails.map((e) => (section.players[e] ? `${e} (${section.players[e].join(", ")})` : e)).join(", ")}
+                  </p>
+                )}
                 <div className="row">
                   <button type="button" className="small" aria-label={`Change ${section.name}`}
                           onClick={() => setEditing(section.id)}>Change</button>
@@ -129,7 +157,7 @@ const Sections = ({ sections, scores, onChange }) => {
         ))}
       </ul>
       {editing === "new"
-        ? <SectionForm found={found} onSaved={saved} onCancel={() => setEditing(null)} />
+        ? <SectionForm found={found} partNames={partNames} onSaved={saved} onCancel={() => setEditing(null)} />
         : <button type="button" onClick={() => setEditing("new")}>Add a section</button>}
     </section>
   );
