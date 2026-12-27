@@ -50,11 +50,16 @@ def list_job_files(service):
     query = ("trashed=false and ("
              "appProperties has { key='bpm_kind' and value='score' } or "
              "appProperties has { key='bpm_kind' and value='part' })")
+    return _list_all(service, query, "id, name, webViewLink, appProperties")
+
+
+#every file matching the query, however many pages of results it takes
+def _list_all(service, query, fields, page_size=1000):
     files, page_token = [], None
     while True:
         page = service.files().list(
-            q=query, spaces="drive", pageSize=1000, pageToken=page_token,
-            fields="nextPageToken, files(id, name, webViewLink, appProperties)",
+            q=query, spaces="drive", pageSize=page_size, pageToken=page_token,
+            fields=f"nextPageToken, files({fields})",
         ).execute(num_retries=RETRIES)
         files.extend(page.get("files", []))
         page_token = page.get("nextPageToken")
@@ -84,3 +89,60 @@ def upload_file(service, local_path, name, parent_id, app_props, mime=PDF_MIME):
         # MediaFileUpload keeps the file open; on Windows that blocks deleting the job folder
         media.stream().close()
     return created["id"]
+
+
+#what the app made for one concert (its folder, section folders and copies) that is not in the trash
+def list_concert_files(service, concert_id):
+    query = f"trashed=false and appProperties has {{ key='bpm_concert_id' and value='{concert_id}' }}"
+    return _list_all(service, query, "id, name, appProperties, permissions(id, emailAddress, role)")
+
+
+#the folder of every concert the app has made that is not in the trash
+def list_concert_folders(service):
+    query = "trashed=false and appProperties has { key='bpm_kind' and value='concert' }"
+    return _list_all(service, query, "id, name, webViewLink, appProperties")
+
+
+#copy a file the app made into parent_id; returns the copy's id. app_props replace the original's
+def copy_file(service, file_id, name, parent_id, app_props):
+    return service.files().copy(
+        fileId=file_id, body={"name": name, "parents": [parent_id], "appProperties": app_props}, fields="id",
+    ).execute(num_retries=RETRIES)["id"]
+
+
+def rename(service, file_id, name):
+    service.files().update(fileId=file_id, body={"name": name}, fields="id").execute(num_retries=RETRIES)
+
+
+#move a file or folder (and all in it) to the trash; one that is already gone is fine
+def trash(service, file_id):
+    try:
+        service.files().update(fileId=file_id, body={"trashed": True}, fields="id").execute(num_retries=RETRIES)
+    except HttpError as error:
+        if error.resp.status != 404:
+            raise
+
+
+#let someone view a folder; Google emails them a link if notify. Returns the permission's id
+def share(service, file_id, email, notify, message=None):
+    options = {"sendNotificationEmail": notify}
+    if notify and message:
+        options["emailMessage"] = message
+    return service.permissions().create(
+        fileId=file_id, body={"type": "user", "role": "reader", "emailAddress": email}, fields="id", **options,
+    ).execute(num_retries=RETRIES)["id"]
+
+
+#take a permission away; one that is already gone is fine
+def unshare(service, file_id, permission_id):
+    try:
+        service.permissions().delete(fileId=file_id, permissionId=permission_id).execute(num_retries=RETRIES)
+    except HttpError as error:
+        if error.resp.status != 404:
+            raise
+
+
+#Google's short reasons for refusing a request, eg. {"storageQuotaExceeded"}
+def error_reasons(error):
+    details = error.error_details if isinstance(error.error_details, list) else []
+    return {d.get("reason") for d in details if isinstance(d, dict)}

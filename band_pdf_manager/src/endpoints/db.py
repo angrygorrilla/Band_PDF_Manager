@@ -209,6 +209,172 @@ def fail_unfinished_jobs(message):
         return cur.rowcount
 
 
+# ---- sections and concerts (concerts.py) ----
+
+SCHEMA += """
+-- a section of the band ("Trumpets"): the instruments it plays and who gets its music (both JSON lists)
+CREATE TABLE IF NOT EXISTS sections (
+    id          TEXT PRIMARY KEY,
+    auth0_sub   TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    instruments TEXT NOT NULL,
+    emails      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sections_by_user ON sections (auth0_sub);
+
+-- a concert: the scores in it, and what the app last made for it in Drive; status goes
+--   draft -> queued -> working -> done or error, and round again each time Drive is updated
+CREATE TABLE IF NOT EXISTS concerts (
+    id             TEXT PRIMARY KEY,
+    auth0_sub      TEXT NOT NULL,
+    name           TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    score_ids      TEXT NOT NULL, -- JSON: job ids, in the order they were added
+    skip_sections  TEXT NOT NULL, -- JSON: ids of the sections this concert is not for
+    dropped        TEXT NOT NULL, -- JSON: [section id, Drive id of the part] left out on purpose
+    made           TEXT NOT NULL, -- JSON: the folders, copies and permissions in Drive (see concerts.py)
+    task           TEXT,          -- JSON: what the worker is to do
+    problems       TEXT NOT NULL, -- JSON: what did not work in the last update
+    error          TEXT,
+    progress_done  INTEGER,
+    progress_total INTEGER,
+    synced_at      TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS concerts_by_user ON concerts (auth0_sub);
+"""
+
+# concerts the worker is (or should be) busy with; they cannot be changed until it has finished
+BUSY_CONCERT = ("queued", "working")
+IDLE_CONCERT = ("draft", "done", "error")
+CONCERT_JSON = ("score_ids", "skip_sections", "dropped", "made", "task", "problems")
+SECTION_JSON = ("instruments", "emails")
+NEW_CONCERT = {"status": "draft", "score_ids": [], "skip_sections": [], "dropped": [], "made": {}, "task": None,
+               "problems": [], "error": None, "progress_done": None, "progress_total": None, "synced_at": None}
+CONCERT_FIELDS = {"name", *NEW_CONCERT}
+SECTION_FIELDS = {"name", "instruments", "emails"}
+
+
+def _to_store(fields, allowed, json_fields):
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"unknown fields {sorted(unknown)}")
+    return {k: json.dumps(v) if k in json_fields and v is not None else v for k, v in fields.items()}
+
+
+def _from_store(row, json_fields):
+    if row is None:
+        return None
+    return {k: json.loads(v) if k in json_fields and v is not None else v for k, v in dict(row).items()}
+
+
+#the stored values of a new section or concert, without its id
+def _new_section(auth0_sub, name, instruments, emails):
+    now = _now()
+    return {"auth0_sub": auth0_sub, "created_at": now, "updated_at": now, **_to_store(
+        {"name": name, "instruments": instruments, "emails": emails}, SECTION_FIELDS, SECTION_JSON)}
+
+
+def _new_concert(auth0_sub, name, fields):
+    now = _now()
+    return {"auth0_sub": auth0_sub, "created_at": now, "updated_at": now,
+            **_to_store({**NEW_CONCERT, "name": name, **fields}, CONCERT_FIELDS, CONCERT_JSON)}
+
+
+def _by_name(rows):
+    return sorted(rows, key=lambda r: r["name"].lower())
+
+
+def _insert(table, values):
+    with closing(_connect()) as conn, conn:
+        conn.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})",
+                     tuple(values.values()))
+
+
+def create_section(auth0_sub, name, instruments, emails):
+    section_id = uuid.uuid4().hex
+    _insert("sections", {"id": section_id, **_new_section(auth0_sub, name, instruments, emails)})
+    return section_id
+
+
+def get_section(section_id):
+    with closing(_connect()) as conn:
+        return _from_store(conn.execute("SELECT * FROM sections WHERE id = ?", (section_id,)).fetchone(), SECTION_JSON)
+
+
+def list_sections(auth0_sub):
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT * FROM sections WHERE auth0_sub = ?", (auth0_sub,)).fetchall()
+        return _by_name([_from_store(r, SECTION_JSON) for r in rows])
+
+
+def update_section(section_id, **fields):
+    values = {**_to_store(fields, SECTION_FIELDS, SECTION_JSON), "updated_at": _now()}
+    with closing(_connect()) as conn, conn:
+        conn.execute(f"UPDATE sections SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                     (*values.values(), section_id))
+
+
+def delete_section(section_id):
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM sections WHERE id = ?", (section_id,))
+
+
+#concert_id is given only to bring back a concert found in Drive; it raises if that concert already exists
+def create_concert(auth0_sub, name, concert_id=None, **fields):
+    concert_id = concert_id or uuid.uuid4().hex
+    _insert("concerts", {"id": concert_id, **_new_concert(auth0_sub, name, fields)})
+    return concert_id
+
+
+def get_concert(concert_id):
+    with closing(_connect()) as conn:
+        return _from_store(conn.execute("SELECT * FROM concerts WHERE id = ?", (concert_id,)).fetchone(), CONCERT_JSON)
+
+
+#newest first
+def list_concerts(auth0_sub):
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT * FROM concerts WHERE auth0_sub = ? ORDER BY created_at DESC",
+                            (auth0_sub,)).fetchall()
+        return [_from_store(r, CONCERT_JSON) for r in rows]
+
+
+#change a concert if its status is one of from_statuses; returns True if it changed
+def update_concert(concert_id, from_statuses, **fields):
+    values = {**_to_store(fields, CONCERT_FIELDS, CONCERT_JSON), "updated_at": _now()}
+    with closing(_connect()) as conn, conn:
+        cur = conn.execute(
+            f"UPDATE concerts SET {', '.join(f'{k} = ?' for k in values)} "
+            f"WHERE id = ? AND status IN ({', '.join('?' for _ in from_statuses)})",
+            (*values.values(), concert_id, *from_statuses))
+        return cur.rowcount == 1
+
+
+#delete a concert if its status is one of from_statuses; returns True if it was deleted
+def delete_concert(concert_id, from_statuses):
+    with closing(_connect()) as conn, conn:
+        cur = conn.execute(f"DELETE FROM concerts WHERE id = ? AND status IN ({', '.join('?' for _ in from_statuses)})",
+                           (concert_id, *from_statuses))
+        return cur.rowcount == 1
+
+
+#[(id, updated_at)] of every user's concerts the worker is (or should be) busy with
+def busy_concerts():
+    with closing(_connect()) as conn:
+        rows = conn.execute(f"SELECT id, updated_at FROM concerts WHERE status IN ({', '.join('?' for _ in BUSY_CONCERT)})",
+                            BUSY_CONCERT).fetchall()
+        return [(r["id"], r["updated_at"]) for r in rows]
+
+
+CONCERT_FUNCTIONS = ("create_section", "get_section", "list_sections", "update_section", "delete_section",
+                     "create_concert", "get_concert", "list_concerts", "update_concert", "delete_concert",
+                     "busy_concerts")
+
+
 def vision_pages_used(month):
     with closing(_connect()) as conn:
         row = conn.execute("SELECT pages FROM vision_usage WHERE month = ?", (month,)).fetchone()
@@ -255,4 +421,4 @@ if STORE not in STORES:
 if STORE == "firestore":
     import db_firestore
 
-    globals().update({name: getattr(db_firestore, name) for name in PUBLIC_FUNCTIONS})
+    globals().update({name: getattr(db_firestore, name) for name in PUBLIC_FUNCTIONS + CONCERT_FUNCTIONS})

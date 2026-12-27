@@ -12,6 +12,7 @@ from flask_cors import CORS
 from google.auth.exceptions import RefreshError
 from werkzeug.exceptions import RequestEntityTooLarge
 
+import concerts
 import db
 import drive_client
 import google_auth
@@ -29,9 +30,10 @@ log = logging.getLogger(__name__)
 SCORE_NAME = job_files.SCORE_NAME
 PAGES_DIR = job_files.PAGES_DIR
 
-# the worker's two kinds of task
+# the worker's kinds of task: two for a score, and one for a concert
 READ = "read"  # OCR the score and propose a split, then wait for the librarian
 SAVE = "save"  # split the score as the librarian approved and upload it to Drive
+CONCERT = "concert"  # bring a concert's folders in Drive up to date (concerts.py); its id is the concert's
 
 # a job still being worked on after this was stopped part way (a lost task, or a stopped server): it fails
 STUCK_AFTER = timedelta(hours=1)
@@ -58,7 +60,7 @@ register_auth_error_handler(app)
 app.register_blueprint(google_bp)
 
 #setup queue for simple multithreading - could eventually be switched to celery
-#items are (READ or SAVE, job_id)
+#items are (READ, SAVE or CONCERT, id)
 data_queue = Queue()
 cleanup_stop = threading.Event()
 
@@ -92,18 +94,6 @@ def part_name(title, name):
 
 class JobError(Exception):
     """A failure with a message that is safe and useful to show the user."""
-
-
-DRIVE_REVOKED_MESSAGE = "Google Drive access has expired or was removed. Connect Drive again."
-
-
-#Google refuses the refresh token when the user revoked access, or (in Testing mode) after 7 days;
-#forget the account so the app asks them to connect again. Returns True if that happened.
-def disconnect_if_revoked(error, auth0_sub):
-    if isinstance(error, RefreshError) and "invalid_grant" in str(error):
-        db.delete_google_account(auth0_sub)
-        return True
-    return False
 
 
 #OCR the score and save a small image of each page; returns the text found on each page
@@ -157,8 +147,8 @@ def upload_to_drive(job, pdf_path, parts, folders):
                                      {"bpm_kind": "part", "bpm_job_id": job["id"], "bpm_instrument": name})
         return folder_id
     except RefreshError as e:
-        if disconnect_if_revoked(e, job["auth0_sub"]):
-            raise JobError(DRIVE_REVOKED_MESSAGE + " Then upload the PDF again.")
+        if google_auth.disconnect_if_revoked(e, job["auth0_sub"]):
+            raise JobError(google_auth.DRIVE_REVOKED_MESSAGE + " Then upload the PDF again.")
         raise
 
 
@@ -214,6 +204,9 @@ TASKS = {READ: read_job, SAVE: save_job}
 #run one task; never raises, so one bad pdf can't stop the worker
 #the job folder is kept while the job waits for review, and deleted once it is saved or has failed
 def run_task(kind, job_id):
+    if kind == CONCERT:
+        concerts.run_task(job_id)
+        return
     job = db.get_job(job_id)
     if job is None:
         log.warning("job %s vanished before it ran", job_id)
@@ -246,6 +239,10 @@ def enqueue(kind, job_id):
         task_queue.create(kind, job_id)
     else:
         data_queue.put((kind, job_id))
+
+
+app.register_blueprint(concerts.concerts_bp)
+concerts.enqueue = lambda concert_id: enqueue(CONCERT, concert_id)
 
 
 #simple queue for now; each item is (kind, job_id)
@@ -291,6 +288,8 @@ def clean_up_work():
             files.delete(job_id)
             log.info("job %s: the PDF never arrived", job_id)
 
+    concerts.fail_stuck(stuck_cutoff)
+
     # list the files before asking which jobs need them: an upload creates its job before its files,
     # so files saved after the listing are never deleted by mistake
     with_files = files.job_ids()
@@ -322,6 +321,7 @@ def recover_jobs():
     failed = db.fail_unfinished_jobs("The server restarted before this job finished. Upload the PDF again.")
     if failed:
         log.warning("marked %d unfinished job(s) as failed after restart", failed)
+    concerts.fail_stuck()
     clean_up_work()
 
 
@@ -387,8 +387,8 @@ def list_files():
     try:
         files = drive_client.list_job_files(drive_client.build_service(creds))
     except Exception as e:
-        if disconnect_if_revoked(e, g.auth0_sub):
-            return jsonify({"code": "drive_not_connected", "description": DRIVE_REVOKED_MESSAGE}), 409
+        if google_auth.disconnect_if_revoked(e, g.auth0_sub):
+            return jsonify({"code": "drive_not_connected", "description": google_auth.DRIVE_REVOKED_MESSAGE}), 409
         log.exception("listing Drive files failed")
         return jsonify({"code": "drive_error", "description": "Could not read your Google Drive. Try again."}), 502
 
@@ -602,7 +602,7 @@ def run_cloud_task(kind):
     if not task_queue.caller_allowed(request.headers.get("Authorization")):
         return jsonify({"code": "forbidden", "description": "Only Cloud Tasks may run tasks"}), 403
     job_id = (request.get_json(silent=True) or {}).get("job_id")
-    if kind not in TASKS or not isinstance(job_id, str):
+    if kind not in (*TASKS, CONCERT) or not isinstance(job_id, str):
         return jsonify({"code": "bad_task", "description": "Unknown task"}), 400
     run_task(kind, job_id)
     return jsonify({"kind": kind, "job_id": job_id})

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import App from "./App";
 
 const auth = vi.hoisted(() => ({ isAuthenticated: false, isLoading: false, user: null }));
@@ -12,6 +12,7 @@ vi.mock("@auth0/auth0-react", () => ({
 vi.mock("./components/ConnectDriveButton", () => ({ default: () => <p>drive button</p> }));
 vi.mock("./components/SingleFileUploader", () => ({ default: () => <p>uploader</p> }));
 vi.mock("./components/FileList", () => ({ default: () => <p>file list</p> }));
+vi.mock("./components/Concerts", () => ({ default: () => <p>concerts</p> }));
 
 describe("App", () => {
   afterEach(() => {
@@ -47,6 +48,17 @@ describe("App", () => {
     expect(screen.getByRole("region", { name: /^2 ?Upload a full score$/ }).textContent).toMatch(/uploader/);
     expect(screen.getByText("file list")).toBeTruthy();
     expect(screen.getByText(/How it works, and what it puts in your Drive/).closest("details").open).toBe(false);
+  });
+
+  it("switches between scores and concerts", () => {
+    Object.assign(auth, { isAuthenticated: true, user: { name: "A Librarian" } });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Concerts" }));
+    expect(screen.getByText("concerts")).toBeTruthy();
+    expect(screen.queryByText("file list")).toBeNull();
+    expect(screen.getByRole("button", { name: "Concerts" }).getAttribute("aria-current")).toBe("page");
+    fireEvent.click(screen.getByRole("button", { name: "Scores" }));
+    expect(screen.getByText("file list")).toBeTruthy();
   });
 
   it("explains a login the allow list refused", () => {

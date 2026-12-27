@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useAuth0 } from "@auth0/auth0-react";
 import { useApi } from "../useApi";
 import { partLabel } from "../partLabel";
+import AddToConcert from "./AddToConcert";
 
 const formatDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
 
@@ -13,13 +14,18 @@ const FileList = ({ refreshKey, onReview }) => {
   const api = useApi();
   const [scores, setScores] = useState(null); // null until the first load finishes
   const [waiting, setWaiting] = useState([]); // jobs in review
+  const [concerts, setConcerts] = useState([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setMessage(null);
-    const [jobs, files] = await Promise.allSettled([api.json("/jobs"), api.json("/files")]);
+    const [jobs, files, allConcerts] = await Promise.allSettled([
+      api.json("/jobs"), api.json("/files"), api.json("/concerts"),
+    ]);
+    if (allConcerts.status === "fulfilled") setConcerts(allConcerts.value);
+    else console.error("Could not load concerts", allConcerts.reason);
     if (jobs.status === "fulfilled") {
       setWaiting(jobs.value.filter((job) => job.status === "review"));
     } else {
@@ -94,6 +100,7 @@ const FileList = ({ refreshKey, onReview }) => {
                   </li>
                 ))}
               </ul>
+              <AddToConcert score={score} concerts={concerts} onChange={setConcerts} />
             </article>
           ))}
         </div>

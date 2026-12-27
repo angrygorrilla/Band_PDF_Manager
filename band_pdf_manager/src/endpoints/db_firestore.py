@@ -5,6 +5,8 @@ the ones here. Documents mirror db.py's tables:
 - google_accounts/<auth0_sub>
 - jobs/<job id>: proposed_split and final_split are JSON text, as in SQLite (Firestore cannot hold the
   nested lists a split has)
+- sections/<section id> and concerts/<concert id>: lists and records inside them are JSON text, as in SQLite.
+  Their queries filter on one field and sort here, so they need no composite index
 - vision_usage/<"2026-12">
 
 Times are ISO-8601 text in UTC, as in SQLite, so they sort the same way. The queries need two composite
@@ -140,6 +142,89 @@ def fail_unfinished_jobs(message):
 
         failed += fail(client().transaction())
     return failed
+
+
+# Sections and concerts
+
+def _section(snap):
+    return db._from_store({"id": snap.id, **snap.to_dict()}, db.SECTION_JSON) if snap.exists else None
+
+
+def create_section(auth0_sub, name, instruments, emails):
+    section_id = uuid.uuid4().hex
+    _col("sections").document(section_id).create(db._new_section(auth0_sub, name, instruments, emails))
+    return section_id
+
+
+def get_section(section_id):
+    return _section(_col("sections").document(section_id).get())
+
+
+def list_sections(auth0_sub):
+    query = _col("sections").where(filter=FieldFilter("auth0_sub", "==", auth0_sub))
+    return db._by_name([_section(snap) for snap in query.stream()])
+
+
+def update_section(section_id, **fields):
+    from google.api_core.exceptions import NotFound
+    values = {**db._to_store(fields, db.SECTION_FIELDS, db.SECTION_JSON), "updated_at": db._now()}
+    try:
+        _col("sections").document(section_id).update(values)
+    except NotFound:
+        pass
+
+
+def delete_section(section_id):
+    _col("sections").document(section_id).delete()
+
+
+def _concert(snap):
+    return db._from_store({"id": snap.id, **snap.to_dict()}, db.CONCERT_JSON) if snap.exists else None
+
+
+def create_concert(auth0_sub, name, concert_id=None, **fields):
+    concert_id = concert_id or uuid.uuid4().hex
+    # create(), not set(): it fails rather than replacing a concert that exists
+    _col("concerts").document(concert_id).create(db._new_concert(auth0_sub, name, fields))
+    return concert_id
+
+
+def get_concert(concert_id):
+    return _concert(_col("concerts").document(concert_id).get())
+
+
+def list_concerts(auth0_sub):
+    query = _col("concerts").where(filter=FieldFilter("auth0_sub", "==", auth0_sub))
+    return sorted((_concert(snap) for snap in query.stream()), key=lambda c: c["created_at"], reverse=True)
+
+
+def _if_concert_in(concert_id, from_statuses, change):
+    """Run change(transaction, ref) if the concert's status is one of from_statuses; returns whether it was."""
+    ref = _col("concerts").document(concert_id)
+
+    @firestore.transactional
+    def attempt(transaction):
+        snap = ref.get(transaction=transaction)
+        if not snap.exists or snap.get("status") not in from_statuses:
+            return False
+        change(transaction, ref)
+        return True
+
+    return attempt(client().transaction())
+
+
+def update_concert(concert_id, from_statuses, **fields):
+    values = {**db._to_store(fields, db.CONCERT_FIELDS, db.CONCERT_JSON), "updated_at": db._now()}
+    return _if_concert_in(concert_id, from_statuses, lambda transaction, ref: transaction.update(ref, values))
+
+
+def delete_concert(concert_id, from_statuses):
+    return _if_concert_in(concert_id, from_statuses, lambda transaction, ref: transaction.delete(ref))
+
+
+def busy_concerts():
+    query = _col("concerts").where(filter=FieldFilter("status", "in", list(db.BUSY_CONCERT)))
+    return [(snap.id, snap.get("updated_at")) for snap in query.stream()]
 
 
 # Vision pages each month
