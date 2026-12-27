@@ -7,6 +7,7 @@ import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -115,6 +116,13 @@ class DeployTest(unittest.TestCase):
     def test_test_mode_uses_recordings(self):
         self.assertEqual(deploy.Config("p1", test_mode=True).env_vars()["BPM_VISION_MODE"], "recorded")
         self.assertEqual(deploy.Config("p1").env_vars("https://x")["BPM_SERVICE_URL"], "https://x")
+
+    def test_the_admins_come_from_the_environment(self):
+        with mock.patch.dict(os.environ, {"BPM_ADMIN_EMAILS": "a@example.com"}):
+            self.assertEqual(deploy.Config("p1").env_vars()["BPM_ADMIN_EMAILS"], "a@example.com")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("BPM_ADMIN_EMAILS", None)
+            self.assertEqual(deploy.Config("p1").env_vars()["BPM_ADMIN_EMAILS"], "")
 
     def test_no_shell_characters_anywhere(self):
         for command in self.commands + plan("setup", "--project", "p1") + plan("setup-ci", "--project", "p1"):

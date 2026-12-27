@@ -72,3 +72,6 @@ jobs:
           service_account: bpm-deployer@band-pdf-manager.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@v2
       - run: python deploy/deploy.py deploy
+        env:
+          # who can triage bug reports: email addresses, separated by commas (a repository secret)
+          BPM_ADMIN_EMAILS: ${{ secrets.BPM_ADMIN_EMAILS }}
