@@ -22,6 +22,11 @@ ORIGINAL = "Original bookmarks"  # the score's own bookmarks are kept, under thi
 SCORE_TITLES = ("score", "full score", "conductor", "conductor score", "condensed score")
 
 
+def page_count(pdf_path):
+    with fitz.open(pdf_path) as doc:
+        return len(doc)
+
+
 def write(pdf_path, out_path, segments, names):
     """Copy the score to out_path with a bookmark for each segment, called names[i]. The pages are not touched."""
     shutil.copyfile(pdf_path, out_path)

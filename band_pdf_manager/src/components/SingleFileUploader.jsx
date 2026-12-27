@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react"
 import { API_BASE } from "../config";
+import { SETTLED } from "../jobStatus";
 import { putFile } from "../upload";
 import { useApi } from "../useApi";
 
 const POLL_MS = 3000
-// statuses where the worker has nothing more to do until the librarian acts (or ever)
-const SETTLED = ["review", "done", "error", "cancelled", "expired"]
 
 // Uploads a score as soon as it is chosen, and follows its job. The job lives in the parent, so it can also follow a job
 // the librarian has just saved from the review screen.
@@ -136,7 +135,9 @@ const JobStatus = ({ job, onReview }) => {
         </p>
       )
     case "cancelled":
-      return <p>{job.filename}: upload cancelled. Nothing was saved to Google Drive.</p>
+      return job.replaces
+        ? <p>{job.filename}: changes cancelled. The saved score is as it was.</p>
+        : <p>{job.filename}: upload cancelled. Nothing was saved to Google Drive.</p>
     case "expired":
     case "error":
       return <p role="alert">❌ {job.filename}: {job.error}</p>
