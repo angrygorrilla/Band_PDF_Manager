@@ -46,6 +46,12 @@ button.small {
   font-size: 0.85em;
 }
 
+.work-in-progress {
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+}
+
 .cards {
   list-style: none;
   padding: 0;

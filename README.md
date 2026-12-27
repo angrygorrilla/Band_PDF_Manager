@@ -129,6 +129,8 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 
 ## Concerts and sections
 
+> **Work in progress.** Concerts are new and still being worked on. The Concerts tab says so too.
+
 On the **Concerts** tab, a **section** ("Trumpets") has the instruments it plays and a list of email addresses, and is kept for every concert. A **concert** ("Christmas 2026") has scores chosen from those saved in Drive. **Update Drive** then makes this, sharing each section's folder (view only) with its addresses, and having Google email them a link if you choose:
 
 ```

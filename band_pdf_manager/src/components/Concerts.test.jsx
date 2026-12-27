@@ -78,6 +78,11 @@ describe("Concerts", () => {
     expect(screen.getByText("ann@x.org")).toBeTruthy();
   });
 
+  it("says that concerts are a work in progress", async () => {
+    render(<Concerts />);
+    expect((await screen.findByRole("note")).textContent).toMatch(/^Work in progress/);
+  });
+
   it("adds a section, its instruments filled in from the name", async () => {
     routes["POST /sections"] = (body) => ({ id: "s2", ...body });
     render(<Concerts />);
