@@ -69,6 +69,15 @@ describe("ReviewSplit", () => {
     expect(screen.getByRole("button", { name: "Undo my changes" }).disabled).toBe(true);
   });
 
+  it("says when a numbered part seems to be missing, and still lets it be saved", async () => {
+    renderReview();
+    const name = await screen.findByLabelText("Name of part 3");
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.change(name, { target: { value: "Trumpet 2" } });
+    expect(screen.getByRole("status").textContent).toMatch(/^No Trumpet 1 found/);
+    expect(saveButton().disabled).toBe(false);
+  });
+
   it("loads page images with the token and shows them", async () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });

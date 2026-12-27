@@ -8,9 +8,11 @@ the ones here. Documents mirror db.py's tables:
 - sections/<section id> and concerts/<concert id>: lists and records inside them are JSON text, as in SQLite.
   Their queries filter on one field and sort here, so they need no composite index
 - vision_usage/<"2026-12">
+- bug_reports/<report id>: actions is JSON text, as in SQLite
 
 Times are ISO-8601 text in UTC, as in SQLite, so they sort the same way. The queries need two composite
-indexes (firestore.indexes.json): jobs by auth0_sub + created_at, and jobs by status + updated_at.
+indexes (firestore.indexes.json): jobs by auth0_sub + created_at, and jobs by status + updated_at. Bug reports
+are only sorted by created_at, which Firestore indexes by itself.
 
 The project comes from BPM_GCP_PROJECT (or the credentials). With FIRESTORE_EMULATOR_HOST set, the
 client talks to the local emulator instead (tools/test_with_firestore.py).
@@ -23,7 +25,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 import db
 
-ACCOUNTS, JOBS, VISION = "google_accounts", "jobs", "vision_usage"
+ACCOUNTS, JOBS, VISION, REPORTS = "google_accounts", "jobs", "vision_usage", "bug_reports"
 _client = None
 
 
@@ -147,12 +149,14 @@ def fail_unfinished_jobs(message):
 # Sections and concerts
 
 def _section(snap):
-    return db._from_store({"id": snap.id, **snap.to_dict()}, db.SECTION_JSON) if snap.exists else None
+    # players came after the first sections were made
+    return db._from_store({"id": snap.id, "players": "{}", **snap.to_dict()}, db.SECTION_JSON) if snap.exists else None
 
 
-def create_section(auth0_sub, name, instruments, emails):
+def create_section(auth0_sub, name, instruments, emails, players=None):
     section_id = uuid.uuid4().hex
-    _col("sections").document(section_id).create(db._new_section(auth0_sub, name, instruments, emails))
+    _col("sections").document(section_id).create(
+        db._new_section(auth0_sub, name, instruments, emails, players))
     return section_id
 
 
@@ -259,6 +263,38 @@ def release_vision_pages(month, pages):
             transaction.update(ref, {"pages": max(0, snap.get("pages") - pages)})
 
     release(client().transaction())
+
+
+# Bug reports
+
+def create_bug_report(report_id, **fields):
+    _col(REPORTS).document(report_id).set(db._new_report(fields))
+
+
+def _report(snap):
+    return db._report({"id": snap.id, **snap.to_dict()}) if snap.exists else None
+
+
+def get_bug_report(report_id):
+    return _report(_col(REPORTS).document(report_id).get())
+
+
+def list_bug_reports(limit=500):
+    query = _col(REPORTS).order_by("created_at", direction=firestore.Query.DESCENDING).limit(limit)
+    return [_report(snap) for snap in query.stream()]
+
+
+def update_bug_report(report_id, **changes):
+    from google.api_core.exceptions import NotFound
+    try:
+        _col(REPORTS).document(report_id).update(db._report_changes(changes))
+        return True
+    except NotFound:
+        return False
+
+
+def delete_bug_report(report_id):
+    _col(REPORTS).document(report_id).delete()
 
 
 def clear_emulator():

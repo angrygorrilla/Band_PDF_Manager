@@ -5,10 +5,10 @@ import Confirm from "./Confirm";
 export const POLL_MS = 2000;
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-const KIND = { concert: "the concert's folder", section: "a section's folder", file: "a part" };
+const KIND = { concert: "the concert's folder", section: "a shared folder", file: "a part" };
 const DROP = {
   concert: "Delete this concert from the app",
-  section: "Leave this section out of the concert",
+  section: "Leave this folder out of the concert",
   file: "Leave this part out",
 };
 
@@ -56,7 +56,11 @@ const SectionPlan = ({ section, concertName }) => {
   const people = section.people.filter((p) => !p.has_access);
   const files = [...section.copied.map((name) => [name, ""]), ...section.to_copy.map((name) => [name, "new"]),
     ...section.to_remove.map((name) => [name, "will be removed"])];
-  if (section.empty) return <p className="hint">No parts for this section in these scores.</p>;
+  if (section.empty) {
+    return section.no_part.length > 0
+      ? <p className="problem">No {section.name} part in {section.no_part.join(", ")}.</p>
+      : <p className="hint">Nothing for {section.name} in these scores.</p>;
+  }
   return (
     <>
       <details>
@@ -78,6 +82,9 @@ const SectionPlan = ({ section, concertName }) => {
           {section.to_unshare.map((email) => <li key={email}>{email} <span className="hint">(will lose access)</span></li>)}
         </ul>
       </details>
+      {section.no_part.length > 0 && (
+        <p className="problem">No {section.name} part in {section.no_part.join(", ")}, so there is nothing to send for it.</p>
+      )}
       {section.folder_url && (
         <p className="links">
           <a href={section.folder_url} target="_blank" rel="noreferrer">Open folder</a>
@@ -97,7 +104,7 @@ function planned(plan) {
   return {
     newPeople,
     lines: [
-      newFolders && `Make ${count(newFolders, "section folder")}`,
+      newFolders && `Make ${count(newFolders, "shared folder")}`,
       total("to_copy") && `Copy ${count(total("to_copy"), "part")}`,
       total("to_remove") && `Remove ${count(total("to_remove"), "part")}`,
       plan.rename && "Rename folders to match",
@@ -259,15 +266,26 @@ const ConcertDetail = ({ concertId, scores, sections, onClose }) => {
         {sections.length === 0 && <p className="hint">No sections yet. Go back to all concerts to add some.</p>}
         <ul className="cards">
           {sections.map((s) => {
-            const row = plan?.sections.find((p) => p.id === s.id);
+            const row = (id) => plan?.sections.find((p) => p.id === id);
+            const off = concert.skip_sections.includes(s.id);
             return (
               <li key={s.id} className="score">
                 <label>
-                  <input type="checkbox" disabled={locked} checked={!concert.skip_sections.includes(s.id)}
+                  <input type="checkbox" disabled={locked} checked={!off}
                          onChange={() => change({ skip_sections: toggle(concert.skip_sections, s.id) })} />
                   <strong>{s.name}</strong>
                 </label>
-                {row && <SectionPlan section={row} concertName={concert.name} />}
+                {row(s.id) && <SectionPlan section={row(s.id)} concertName={concert.name} />}
+                {!off && s.chairs.map((chair) => (
+                  <div key={chair.id} className="chair">
+                    <label>
+                      <input type="checkbox" disabled={locked} checked={!concert.skip_sections.includes(chair.id)}
+                             onChange={() => change({ skip_sections: toggle(concert.skip_sections, chair.id) })} />
+                      {chair.name} <span className="hint">only</span>
+                    </label>
+                    {row(chair.id) && <SectionPlan section={row(chair.id)} concertName={concert.name} />}
+                  </div>
+                ))}
               </li>
             );
           })}

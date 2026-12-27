@@ -122,6 +122,10 @@ const Concerts = () => {
 
   return (
     <div className="concerts">
+      <p className="work-in-progress" role="note">
+        <strong>Work in progress.</strong> Concerts are new and still being worked on. Before you update Drive, check
+        the preview, and try it with your own address first.
+      </p>
       {error && <p role="alert">{error}</p>}
       <section aria-labelledby="concerts-title">
         <h2 id="concerts-title">Concerts</h2>
