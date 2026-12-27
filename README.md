@@ -111,6 +111,12 @@ Open http://localhost:5173, log in, click **Connect Google Drive**, and upload a
 $env:BPM_VISION_MODE = "live"
 ```
 
+**Bug reports:** anyone logged in can press **Report a problem** at the edge of the window. The report goes in the `bug_reports` table (SQLite here, Firestore when hosted) and its screenshot in a file beside it. Admins triage the reports in the app, from **Bug reports** at the bottom of the home page. To be an admin, start the API with your login's email address (separate several with commas):
+
+```powershell
+$env:BPM_ADMIN_EMAILS = "you@example.com"
+```
+
 To run the tests:
 
 ```powershell
@@ -127,7 +133,13 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 .venv\Scripts\python band_pdf_manager\tools\test_with_firestore.py
 ```
 
+## Finding parts
+
+"Your scores" lists each score's parts in score order (flutes first, percussion last), the order of `instruments.json`. **By instrument** shows every part for one instrument across all the scores instead, such as all the Tuba parts. When checking a split, the review screen says if a numbered part seems to be missing, such as a Trumpet 1 and 3 with no 2.
+
 ## Concerts and sections
+
+> **Work in progress.** Concerts are new and still being worked on. The Concerts tab says so too.
 
 On the **Concerts** tab, a **section** ("Trumpets") has the instruments it plays and a list of email addresses, and is kept for every concert. A **concert** ("Christmas 2026") has scores chosen from those saved in Drive. **Update Drive** then makes this, sharing each section's folder (view only) with its addresses, and having Google email them a link if you choose:
 
@@ -137,6 +149,8 @@ Band PDF Manager/
     Trumpets Christmas 2026/
       Humoreske - Trumpet 1.pdf    a copy; the score's own folder is never shared
 ```
+
+People in a section get all its parts, unless you say which they play. Someone who plays "Trumpet 2" gets a folder of their own beside the section's, `Trumpet 2 Christmas 2026`, shared with everyone who plays it. In a score with a single trumpet part, they get that. If a score has trumpets but no Trumpet 2, the concert page says so.
 
 Sections and concerts are kept in the app's database, along with a record of what was made in Drive. Everything made is also tagged in Drive, so the two can be compared each time a concert is opened:
 
@@ -170,4 +184,6 @@ Merging a pull request into `main` deploys it. The GitHub Actions workflow [`.gi
 
 The workflow signs in to Google Cloud as the `bpm-deployer` service account through Workload Identity Federation, so no key is stored in GitHub. Google Cloud accepts that sign-in only from this repository's `main` branch. `deploy/deploy.py setup-ci` creates this access, and running it again is safe.
 
-You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`.
+**Who sees bug reports:** the live app's admins come from a repository secret, `BPM_ADMIN_EMAILS` (**Settings → Secrets and variables → Actions**), so the addresses stay out of this public repository. Set it before deploying, and redeploy after changing it. Without it, reports are still saved but nobody can open them in the app. The app trusts the email address in the login, so keep Auth0 letting in only verified addresses (the Login Allow List Action above).
+
+You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`. Set `BPM_ADMIN_EMAILS` in your terminal first, or the deploy clears the admins.

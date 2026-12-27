@@ -14,6 +14,16 @@
   color: var(--accent);
 }
 
+.view-choice {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.view-choice button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 button.small {
   font-size: 0.85rem;
   padding: 0.35em 0.8em;
@@ -44,6 +54,12 @@ button.small {
   border: 1px solid var(--accent);
   border-radius: 999px;
   font-size: 0.85em;
+}
+
+.work-in-progress {
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
 }
 
 .cards {
@@ -114,6 +130,25 @@ button.small {
   display: block;
   width: 100%;
   margin-top: 0.25rem;
+}
+
+.concert .problem {
+  color: var(--danger);
+}
+
+.player {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  margin: 0.4rem 0;
+  overflow-wrap: anywhere;
+}
+
+/* a part some players get on its own, under its section */
+.chair {
+  margin: 0.75rem 0 0 1.5rem;
 }
 
 .concerts fieldset,

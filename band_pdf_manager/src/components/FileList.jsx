@@ -3,10 +3,16 @@ import { useAuth0 } from "@auth0/auth0-react";
 import { useApi } from "../useApi";
 import ScoreActions from "./ScoreActions";
 import { partLabel } from "../partLabel";
+import { compareParts } from "../scoreOrder";
 import AddToConcert from "./AddToConcert";
+import InstrumentLibrary from "./InstrumentLibrary";
 
 const formatDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
-
+// a score's parts in score order: flutes first, percussion last
+const inScoreOrder = (score) => {
+  const name = (part) => part.instrument ?? partLabel(part.name, score.title);
+  return [...score.parts].sort((a, b) => compareParts(name(a), name(b)));
+};
 
 // Uploads waiting for the librarian to check their parts, then the user's split scores from Google Drive.
 // refreshKey changes when it should reload; onReview(jobId) opens the review screen. onReopened(job) follows a
@@ -17,6 +23,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
   const [scores, setScores] = useState(null); // null until the first load finishes
   const [waiting, setWaiting] = useState([]); // jobs in review
   const [concerts, setConcerts] = useState([]);
+  const [view, setView] = useState("score"); // or "instrument"
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);
 
@@ -82,6 +89,16 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
         <p className="hint">No scores yet. Upload a full score above to split it into parts.</p>
       )}
       {scores?.length > 0 && (
+        <p className="view-choice" role="group" aria-label="Show scores">
+          {[["score", "By score"], ["instrument", "By instrument"]].map(([id, label]) => (
+            <button key={id} type="button" className="small" aria-pressed={view === id} onClick={() => setView(id)}>
+              {label}
+            </button>
+          ))}
+        </p>
+      )}
+      {scores?.length > 0 && view === "instrument" && <InstrumentLibrary scores={scores} />}
+      {scores?.length > 0 && view === "score" && (
         <div className="scores">
           {scores.map((score) => (
             <article key={score.job_id} className="score">
@@ -97,7 +114,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
                     </a>
                   </li>
                 )}
-                {score.parts.map((part) => (
+                {inScoreOrder(score).map((part) => (
                   <li key={part.id}>
                     <a href={part.url} target="_blank" rel="noreferrer" title={part.name}>
                       {partLabel(part.name, score.title)}
