@@ -97,6 +97,7 @@ button.large {
 
 .account button {
   padding: 0.4em 0.9em;
+  white-space: nowrap;
 }
 
 @media (max-width: 560px) {
@@ -107,6 +108,7 @@ button.large {
 
 .app-footer {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.6rem;
   justify-content: center;
   margin-top: 3rem;
@@ -131,7 +133,7 @@ button.large {
 /* how it works */
 .how-it-works {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
   gap: 0 2.5rem;
 }
 
@@ -254,7 +256,7 @@ button.large {
 /* once logged in */
 .tools {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
   gap: 1rem;
   margin-top: 1rem;
 }
@@ -300,6 +302,14 @@ button.large {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
+}
+
+/* a long address breaks rather than widening the page */
+.drive-connect .connected span,
+.chosen,
+.card p {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ok {
@@ -403,4 +413,75 @@ button.large {
 
 .help .how-it-works h2 {
   font-size: 1.1em;
+}
+
+/* phones */
+@media (max-width: 640px) {
+  #root {
+    padding: 0 1rem 1.5rem;
+  }
+
+  h1 {
+    font-size: 1.8em;
+  }
+
+  .hero {
+    padding-top: 1rem;
+  }
+
+  .app-header {
+    padding: 0.75rem 0;
+  }
+
+  /* each note goes under its folder or file, so the tree fits without scrolling sideways */
+  .drive-tree li {
+    white-space: normal;
+  }
+
+  .drive-tree ul {
+    padding-left: 1rem;
+  }
+
+  .drive-tree .note {
+    display: block;
+    margin-left: 1.5rem;
+  }
+
+  .waiting li button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 360px) {
+  .account .avatar {
+    display: none;
+  }
+}
+
+/* fingers need bigger targets than a mouse */
+@media (pointer: coarse) {
+  main button,
+  .account button {
+    min-height: 44px;
+  }
+
+  .picker input[type="file"]::file-selector-button {
+    min-height: 44px;
+    padding: 0 1rem;
+    font: inherit;
+  }
+
+  .score ul {
+    gap: 0 1.25rem;
+  }
+
+  .score li a,
+  .app-footer a {
+    display: inline-block;
+    padding: 0.6rem 0;
+  }
+
+  .app-footer {
+    align-items: center;
+  }
 }

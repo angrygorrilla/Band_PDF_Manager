@@ -362,4 +362,63 @@ describe("ReviewSplit", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to my scores" }));
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("opens a page over the whole screen when it is clicked or tapped", async () => {
+    renderReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Page 3" }));
+    const viewer = screen.getByRole("dialog", { name: "Page 3" });
+    expect(within(viewer).getByRole("img", { name: "Page 3, full screen" }).getAttribute("src")).toBe("blob:page");
+    fireEvent.click(within(viewer).getByRole("button", { name: "Zoom in" }));
+    expect(within(viewer).getByRole("button", { name: "Zoom out" })).toBeTruthy();
+    fireEvent.click(within(viewer).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Page 3" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  describe("on a phone", () => {
+    beforeEach(() => {
+      window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+    });
+    afterEach(() => {
+      delete window.matchMedia;
+    });
+
+    it("puts a part's first page in its card, and shows every page once", async () => {
+      renderReview();
+      await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(6));
+      const flute = screen.getByLabelText("Name of part 2").closest(".part"); // pages 2-3
+      expect(within(flute).getByRole("img", { name: "Page 2" })).toBeTruthy();
+      expect(screen.getByRole("img", { name: "Page 3" }).closest(".part")).toBeNull();
+    });
+
+    it("moves where a part starts by dragging its dot, past rows of different heights", async () => {
+      // cards 300px tall, other rows their smallest (116px)
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(callback) { this.callback = callback; }
+        observe(el) {
+          Object.defineProperty(el, "offsetHeight", { value: el.querySelector(".part") ? 284 : 50, configurable: true });
+          this.callback();
+        }
+        disconnect() {}
+      });
+      try {
+        renderReview();
+        const dot = await screen.findByRole("slider", { name: "Start of Flute" });
+        dot.closest(".pages").getBoundingClientRect = () => ({ top: 0 });
+        window.innerHeight = 5000;
+        // page 1's row is 0-300 and page 2's 300-600, so the dots of pages 2 and 3 are at 336 and 636
+        fireEvent.pointerDown(dot, { button: 0, pointerId: 1, clientY: 336 });
+        fireEvent.pointerMove(dot, { pointerId: 1, clientY: 480 });
+        expect(dot.getAttribute("aria-valuenow")).toBe("2");
+        fireEvent.pointerMove(dot, { pointerId: 1, clientY: 490 });
+        expect(dot.getAttribute("aria-valuenow")).toBe("3");
+        fireEvent.pointerUp(dot, { pointerId: 1 });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
 });
