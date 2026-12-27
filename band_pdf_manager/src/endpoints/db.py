@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     proposed_split  TEXT,
     final_split     TEXT,
     reviewed_at     TEXT,
-    replaces        TEXT -- the saved job this one changes, if it was opened again (see reopen.py)
+    replaces        TEXT, -- the saved job this one changes, if it was opened again (see reopen.py)
+    imported        INTEGER -- 1 if its files were in Drive already and only tagged (see import_scores.py)
 );
 CREATE INDEX IF NOT EXISTS jobs_by_user ON jobs (auth0_sub, created_at);
 
@@ -75,7 +76,7 @@ JOB_STATUSES = ("awaiting_file", "queued", "reading", "review", "splitting", "up
 UNFINISHED_STATUSES = ("queued", "reading", "processing", "splitting", "uploading")
 JSON_FIELDS = ("proposed_split", "final_split")
 JOB_FIELDS = {"drive_folder_id", "parts_count", "error", "page_count", "proposed_split", "final_split", "replaces",
-              "reviewed_at"}
+              "reviewed_at", "imported"}
 REPORT_STATUSES = ("new", "accepted", "in_progress", "fixed", "wont_fix")
 REPORT_PRIORITIES = ("high", "medium", "low")  # or None, until someone has decided
 # what the user's report says, and what triage may change afterwards
@@ -84,7 +85,7 @@ REPORT_FIELDS = ("auth0_sub", "email", "about", "reported_at", "actions", "scree
 REPORT_TRIAGE_FIELDS = {"status", "priority", "notes"}
 # columns added after the first release; added to older databases when they are opened
 ADDED_JOB_COLUMNS = {"page_count": "INTEGER", "proposed_split": "TEXT", "final_split": "TEXT",
-                     "reviewed_at": "TEXT", "replaces": "TEXT"}
+                     "reviewed_at": "TEXT", "replaces": "TEXT", "imported": "INTEGER"}
 
 
 def _now():

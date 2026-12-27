@@ -10,6 +10,8 @@ Two parts, both safe to run again:
     setup-ci  once: lets GitHub Actions deploy main (.github/workflows/ci.yml) without a stored key. It
             makes a deployer service account and a Workload Identity pool that trusts only this
             repository's main branch, then prints the two values the workflow needs
+    picker-key  once: makes the API key Google's file picker needs, for "Add existing score from Drive".
+            The next deploy finds it and builds it into the site; until then the button is not shown
 
 Run from the repository root, with the Google Cloud CLI logged in as a project owner, Docker Desktop
 running, and the Firebase CLI available through npx:
@@ -34,7 +36,8 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 APIS = ["run.googleapis.com", "artifactregistry.googleapis.com", "firestore.googleapis.com",
         "cloudtasks.googleapis.com", "cloudscheduler.googleapis.com", "secretmanager.googleapis.com",
         "storage.googleapis.com", "iamcredentials.googleapis.com", "vision.googleapis.com",
-        "drive.googleapis.com", "monitoring.googleapis.com", "firebasehosting.googleapis.com"]
+        "drive.googleapis.com", "monitoring.googleapis.com", "firebasehosting.googleapis.com",
+        "picker.googleapis.com", "apikeys.googleapis.com"]
 LIFECYCLE_DAYS = 15  # anything under work/ older than this is deleted, whatever the app did
 
 
@@ -50,6 +53,7 @@ class Config:
         self.key_secret = "bpm-token-key"
         self.scheduler_job = "bpm-cleanup"
         self.site_origins = [f"https://{project}.web.app", f"https://{project}.firebaseapp.com"]
+        self.picker_key = "bpm-picker"
         self.deployer_account = f"bpm-deployer@{project}.iam.gserviceaccount.com"
         self.github_repository = "angrygorrilla/Band_PDF_Manager"
         self.identity_pool = "github"
@@ -281,6 +285,35 @@ def setup_ci(c, r):
     return provider
 
 
+def picker_key(c, r):
+    """The API key for Google's file picker. The site sends it to every visitor, so it is no secret: what protects
+    it is that it works only from the site (or a developer's own machine), and only for the picker."""
+    p = ["--project", c.project]
+    r.run(["gcloud", "services", "enable", "picker.googleapis.com", "apikeys.googleapis.com", *p])
+    # Google shows the picker in a frame from docs.google.com, which uses the key too
+    sites = [*c.site_origins, "http://localhost:5173", "http://127.0.0.1:5173", "https://docs.google.com"]
+    if not r.exists(["gcloud", "services", "api-keys", "describe", c.picker_key, "--quiet", *p]):
+        r.run(["gcloud", "services", "api-keys", "create", f"--key-id={c.picker_key}",
+               "--display-name=Band PDF Manager file picker",
+               "--allowed-referrers=" + ",".join(f"{s}/*" for s in sites),
+               "--api-target=service=picker.googleapis.com", *p])
+    key = find_picker_key(c, r) or "THE-KEY"
+    print(f"\nThe next deploy builds the key into the site. To use it on this machine, add to "
+          f"band_pdf_manager/.env.local:\n  VITE_GOOGLE_API_KEY={key}")
+
+
+def find_picker_key(c, r):
+    """The picker's API key, or None if picker_key was never run."""
+    p = ["--project", c.project]
+    if not r.exists(["gcloud", "services", "api-keys", "describe", c.picker_key, "--quiet", *p]):
+        return None
+    try:
+        return r.run(["gcloud", "services", "api-keys", "get-key-string", c.picker_key, "--format=value(keyString)", *p],
+                     capture=True) or None
+    except subprocess.CalledProcessError:
+        return None  # not worth failing a deploy for: the site works without it
+
+
 def git_tag():
     try:
         return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, check=True,
@@ -343,6 +376,12 @@ def site(c, r, url=None):
                      "--format=value(status.url)", "--project", c.project], capture=True) \
             or f"https://{c.service}-PROJECT-NUMBER.{c.region}.run.app"
     env = {**os.environ, "VITE_API_BASE": url}
+    key = find_picker_key(c, r)
+    if key:
+        env["VITE_GOOGLE_API_KEY"] = key
+    else:
+        print("Note: there is no API key for Google's file picker, so the site will not offer to add scores already "
+              "in Drive. `deploy.py picker-key` makes one.")
     r.run(["npm", "--prefix", "band_pdf_manager", "run", "build"], cwd=ROOT, env=env)
     r.run(["npx", "--yes", "firebase-tools", "deploy", "--only", "hosting", "--project", c.project], cwd=ROOT)
     print(f"\nAPI: {url}\nSite: {c.site_origins[0]}")
@@ -350,7 +389,7 @@ def site(c, r, url=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("what", choices=["setup", "deploy", "site", "all", "setup-ci"],
+    parser.add_argument("what", choices=["setup", "deploy", "site", "all", "setup-ci", "picker-key"],
                         help="site: only build and publish the frontend, for the API already deployed")
     parser.add_argument("--project", default="band-pdf-manager")
     parser.add_argument("--region", default="us-east1")
@@ -366,6 +405,8 @@ def main(argv=None):
         deploy(c, r, args.tag)
     if args.what == "site":
         site(c, r)
+    if args.what == "picker-key":
+        picker_key(c, r)
     if args.what == "setup-ci":
         setup_ci(c, r)
     return r

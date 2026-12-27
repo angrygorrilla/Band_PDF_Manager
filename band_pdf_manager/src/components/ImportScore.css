@@ -1,0 +1,98 @@
+.import-box {
+  width: min(44rem, 100%);
+  overflow-wrap: anywhere;
+}
+
+.report-box .import-steps {
+  max-height: none;
+}
+
+.import-box .hint {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.import-box fieldset {
+  margin: 1rem 0;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.import-box legend {
+  padding: 0 0.3rem;
+  font-weight: 600;
+}
+
+.import-box input:not([type="checkbox"]) {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.import-box input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.import-box .wide {
+  display: block;
+  width: 100%;
+  margin-top: 0.3rem;
+}
+
+.import-box .way {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+  margin: 0.4rem 0;
+}
+
+.import-box .way .hint {
+  display: block;
+}
+
+.import-box .way.none {
+  opacity: 0.65;
+}
+
+.folder-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: baseline;
+}
+
+.report-box .import-files,
+.report-box .import-concerts {
+  max-height: 20rem;
+  overflow-y: auto;
+  padding: 0;
+  list-style: none;
+}
+
+.import-files li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(8rem, 14rem);
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.25rem 0.25rem 0.25rem 0;
+}
+
+.import-files .skipped a {
+  opacity: 0.6;
+}
+
+@media (max-width: 32rem) {
+  .import-files li {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .import-files li input:last-child {
+    grid-column: 2;
+  }
+}

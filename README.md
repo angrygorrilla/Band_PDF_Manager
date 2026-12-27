@@ -82,7 +82,11 @@ In the [Google Cloud console](https://console.cloud.google.com), use the project
    ```powershell
    gcloud.cmd auth application-default set-quota-project band-pdf-manager
    ```
-5. Optional: set up email alerts when the month's Vision pages pass 50% and 75% of the limit:
+5. Optional: let the app add scores that are already in Drive. This makes the API key for Google's file picker, and prints the line to put in `band_pdf_manager/.env.local`. Without it, the button is not shown:
+   ```powershell
+   .venv\Scripts\python deploy\deploy.py picker-key
+   ```
+6. Optional: set up email alerts when the month's Vision pages pass 50% and 75% of the limit:
    ```powershell
    .venv\Scripts\python band_pdf_manager\tools\setup_vision_alerts.py --project band-pdf-manager --email you@example.com
    ```
@@ -162,6 +166,18 @@ Sections and concerts are kept in the app's database, along with a record of wha
 | A concert was deleted but its folders were kept | **Look for old folders** can bring it back, or trash it |
 
 Trashing a folder first ends its players' access, because Google lets people open shared files that are in the trash. The rules are in `band_pdf_manager/src/endpoints/concerts.py`.
+
+## Adding a score that is already in Drive
+
+**Add existing score from Drive**, beside "Your scores", brings in a score the app didn't make:
+
+1. The librarian opens the score's folder in Google's file picker and selects the files in it. With the `drive.file` permission, Google opens only what was selected: a selected folder gives us its name, but not its contents.
+2. The app works out which part each file is: from its name (`Sleigh Ride - Trumpet 2.pdf`, `07_tpt2.pdf`), from the folder it is in (`Trumpets/2.pdf`), or both. It shows an example of each way, with a tick to turn it off, and every part can be typed over. Google doesn't name folders that weren't selected, so the app asks for those names when it needs them.
+3. The score joins the list, and the librarian can put it in concerts.
+
+The files are not moved, renamed or copied: the app tags them, as it tags its own. **Remove** takes the tags off and leaves the files alone. **Change parts** isn't offered, since there is no split to change. Files on shared drives, and files the librarian can only view, can't be added. The rules are in `band_pdf_manager/src/endpoints/import_scores.py` and `file_names.py`.
+
+The deployed site needs the picker's API key too: run `deploy.py picker-key` once, then deploy.
 
 ## Changing or removing a saved score
 

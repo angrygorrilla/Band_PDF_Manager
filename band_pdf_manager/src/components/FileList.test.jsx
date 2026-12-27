@@ -44,4 +44,17 @@ describe("FileList", () => {
     expect(screen.getAllByRole("article")).toHaveLength(2);
     expect(screen.getByText("📁 Sleigh Ride")).toBeTruthy();
   });
+
+  it("lists a score added from Drive by its parts, and only takes it off the list", async () => {
+    const added = { ...score("j3", "Carol"), folder_url: null, score: null, imported: true,
+                    parts: [{ id: "p", name: "2.pdf", url: "https://drive/p", instrument: "Trumpet 2" }] };
+    api.json.mockImplementation(async (path) => (path === "/files" ? [added] : []));
+    render(<FileList refreshKey={0} onReview={() => {}} />);
+    expect(links(await screen.findByRole("article"))).toEqual(["Trumpet 2"]);
+    expect(screen.queryByRole("button", { name: "Change the parts of Carol" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Carol" }));
+    expect(screen.getByText(/files stay in your Drive/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Take off the list" }));
+    expect(api.json).toHaveBeenCalledWith("/scores/j3", { method: "DELETE" });
+  });
 });

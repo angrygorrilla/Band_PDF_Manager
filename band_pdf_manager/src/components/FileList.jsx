@@ -5,9 +5,12 @@ import ScoreActions from "./ScoreActions";
 import { partLabel } from "../partLabel";
 import { compareParts } from "../scoreOrder";
 import AddToConcert from "./AddToConcert";
+import ImportScore from "./ImportScore";
 import InstrumentLibrary from "./InstrumentLibrary";
 
 const formatDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
+// a file added from the user's Drive may be called anything: it is listed as the part the librarian said it is
+const listedAs = (part, score) => (score.imported && part.instrument) || partLabel(part.name, score.title);
 // a score's parts in score order: flutes first, percussion last
 const inScoreOrder = (score) => {
   const name = (part) => part.instrument ?? partLabel(part.name, score.title);
@@ -82,11 +85,12 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
       )}
       <h2>
         Your scores{" "}
-        <button onClick={load} disabled={loading}>{loading ? "Loading…" : "Refresh"}</button>
+        <button onClick={load} disabled={loading}>{loading ? "Loading…" : "Refresh"}</button>{" "}
+        <ImportScore concerts={concerts} onConcerts={setConcerts} onAdded={load} />
       </h2>
       {message && <p className="hint">{message}</p>}
       {scores?.length === 0 && !message && (
-        <p className="hint">No scores yet. Upload a full score above to split it into parts.</p>
+        <p className="hint">No scores yet. Upload a full score above to split it into parts, or add one that is in your Drive already.</p>
       )}
       {scores?.length > 0 && (
         <p className="view-choice" role="group" aria-label="Show scores">
@@ -103,7 +107,9 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
           {scores.map((score) => (
             <article key={score.job_id} className="score">
               <h3>
-                <a href={score.folder_url} target="_blank" rel="noreferrer">📁 {score.title}</a>{" "}
+                {score.folder_url
+                  ? <a href={score.folder_url} target="_blank" rel="noreferrer">📁 {score.title}</a>
+                  : score.title}{" "}
                 <span className="hint">· {score.parts.length} parts</span>
               </h3>
               <ul>
@@ -117,7 +123,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
                 {inScoreOrder(score).map((part) => (
                   <li key={part.id}>
                     <a href={part.url} target="_blank" rel="noreferrer" title={part.name}>
-                      {partLabel(part.name, score.title)}
+                      {listedAs(part, score)}
                     </a>
                   </li>
                 ))}
