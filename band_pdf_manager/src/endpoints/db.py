@@ -126,7 +126,7 @@ def _job(row):
 
 
 def _job_values(fields):
-    unknown = set(fields) - JOB_FIELDS
+    unknown = set(fields) - JOB_FIELDS - {"filename"}  # which every job has from the start
     if unknown:
         raise ValueError(f"unknown job fields {sorted(unknown)}")
     return {k: json.dumps(v) if k in JSON_FIELDS and v is not None else v for k, v in fields.items()}

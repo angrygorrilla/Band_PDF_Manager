@@ -10,6 +10,7 @@ import SingleFileUploader from './components/SingleFileUploader';
 import FileList from './components/FileList';
 import ConnectDriveButton from './components/ConnectDriveButton';
 import ReviewSplit from './components/ReviewSplit';
+import ReviewZip from './components/ReviewZip';
 import ReportProblem from './components/ReportProblem';
 import Triage from './components/Triage';
 import { recordActions } from './actionLog';
@@ -69,7 +70,13 @@ const Home = (props) => {
 };
 
 // The Scores tab: connect Drive, upload a score, then the scores waiting and saved.
-const Scores = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => (
+const Scores = ({ job, setJob, openReview, filesVersion, refreshFiles }) => {
+  const [added, setAdded] = useState(null); // a score just saved from a zipped folder
+  const jobDone = (done) => {
+    refreshFiles();
+    if (done.kind === "zip") setAdded({ job_id: done.id, title: done.title });
+  };
+  return (
   <>
     <div className="tools">
       <section className="card" aria-labelledby="drive-step">
@@ -77,18 +84,19 @@ const Scores = ({ job, setJob, setReviewJobId, filesVersion, refreshFiles }) => 
         <ConnectDriveButton onChange={refreshFiles} />
       </section>
       <section className="card" aria-labelledby="upload-step">
-        <h2 id="upload-step"><span className="step-number">2</span> Upload a full score</h2>
-        <SingleFileUploader job={job} onJobChange={setJob} onReview={setReviewJobId} onJobDone={refreshFiles} />
+        <h2 id="upload-step"><span className="step-number">2</span> Upload a score</h2>
+        <SingleFileUploader job={job} onJobChange={setJob} onReview={openReview} onJobDone={jobDone} />
       </section>
     </div>
-    <FileList refreshKey={filesVersion} onReview={setReviewJobId} onReopened={setJob}
-              busy={!!job && !SETTLED.includes(job.status)} />
+    <FileList refreshKey={filesVersion} onReview={openReview} onReopened={setJob}
+              busy={!!job && !SETTLED.includes(job.status)} added={added} onAddedDone={() => setAdded(null)} />
     <details className="help">
       <summary>How it works, and what it puts in your Drive</summary>
       <HowItWorks />
     </details>
   </>
-);
+  );
+};
 
 // Whether the logged-in user may triage bug reports. The API checks it again; this only shows the way in.
 const useIsAdmin = () => {
@@ -112,14 +120,16 @@ function App() {
   const refreshFiles = useCallback(() => setFilesVersion((v) => v + 1), []);
   // the job the uploader is following: the latest upload, or the last one the librarian saved
   const [job, setJob] = useState(null);
-  // the job whose split is being checked, or null
-  const [reviewJobId, setReviewJobId] = useState(null);
+  // the job whose parts are being checked, {id, kind}, or null
+  const [review, setReview] = useState(null);
+  const reviewJobId = review?.id ?? null;
+  const openReview = useCallback((id, kind) => setReview({ id, kind }), []);
   // an admin is looking at the bug reports
   const [triaging, setTriaging] = useState(false);
   const closeTriage = useCallback(() => setTriaging(false), []);
 
   const closeReview = useCallback(() => {
-    setReviewJobId(null);
+    setReview(null);
     refreshFiles();
   }, [refreshFiles]);
   const reviewDone = useCallback((updated) => {
@@ -135,8 +145,9 @@ function App() {
     content = <Welcome />;
   } else if (reviewJobId) {
     screen = "Check the parts";
+    const Review = review.kind === "zip" ? ReviewZip : ReviewSplit;
     content = (
-      <ReviewSplit
+      <Review
         key={reviewJobId}
         jobId={reviewJobId}
         onClose={closeReview}
@@ -149,7 +160,7 @@ function App() {
     content = <Triage onClose={closeTriage} />;
   } else {
     content = (
-      <Home job={job} setJob={setJob} setReviewJobId={setReviewJobId}
+      <Home job={job} setJob={setJob} openReview={openReview}
             filesVersion={filesVersion} refreshFiles={refreshFiles} />
     );
   }

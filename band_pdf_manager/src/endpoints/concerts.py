@@ -648,7 +648,7 @@ def plan_json(plan, concert, sources):
     titles = {}
     for job_id in concert["score_ids"]:
         job = db.get_job(job_id)
-        titles[job_id] = re.sub(r"\.pdf$", "", job["filename"], flags=re.IGNORECASE) if job else "Unknown score"
+        titles[job_id] = re.sub(r"\.(pdf|zip)$", "", job["filename"], flags=re.IGNORECASE) if job else "Unknown score"
     return {
         "missing": plan["missing"],
         "unassigned": plan["unassigned"],

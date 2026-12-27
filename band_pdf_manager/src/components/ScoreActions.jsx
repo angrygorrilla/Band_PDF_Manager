@@ -2,8 +2,8 @@ import { useState } from "react";
 import { useApi } from "../useApi";
 import Confirm from "./Confirm";
 
-// Under a saved score: open it again to change its parts, or remove it. One that was added from the user's Drive
-// has no split to change, and removing it leaves its files alone.
+// Under a saved score: open it again to change its parts, or remove it. One whose parts came as separate files
+// has no split to change. Removing one that was added from the user's Drive leaves its files alone.
 // onReopened(job) gets the job that changes the score; onRemoved() is called once its folder is in the trash.
 // busy: another job is being followed, so a second one can't be started yet.
 const ScoreActions = ({ score, concerts, busy, onReopened, onRemoved }) => {
@@ -26,7 +26,7 @@ const ScoreActions = ({ score, concerts, busy, onReopened, onRemoved }) => {
 
   return (
     <div className="row">
-      {!score.imported && <button type="button" className="small" disabled={busy || working} aria-label={`Change the parts of ${score.title}`}
+      {score.has_split !== false && <button type="button" className="small" disabled={busy || working} aria-label={`Change the parts of ${score.title}`}
               onClick={() => run(async () => onReopened(await api.json(`/jobs/${score.job_id}/reopen`, { method: "POST" })))}>
         Change parts
       </button>}

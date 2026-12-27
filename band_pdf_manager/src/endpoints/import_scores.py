@@ -181,27 +181,40 @@ def _tags(job_id, title, part, is_score):
             "bpm_name": _fit(short + ending, "bpm_name")}
 
 
-#add the score. files: [{"id", "part", "score"}], score being true for the full score, which needs no part
+#what the librarian decided about a score's files, sent as {"title", "files": [{"id", "part", "score"}]}, score being
+#true for the full score, which needs no part. Returns (title, {id: (part, is the full score)}, None), or an error
+#response in place of the None
+def read_choices(body):
+    body = body if isinstance(body, dict) else {}
+    title = " ".join(body["title"].split()) if isinstance(body.get("title"), str) else ""
+    wanted = body.get("files")
+
+    def refuse(*problem):
+        return None, None, _error(*problem)
+    if not isinstance(wanted, list) or not wanted or not all(
+            isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"] for f in wanted):
+        return refuse("bad_request", "Choose at least one file.")
+    if len(wanted) > MAX_FILES:
+        return refuse("too_many_files", f"That is more than {MAX_FILES} files. Add one score at a time.")
+    if not title or len(title) > TITLE_MAX:
+        return refuse("bad_title", f"Give the score a title of up to {TITLE_MAX} characters.")
+    parts = {f["id"]: (splits.clean_name(f.get("part")), f.get("score") is True) for f in wanted}
+    if len(parts) != len(wanted):
+        return refuse("bad_request", "A file is listed twice.")
+    if sum(is_score for _, is_score in parts.values()) > 1:
+        return refuse("two_scores", "Only one file can be the full score.")
+    if any(not name and not is_score for name, is_score in parts.values()):
+        return refuse("no_part", "Say which part each file is, or untick it.")
+    return title, parts, None
+
+
+#add the score (the body is as read_choices says)
 @import_bp.route("/import", methods=["POST"])
 @requires_auth
 def add():
-    body = request.get_json(silent=True) or {}
-    title = " ".join(body["title"].split()) if isinstance(body.get("title"), str) else ""
-    wanted = body.get("files")
-    if not isinstance(wanted, list) or not wanted or not all(
-            isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"] for f in wanted):
-        return _error("bad_request", "Choose at least one file.")
-    if len(wanted) > MAX_FILES:
-        return _error("too_many_files", f"That is more than {MAX_FILES} files. Add one score at a time.")
-    if not title or len(title) > TITLE_MAX:
-        return _error("bad_title", f"Give the score a title of up to {TITLE_MAX} characters.")
-    parts = {f["id"]: (splits.clean_name(f.get("part")), f.get("score") is True) for f in wanted}
-    if len(parts) != len(wanted):
-        return _error("bad_request", "A file is listed twice.")
-    if sum(is_score for _, is_score in parts.values()) > 1:
-        return _error("two_scores", "Only one file can be the full score.")
-    if any(not name and not is_score for name, is_score in parts.values()):
-        return _error("no_part", "Say which part each file is, or untick it.")
+    title, parts, problem = read_choices(request.get_json(silent=True))
+    if problem:
+        return problem
     creds = google_auth.get_credentials(g.auth0_sub)
     if creds is None:
         return _error("drive_not_connected", "Connect Google Drive first.", 409)

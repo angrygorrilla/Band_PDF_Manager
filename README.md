@@ -167,6 +167,14 @@ Sections and concerts are kept in the app's database, along with a record of wha
 
 Trashing a folder first ends its players' access, because Google lets people open shared files that are in the trash. The rules are in `band_pdf_manager/src/endpoints/concerts.py`.
 
+## Uploading a zipped folder of parts
+
+**Upload a score** also takes a `.zip` of a score that is already split, up to 100 MB and 200 files. The app reads the part each file is from its name and folder, as below, and shows them to check. The files are then saved to Drive the way a split score's are: `<score> - <part>.pdf` in the score's own folder, with a folder for each instrument that has several parts. No pages are read with Vision, and a full score is optional.
+
+It is also the quick way to add a whole folder that is in Drive: right-click the folder, choose **Download**, and upload the zip. This makes new copies, while the next section leaves the files where they are. It needs no API key.
+
+**Change parts** isn't offered for such a score, since there is no split to change. **Remove** moves the app's copies to the trash. The rules are in `band_pdf_manager/src/endpoints/zip_scores.py`.
+
 ## Adding a score that is already in Drive
 
 **Add existing score from Drive**, beside "Your scores", brings in a score the app didn't make:

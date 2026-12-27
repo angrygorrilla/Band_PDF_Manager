@@ -5,7 +5,7 @@ import ScoreActions from "./ScoreActions";
 import { partLabel } from "../partLabel";
 import { compareParts } from "../scoreOrder";
 import AddToConcert from "./AddToConcert";
-import ImportScore from "./ImportScore";
+import ImportScore, { AddedBox } from "./ImportScore";
 import InstrumentLibrary from "./InstrumentLibrary";
 
 const formatDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -18,9 +18,10 @@ const inScoreOrder = (score) => {
 };
 
 // Uploads waiting for the librarian to check their parts, then the user's split scores from Google Drive.
-// refreshKey changes when it should reload; onReview(jobId) opens the review screen. onReopened(job) follows a
+// refreshKey changes when it should reload; onReview(jobId, kind) opens the review screen. onReopened(job) follows a
 // saved score that is being opened again; busy says a job is already being followed.
-const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
+// added is a score just saved from a zipped folder, to offer to concerts; onAddedDone() is called after that.
+const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }) => {
   const { isAuthenticated } = useAuth0();
   const api = useApi();
   const [scores, setScores] = useState(null); // null until the first load finishes
@@ -62,7 +63,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
   if (!isAuthenticated) return null;
 
   // one that was open already may be waiting to be checked: go straight to it
-  const reopened = (job) => (job.status === "review" ? onReview(job.id) : onReopened(job));
+  const reopened = (job) => (job.status === "review" ? onReview(job.id, job.kind) : onReopened(job));
 
   return (
     <section className="file-list">
@@ -74,14 +75,17 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
               <li key={job.id}>
                 <strong>{job.title}</strong>{" "}
                 <span className="hint">
-                  · {job.replaces && "changing a saved score · "}{job.page_count} pages · {job.replaces ? "opened" : "uploaded"} {formatDate(job.created_at)}
+                  · {job.replaces && "changing a saved score · "}{job.kind === "zip" ? "zipped folder" : `${job.page_count} pages`} · {job.replaces ? "opened" : "uploaded"} {formatDate(job.created_at)}
                   {job.expires_at && ` · removed on ${formatDate(job.expires_at)} if not saved`}
                 </span>{" "}
-                <button onClick={() => onReview(job.id)}>Check parts</button>
+                <button onClick={() => onReview(job.id, job.kind)}>Check parts</button>
               </li>
             ))}
           </ul>
         </section>
+      )}
+      {added && scores && (
+        <AddedBox score={added} concerts={concerts} onConcerts={setConcerts} onClose={onAddedDone} />
       )}
       <h2>
         Your scores{" "}
@@ -90,7 +94,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
       </h2>
       {message && <p className="hint">{message}</p>}
       {scores?.length === 0 && !message && (
-        <p className="hint">No scores yet. Upload a full score above to split it into parts, or add one that is in your Drive already.</p>
+        <p className="hint">No scores yet. Upload one above, or add one that is in your Drive already.</p>
       )}
       {scores?.length > 0 && (
         <p className="view-choice" role="group" aria-label="Show scores">

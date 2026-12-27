@@ -64,6 +64,7 @@ const HowItWorks = () => (
       <ul className="notes">
         <li>A score waiting for you to check is kept for 14 days. After that it’s removed, and you’d upload it again.</li>
         <li>Your PDF and its page images are deleted from our servers once the parts are saved, and within 15 days in any case.</li>
+        <li>A score that is already split can be uploaded too: zip its folder, and upload the .zip file.</li>
         <li>A score that is in your Drive already can be added to your scores. Its files stay where they are, and removing it leaves them alone.</li>
         <li>For a concert, each section gets a folder with copies of its parts, shared with the addresses you list. See the Concerts tab.</li>
         <li>The app can read 1,000 pages a month in all. A score that would go past that can be read next month.</li>
