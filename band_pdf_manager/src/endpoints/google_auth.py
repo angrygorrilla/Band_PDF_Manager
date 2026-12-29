@@ -1,4 +1,4 @@
-"""Link a user's Google Drive to their Auth0 account.
+"""Link a user's Google Drive to their login. (auth.py checks the login itself.)
 
 The frontend gets a one-time auth code from Google Identity Services (popup code flow) and
 POSTs it here. We exchange it for a refresh token, store it encrypted, and create the

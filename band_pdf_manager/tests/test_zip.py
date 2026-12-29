@@ -154,7 +154,7 @@ class SaveTests(ZipTestCase):
         self.save(job_id, 400, title="", Tuba=i["tuba.pdf"])
         self.call("get", f"/jobs/{job_id}/split", None, 409)
         self.call("put", f"/jobs/{job_id}/split", {"segments": []}, 409)
-        self.call("get", f"/jobs/{job_id}/zip", None, 404, sub="auth0|bob")
+        self.call("get", f"/jobs/{job_id}/zip", None, 404, sub="google-oauth2|bob")
         self.assertEqual(self.call("delete", f"/jobs/{job_id}")["status"], "cancelled")
         self.save(job_id, 409, Tuba=i["tuba.pdf"])
 

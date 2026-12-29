@@ -104,7 +104,7 @@ Not tested: a full manual run through the browser, and OCR accuracy on real scor
 3. **Add real tests** for `text_to_instrument`, `pdf_to_instruments` → slices, and `pdf_splitter` with a tiny generated PDF, plus Flask test-client tests for the auth/list/download/upload status codes. The probes in this report are a good starting set.
 4. **Isolate uploads per user/job:** save to a temp dir per job, clean up afterwards, and add a job-status endpoint that the UI can poll.
 5. **Clean up the frontend:** fix the import casing, delete `download_button.jsx`, fix the list rendering, add env config, and make the UI auth-aware. Get `npm run lint` to 0.
-6. **Auth0:** create a dedicated API audience, proper scopes and a claim namespace. Drop the Profile Management-API call.
+6. ~~**Auth0:** create a dedicated API audience, proper scopes and a claim namespace.~~ Replaced by Google login through Firebase Authentication.
 7. **Part numbers:** detect "Trumpet 2" vs "Trumpet 3" (README goal 1).
 8. **Page sizing:** implement `pdf_page_slicer.py` (A4 resize / 11×17 split).
 9. **Google Drive workflows (README goals 2 & 3):** fix `get_creds`, use the `drive.readonly` scope, and implement `download_folder_contents` and merge-to-one-PDF. Then add API endpoints.

@@ -1,8 +1,8 @@
-import { useAuth0 } from "@auth0/auth0-react";
+import { useAuth } from "../useAuth";
 
 // The bar across the top: the app's name, and who is logged in with a way to log out (or in).
 const Header = () => {
-  const { isAuthenticated, isLoading, user, loginWithRedirect, logout } = useAuth0();
+  const { isAuthenticated, isLoading, user, login, logout } = useAuth();
 
   return (
     <header className="app-header">
@@ -16,12 +16,10 @@ const Header = () => {
             <>
               {user?.picture && <img className="avatar" src={user.picture} alt="" width="28" height="28" />}
               <span className="account-name">{user?.name || user?.email}</span>
-              <button onClick={() => logout({ logoutParams: { returnTo: window.location.origin } })}>
-                Log out
-              </button>
+              <button onClick={logout}>Log out</button>
             </>
           ) : (
-            <button className="primary" onClick={() => loginWithRedirect()}>Log in</button>
+            <button className="primary" onClick={login}>Log in</button>
           )}
         </div>
       )}

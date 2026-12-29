@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import { useAuth0 } from "@auth0/auth0-react";
-import { API_BASE, AUTH0_TOKEN_PARAMS, GOOGLE_CLIENT_ID } from "../config";
+import { useEffect, useState } from "react";
+import { GOOGLE_CLIENT_ID } from "../config";
+import { useApi } from "../useApi";
+import { useAuth } from "../useAuth";
 
 // drive.file only gives access to files this app creates (or the user picks)
 const GOOGLE_SCOPES = "openid email https://www.googleapis.com/auth/drive.file";
@@ -31,35 +32,22 @@ function loadGis() {
 
 // onChange is called after Drive is connected or disconnected
 const ConnectDriveButton = ({ onChange }) => {
-  const { isAuthenticated, getAccessTokenSilently } = useAuth0();
+  const { isAuthenticated } = useAuth();
+  const api = useApi();
   const [drive, setDrive] = useState(null); // {connected, google_email} once loaded
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
-  const api = useCallback(
-    async (path, options = {}) => {
-      const token = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
-      const res = await fetch(`${API_BASE}${path}`, {
-        ...options,
-        headers: { ...options.headers, Authorization: `Bearer ${token}` },
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.description || `Request failed (${res.status})`);
-      return body;
-    },
-    [getAccessTokenSilently]
-  );
-
   useEffect(() => {
     if (!isAuthenticated) return;
     loadGis().catch(() => {}); // preload so the popup opens straight from the click
-    api("/google/status")
+    api.json("/google/status")
       .then((status) => {
         setDrive(status);
         setError(null);
       })
       .catch((e) => {
-        console.error("Google Drive status check failed", e.error ?? "", e);
+        console.error("Google Drive status check failed", e);
         setError(e.message);
       });
   }, [isAuthenticated, api]);
@@ -83,11 +71,7 @@ const ConnectDriveButton = ({ onChange }) => {
           }
           setBusy(true);
           try {
-            const result = await api("/google/connect", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ code: response.code }),
-            });
+            const result = await api.json("/google/connect", { method: "POST", body: { code: response.code } });
             setDrive(result);
             onChange?.();
           } catch (e) {
@@ -108,7 +92,7 @@ const ConnectDriveButton = ({ onChange }) => {
     setError(null);
     setBusy(true);
     try {
-      setDrive(await api("/google/disconnect", { method: "POST" }));
+      setDrive(await api.json("/google/disconnect", { method: "POST" }));
       onChange?.();
     } catch (e) {
       setError(e.message);

@@ -90,7 +90,7 @@ class ReopenTestCase(concert_tests.ConcertTestCase):
         return SCORE_TEXT
 
     def saved(self, filename, segments, **body):
-        job_id = db.create_job("auth0|alice", filename)
+        job_id = db.create_job("google-oauth2|alice", filename)
         os.makedirs(job_files.job_dir(job_id))
         api_tests.make_pdf(os.path.join(job_files.job_dir(job_id), pdf_endpoint.SCORE_NAME), 6)
         pdf_endpoint.run_task(pdf_endpoint.READ, job_id)
@@ -263,13 +263,13 @@ class ReopenTests(ReopenTestCase):
         self.assertIn("Connect Drive again", job["error"])
 
     def test_only_the_owners_saved_scores_can_be_opened(self):
-        bob = {"sub": "auth0|bob", "email": "bob@example.com"}
+        bob = {"sub": "google-oauth2|bob", "email": "bob@example.com"}
         self.call("post", f"/jobs/{self.job_id}/reopen", {}, 404, **bob)
         self.call("delete", f"/scores/{self.job_id}", status=404, **bob)
         self.call("post", f"/jobs/{self.reopen()}/reopen", {}, 404)  # it is not saved yet
         self.assertEqual(self.client.post(f"/jobs/{self.job_id}/reopen").status_code, 401)
         self.assertEqual(self.client.delete(f"/scores/{self.job_id}").status_code, 401)
-        db.delete_google_account("auth0|alice")
+        db.delete_google_account("google-oauth2|alice")
         self.call("post", f"/jobs/{self.job_id}/reopen", {}, 409)
 
 

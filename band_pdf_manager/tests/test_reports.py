@@ -12,7 +12,7 @@ import pdf_endpoint
 import report_files
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"picture"
-ADMIN = {"sub": "auth0|boss", "email": "Boss@example.com"}
+ADMIN = {"sub": "google-oauth2|boss", "email": "Boss@example.com"}
 
 
 class ReportsTestCase(ApiTestCase):

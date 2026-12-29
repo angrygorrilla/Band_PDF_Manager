@@ -227,7 +227,7 @@ class ScanTests(ImportTestCase):
             self.assertEqual(self.post("/import/scan", body).status_code, 400)
         self.assertEqual(self.scan(*map(str, range(201))).status_code, 400)
         self.assertEqual(self.scan("missing").get_json()["not_found"], 1)
-        self.assertEqual(self.post("/import/scan", {"ids": ["x"]}, sub="auth0|bob").status_code, 409)
+        self.assertEqual(self.post("/import/scan", {"ids": ["x"]}, sub="google-oauth2|bob").status_code, 409)
 
     def test_picker_token(self):
         creds = mock.Mock(token="short-lived")
@@ -266,7 +266,7 @@ class AddTests(ImportTestCase):
         i = self.drive.put("2.pdf", folder)
         job = self.add_score(Trumpet_2=i).get_json()["job_id"]
         self.assertEqual(self.post(f"/jobs/{job}/reopen").status_code, 409)
-        self.assertEqual(self.client.delete(f"/scores/{job}", headers=bearer(sub="auth0|bob")).status_code, 404)
+        self.assertEqual(self.client.delete(f"/scores/{job}", headers=bearer(sub="google-oauth2|bob")).status_code, 404)
         self.assertEqual(self.client.delete(f"/scores/{job}", headers=bearer()).status_code, 200)
         self.assertEqual((self.scores(), self.drive.items[i]["appProperties"]), ([], {}))
         self.assertFalse(self.drive.items[i]["trashed"] or self.drive.items[folder]["trashed"])
@@ -282,7 +282,7 @@ class AddTests(ImportTestCase):
         self.drive.fail_tag = ids[1]
         self.assertEqual(self.add_score(Trumpet_1=ids[0], Trumpet_2=ids[1]).status_code, 502)
         self.assertEqual([self.drive.items[i]["appProperties"] for i in ids], [{}, {}])
-        self.assertEqual((self.scores(), db.list_jobs("auth0|alice")[0]["status"]), ([], "error"))
+        self.assertEqual((self.scores(), db.list_jobs("google-oauth2|alice")[0]["status"]), ([], "error"))
 
     def test_checks(self):
         i, k = self.drive.put("1.pdf"), self.drive.put("2.pdf")

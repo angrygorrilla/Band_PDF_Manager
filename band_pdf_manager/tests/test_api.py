@@ -1,6 +1,6 @@
 """API tests for the Flask backend. Run from band_pdf_manager/:  python -m unittest discover -s tests -p "test_*.py"
 
-Auth0 is faked with a locally generated RSA key, and Google calls are mocked, so no network is needed.
+The Google login is faked with a locally generated RSA key, and Google calls are mocked, so no network is needed.
 """
 import io
 import os
@@ -38,13 +38,21 @@ class FakeJwksClient:
         return SimpleNamespace(key=PRIVATE_KEY.public_key())
 
 
-def make_token(sub="auth0|alice", email="alice@example.com", **overrides):
+#a Firebase ID token for a Google login. sub is the ID the app stores for them; the token itself holds only the
+#number Google knows them by, as Firebase's do
+def make_token(sub="google-oauth2|alice", email="alice@example.com", **overrides):
+    now = int(time.time())
     claims = {
-        "sub": sub,
-        auth.EMAIL_KEY: email,
-        "aud": auth.API_AUDIENCE,
-        "iss": f"https://{auth.AUTH0_DOMAIN}/",
-        "exp": int(time.time()) + 600,
+        "sub": "firebase-uid",
+        "email": email,
+        "email_verified": True,
+        "firebase": {"identities": {"google.com": [sub.removeprefix("google-oauth2|")], "email": [email]},
+                     "sign_in_provider": "google.com"},
+        "aud": auth.FIREBASE_PROJECT,
+        "iss": auth.ISSUER,
+        "iat": now,
+        "auth_time": now,
+        "exp": now + 600,
     }
     claims.update(overrides)
     return jwt.encode(claims, PRIVATE_KEY, algorithm="RS256", headers={"kid": "test"})
@@ -59,6 +67,7 @@ class ApiTestCase(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         patches = [
             mock.patch.object(auth, "jwks_client", FakeJwksClient()),
+            mock.patch.dict(os.environ, {"BPM_ALLOWED_EMAILS": "*"}),
             mock.patch.object(job_files, "WORK_DIR", os.path.join(self.tmp, "work")),
             mock.patch.object(pdf_endpoint, "data_queue", pdf_endpoint.Queue()),
         ]
@@ -78,18 +87,66 @@ class AuthTests(ApiTestCase):
             self.assertEqual(resp.get_json()["code"], "authorization_header_missing")
 
     def test_expired_token_is_401(self):
-        resp = self.client.get("/jobs", headers=bearer(exp=int(time.time()) - 10))
+        resp = self.client.get("/jobs", headers=bearer(exp=int(time.time()) - 60))
         self.assertEqual(resp.status_code, 401)
         self.assertEqual(resp.get_json()["code"], "token_expired")
 
     def test_wrong_audience_is_401(self):
-        resp = self.client.get("/jobs", headers=bearer(aud="https://someone-else/"))
-        self.assertEqual(resp.status_code, 401)
+        resp = self.client.get("/jobs", headers=bearer(aud="another-project"))
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (401, "invalid_audience"))
 
-    def test_missing_email_claim_is_401(self):
-        resp = self.client.get("/jobs", headers=bearer(email=None))
-        self.assertEqual(resp.status_code, 401)
-        self.assertEqual(resp.get_json()["code"], "missing_claims")
+    def test_another_projects_login_is_401(self):
+        resp = self.client.get("/jobs", headers=bearer(iss="https://securetoken.google.com/another-project"))
+        self.assertEqual((resp.status_code, resp.get_json()["code"]), (401, "invalid_issuer"))
+
+    def test_a_token_signed_by_someone_else_is_401(self):
+        other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        token = jwt.encode(jwt.decode(make_token(), options={"verify_signature": False}), other, algorithm="RS256")
+        self.assertEqual(self.client.get("/jobs", headers={"Authorization": f"Bearer {token}"}).status_code, 401)
+
+    def test_a_token_missing_a_date_is_401(self):
+        self.assertEqual(self.client.get("/jobs", headers=bearer(iat=None)).status_code, 401)
+
+    def test_only_a_verified_google_login_is_accepted(self):
+        password = {"identities": {"email": ["alice@example.com"]}, "sign_in_provider": "password"}
+        # a password added to an account that also has Google: the password is what was used this time
+        linked = {"identities": {"google.com": ["alice"]}, "sign_in_provider": "password"}
+        for wrong in ({"email": None}, {"email_verified": False}, {"firebase": password}, {"firebase": linked},
+                      {"firebase": None}, {"firebase": {"sign_in_provider": "google.com"}}):
+            resp = self.client.get("/jobs", headers=bearer(**wrong))
+            self.assertEqual((resp.status_code, resp.get_json()["code"]), (401, "not_google"), wrong)
+
+    def test_people_keep_the_id_auth0_gave_them(self):
+        job_id = db.create_job("google-oauth2|10876", "Saved before the switch.pdf")
+        jobs = self.client.get("/jobs", headers=bearer(
+            sub="uid", firebase={"identities": {"google.com": ["10876"]}, "sign_in_provider": "google.com"})).get_json()
+        self.assertEqual([j["id"] for j in jobs], [job_id])
+
+    def status(self, email, allowed=None, admins=None):
+        lists = {"BPM_ALLOWED_EMAILS": allowed, "BPM_ADMIN_EMAILS": admins}
+        with mock.patch.dict(os.environ, {k: v for k, v in lists.items() if v is not None}):
+            for name in (k for k, v in lists.items() if v is None):
+                os.environ.pop(name, None)
+            resp = self.client.get("/jobs", headers=bearer(email=email))
+        if resp.status_code == 403:
+            self.assertEqual(resp.get_json()["code"], "not_invited")
+            self.assertIn(email, resp.get_json()["description"])
+        return resp.status_code
+
+    def test_only_people_on_the_list_get_in(self):
+        allowed = "Alice@example.com, bob@example.com"
+        self.assertEqual(self.status("alice@Example.com", allowed), 200)
+        self.assertEqual(self.status("bob@example.com", allowed), 200)
+        self.assertEqual(self.status("eve@example.com", allowed), 403)
+        self.assertEqual(self.status("example.com", allowed), 403)
+        self.assertEqual(self.status("eve@example.com", "*"), 200)
+
+    def test_admins_get_in_without_being_on_the_list(self):
+        self.assertEqual(self.status("boss@example.com", "alice@example.com", "boss@example.com"), 200)
+
+    def test_nobody_gets_in_without_a_list(self):
+        self.assertEqual(self.status("alice@example.com"), 403)
+        self.assertEqual(self.status("alice@example.com", ""), 403)
 
     def test_cors_preflight_from_frontend(self):
         resp = self.client.options("/", headers={
@@ -105,7 +162,7 @@ class AuthTests(ApiTestCase):
         self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
 
 
-def connect_drive(sub="auth0|alice", root="root-id"):
+def connect_drive(sub="google-oauth2|alice", root="root-id"):
     db.upsert_google_account(sub, "alice@gmail.com", google_auth.encrypt_token("refresh-123"), root,
                              " ".join(google_auth.SCOPES))
 
@@ -129,7 +186,7 @@ class UploadTests(ApiTestCase):
         self.assertEqual(resp.get_json()["code"], "bad_file_type")
 
     def test_upload_without_drive_is_409(self):
-        resp = self.upload({"file": (io.BytesIO(b"%PDF-1.4"), "a.pdf")}, sub="auth0|bob", email="b@x.com")
+        resp = self.upload({"file": (io.BytesIO(b"%PDF-1.4"), "a.pdf")}, sub="google-oauth2|bob", email="b@x.com")
         self.assertEqual(resp.status_code, 409)
         self.assertEqual(resp.get_json()["code"], "drive_not_connected")
         self.assertTrue(pdf_endpoint.data_queue.empty())
@@ -141,7 +198,7 @@ class UploadTests(ApiTestCase):
         self.assertEqual((body["filename"], body["status"]), ("My Score.pdf", "queued"))
         kind, job_id = pdf_endpoint.data_queue.get_nowait()
         self.assertEqual((kind, job_id), (pdf_endpoint.READ, body["id"]))
-        self.assertEqual(db.get_job(job_id)["auth0_sub"], "auth0|alice")
+        self.assertEqual(db.get_job(job_id)["auth0_sub"], "google-oauth2|alice")
         with open(os.path.join(job_files.job_dir(job_id), pdf_endpoint.SCORE_NAME), "rb") as f:
             self.assertEqual(f.read(), b"%PDF-1.4")
 
@@ -150,9 +207,9 @@ class UploadTests(ApiTestCase):
         self.assertEqual(db.get_job(pdf_endpoint.data_queue.get_nowait()[1])["filename"], "Low Brass.pdf")
 
     def test_same_filename_from_two_users_does_not_collide(self):
-        connect_drive("auth0|bob")
+        connect_drive("google-oauth2|bob")
         self.upload({"file": (io.BytesIO(b"%PDF-a"), "score.pdf")})
-        self.upload({"file": (io.BytesIO(b"%PDF-b"), "score.pdf")}, sub="auth0|bob", email="bob@example.com")
+        self.upload({"file": (io.BytesIO(b"%PDF-b"), "score.pdf")}, sub="google-oauth2|bob", email="bob@example.com")
         _, a = pdf_endpoint.data_queue.get_nowait()
         _, b = pdf_endpoint.data_queue.get_nowait()
         self.assertNotEqual(job_files.job_dir(a), job_files.job_dir(b))
@@ -209,9 +266,9 @@ class DirectUploadTests(ApiTestCase):
         self.assertEqual(self.start(filename="notes.txt").get_json()["code"], "bad_file_type")
         resp = self.start(size=pdf_endpoint.MAX_UPLOAD_BYTES + 1)
         self.assertEqual((resp.status_code, resp.get_json()["code"]), (413, "file_too_large"))
-        resp = self.start(sub="auth0|bob", email="b@x.com")
+        resp = self.start(sub="google-oauth2|bob", email="b@x.com")
         self.assertEqual((resp.status_code, resp.get_json()["code"]), (409, "drive_not_connected"))
-        self.assertEqual(db.list_jobs("auth0|alice"), [])
+        self.assertEqual(db.list_jobs("google-oauth2|alice"), [])
 
     def test_folder_path_in_filename_is_dropped(self):
         self.assertEqual(self.start(filename="scores/Low Brass.pdf").get_json()["job"]["filename"], "Low Brass.pdf")
@@ -240,10 +297,10 @@ class DirectUploadTests(ApiTestCase):
         self.assertEqual(db.get_job(job_id)["status"], "error")
 
     def test_other_users_cannot_send_or_finish(self):
-        connect_drive("auth0|bob")
+        connect_drive("google-oauth2|bob")
         job_id = self.start().get_json()["job"]["id"]
-        self.assertEqual(self.send(job_id, b"%PDF-", sub="auth0|bob", email="b@x.com").status_code, 404)
-        self.assertEqual(self.uploaded(job_id, sub="auth0|bob", email="b@x.com").status_code, 404)
+        self.assertEqual(self.send(job_id, b"%PDF-", sub="google-oauth2|bob", email="b@x.com").status_code, 404)
+        self.assertEqual(self.uploaded(job_id, sub="google-oauth2|bob", email="b@x.com").status_code, 404)
 
     def test_file_can_only_be_sent_while_waiting(self):
         job_id = self.start().get_json()["job"]["id"]
@@ -437,7 +494,7 @@ class WorkerTestCase(ApiTestCase):
                 f.write(b"\x89PNG page %d" % n)
         return self.page_text
 
-    def make_job(self, filename="Hands of Mercy.pdf", sub="auth0|alice", pages=6):
+    def make_job(self, filename="Hands of Mercy.pdf", sub="google-oauth2|alice", pages=6):
         job_id = db.create_job(sub, filename)
         os.makedirs(job_files.job_dir(job_id))
         make_pdf(os.path.join(job_files.job_dir(job_id), pdf_endpoint.SCORE_NAME), pages)
@@ -619,7 +676,7 @@ class SaveTaskTests(WorkerTestCase):
         self.read(job_id)
         with mock.patch.object(pdf_endpoint.drive_client, "ensure_root_folder", return_value="new-root"):
             self.save(job_id, [seg("Tuba", 1, 6)])
-        self.assertEqual(db.get_google_account("auth0|alice")["root_folder_id"], "new-root")
+        self.assertEqual(db.get_google_account("google-oauth2|alice")["root_folder_id"], "new-root")
 
     def test_split_failure_sets_error_and_cleans_up(self):
         job_id = self.make_job()
@@ -653,7 +710,7 @@ class SaveTaskTests(WorkerTestCase):
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
             self.save(job_id, [seg("Tuba", 1, 6)])
         self.assertIn("Connect Drive again", db.get_job(job_id)["error"])
-        self.assertIsNone(db.get_google_account("auth0|alice"))
+        self.assertIsNone(db.get_google_account("google-oauth2|alice"))
 
     def test_drive_disconnected_before_save_sets_error(self):
         job_id = self.make_job()
@@ -713,7 +770,7 @@ class ReviewEndpointTests(WorkerTestCase):
     def test_other_users_job_is_404(self):
         job_id = self.make_job()
         self.read(job_id)
-        bob = {"sub": "auth0|bob", "email": "bob@example.com"}
+        bob = {"sub": "google-oauth2|bob", "email": "bob@example.com"}
         self.assertEqual(self.client.get(f"/jobs/{job_id}/split", headers=bearer(**bob)).status_code, 404)
         self.assertEqual(self.client.get(f"/jobs/{job_id}/pages/1.png", headers=bearer(**bob)).status_code, 404)
         self.assertEqual(self.save(job_id, [seg("Tuba", 1, 6)], **bob).status_code, 404)
@@ -873,7 +930,7 @@ class RestartAndCleanupTests(WorkerTestCase):
         conn.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, auth0_sub TEXT NOT NULL, filename TEXT NOT NULL, "
                      "status TEXT NOT NULL, drive_folder_id TEXT, parts_count INTEGER, error TEXT, "
                      "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
-        conn.execute("INSERT INTO jobs VALUES ('old', 'auth0|alice', 'Old.pdf', 'done', 'f', 2, NULL, 't', 't')")
+        conn.execute("INSERT INTO jobs VALUES ('old', 'google-oauth2|alice', 'Old.pdf', 'done', 'f', 2, NULL, 't', 't')")
         conn.commit()
         conn.close()
         job = db.get_job("old")
@@ -887,8 +944,8 @@ class JobsEndpointTests(ApiTestCase):
             self.assertEqual(self.client.get(url).status_code, 401, url)
 
     def test_list_and_get_only_own_jobs(self):
-        mine = db.create_job("auth0|alice", "Mine.pdf")
-        theirs = db.create_job("auth0|bob", "Theirs.pdf")
+        mine = db.create_job("google-oauth2|alice", "Mine.pdf")
+        theirs = db.create_job("google-oauth2|bob", "Theirs.pdf")
         db.update_job(mine, "done", drive_folder_id="folder-1", parts_count=4)
 
         listed = self.client.get("/jobs", headers=bearer()).get_json()
@@ -901,8 +958,8 @@ class JobsEndpointTests(ApiTestCase):
         self.assertEqual(self.client.get("/jobs/missing", headers=bearer()).status_code, 404)
 
     def test_newest_job_first(self):
-        first = db.create_job("auth0|alice", "First.pdf")
-        second = db.create_job("auth0|alice", "Second.pdf")
+        first = db.create_job("google-oauth2|alice", "First.pdf")
+        second = db.create_job("google-oauth2|alice", "Second.pdf")
         listed = self.client.get("/jobs", headers=bearer()).get_json()
         self.assertEqual([j["id"] for j in listed], [second, first])
 
@@ -929,7 +986,7 @@ class FilesEndpointTests(ApiTestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def done_job(self, filename, sub="auth0|alice"):
+    def done_job(self, filename, sub="google-oauth2|alice"):
         job_id = db.create_job(sub, filename)
         db.update_job(job_id, "done", drive_folder_id=f"folder-{job_id}", parts_count=2)
         return job_id
@@ -941,7 +998,7 @@ class FilesEndpointTests(ApiTestCase):
         self.assertEqual(self.client.get("/files").status_code, 401)
 
     def test_drive_not_connected_is_409(self):
-        resp = self.get_files(sub="auth0|bob", email="b@x.com")
+        resp = self.get_files(sub="google-oauth2|bob", email="b@x.com")
         self.assertEqual(resp.status_code, 409)
         self.assertEqual(resp.get_json()["code"], "drive_not_connected")
 
@@ -973,8 +1030,8 @@ class FilesEndpointTests(ApiTestCase):
         self.assertIsNone(body[0]["score"])
 
     def test_unfinished_and_other_users_jobs_are_left_out(self):
-        running = db.create_job("auth0|alice", "Running.pdf")
-        theirs = self.done_job("Theirs.pdf", sub="auth0|bob")
+        running = db.create_job("google-oauth2|alice", "Running.pdf")
+        theirs = self.done_job("Theirs.pdf", sub="google-oauth2|bob")
         self.drive_files = [drive_file("r", "Running - Tuba.pdf", running, "part"),
                             drive_file("x", "Theirs - Tuba.pdf", theirs, "part")]
         self.assertEqual(self.get_files().get_json(), [])
@@ -984,14 +1041,14 @@ class FilesEndpointTests(ApiTestCase):
         with mock.patch.object(pdf_endpoint.drive_client, "list_job_files", side_effect=revoked):
             resp = self.get_files()
         self.assertEqual(resp.status_code, 409)
-        self.assertIsNone(db.get_google_account("auth0|alice"))
+        self.assertIsNone(db.get_google_account("google-oauth2|alice"))
 
     def test_other_drive_errors_are_502(self):
         with mock.patch.object(pdf_endpoint.drive_client, "list_job_files", side_effect=OSError("down")), \
                 self.assertLogs(pdf_endpoint.log, "ERROR"):
             resp = self.get_files()
         self.assertEqual(resp.status_code, 502)
-        self.assertIsNotNone(db.get_google_account("auth0|alice"))
+        self.assertIsNotNone(db.get_google_account("google-oauth2|alice"))
 
 
 class DriveClientTests(unittest.TestCase):
@@ -1076,28 +1133,28 @@ class GoogleConnectTests(ApiTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json(), {"connected": True, "google_email": "alice@gmail.com"})
 
-        row = db.get_google_account("auth0|alice")
+        row = db.get_google_account("google-oauth2|alice")
         self.assertEqual(row["root_folder_id"], "root-folder-id")
         self.assertNotIn("refresh-123", row["refresh_token_enc"])
         self.assertEqual(google_auth.decrypt_token(row["refresh_token_enc"]), "refresh-123")
 
         status = self.client.get("/google/status", headers=bearer()).get_json()
         self.assertEqual(status, {"connected": True, "google_email": "alice@gmail.com"})
-        other = self.client.get("/google/status", headers=bearer(sub="auth0|bob", email="b@x.com")).get_json()
+        other = self.client.get("/google/status", headers=bearer(sub="google-oauth2|bob", email="b@x.com")).get_json()
         self.assertFalse(other["connected"])
 
     def test_get_credentials_for_background_work(self):
         self.connect()
-        creds = google_auth.get_credentials("auth0|alice")
+        creds = google_auth.get_credentials("google-oauth2|alice")
         self.assertEqual(creds.refresh_token, "refresh-123")
         self.assertEqual(creds.client_id, "cid")
-        self.assertIsNone(google_auth.get_credentials("auth0|nobody"))
+        self.assertIsNone(google_auth.get_credentials("google-oauth2|nobody"))
 
     def test_reconnect_without_refresh_token_keeps_old_one(self):
         self.connect()
         FakeFlow.refresh_token = None
         self.assertEqual(self.connect().status_code, 200)
-        row = db.get_google_account("auth0|alice")
+        row = db.get_google_account("google-oauth2|alice")
         self.assertEqual(google_auth.decrypt_token(row["refresh_token_enc"]), "refresh-123")
 
     def test_first_connect_without_refresh_token_is_409(self):
@@ -1111,7 +1168,7 @@ class GoogleConnectTests(ApiTestCase):
         resp = self.connect()
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.get_json()["code"], "drive_scope_missing")
-        self.assertIsNone(db.get_google_account("auth0|alice"))
+        self.assertIsNone(db.get_google_account("google-oauth2|alice"))
 
     def test_bad_code_is_400(self):
         FakeFlow.fail = True
@@ -1140,7 +1197,7 @@ class GoogleConnectTests(ApiTestCase):
         self.assertEqual(resp.get_json(), {"connected": False, "google_email": None})
         post.assert_called_once()
         self.assertEqual(post.call_args.kwargs["data"], {"token": "refresh-123"})
-        self.assertIsNone(db.get_google_account("auth0|alice"))
+        self.assertIsNone(db.get_google_account("google-oauth2|alice"))
 
 
 

@@ -4,13 +4,19 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import App from "./App";
 
 const auth = vi.hoisted(() => ({ isAuthenticated: false, isLoading: false, user: null }));
-const loginWithRedirect = vi.fn();
-vi.mock("@auth0/auth0-react", () => ({
-  useAuth0: () => ({ ...auth, loginWithRedirect, logout: vi.fn(), getAccessTokenSilently: vi.fn() }),
-}));
+const login = vi.fn();
+vi.mock("./useAuth", () => ({ useAuth: () => ({ ...auth, login, logout: vi.fn() }) }));
 // the logged-in tools talk to the API; their own tests cover that
 vi.mock("./components/ConnectDriveButton", () => ({ default: () => <p>drive button</p> }));
-vi.mock("./components/SingleFileUploader", () => ({ default: () => <p>uploader</p> }));
+vi.mock("./components/SingleFileUploader", () => ({ 
+  default: ({ job, onJobChange }) => (
+    <>
+      <p>uploader</p>
+      <p>following {job?.id ?? "nothing"}</p>
+      <button onClick={() => onJobChange({ id: "job-of-1", status: "queued" })}>follow a score</button>
+    </>
+  ),
+}));
 vi.mock("./components/FileList", () => ({ default: () => <p>file list</p> }));
 vi.mock("./components/Concerts", () => ({ default: () => <p>concerts</p> }));
 
@@ -27,8 +33,9 @@ describe("App", () => {
   it("explains the app before logging in", () => {
     render(<App />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toMatch(/Split a band score into parts/);
-    expect(screen.getByRole("button", { name: "Log in to get started" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Log in" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Log in with Google to get started" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+    expect(login).toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
     const steps = within(screen.getByRole("region", { name: "How it works" })).getAllByRole("listitem");
     expect(steps.map((li) => li.querySelector("strong").textContent)).toEqual([
@@ -66,29 +73,41 @@ describe("App", () => {
   });
 
   it("explains a login the allow list refused", () => {
-    auth.error = Object.assign(new Error("This account isn't on the list of people who can use Band PDF Manager."),
-      { error: "access_denied" });
+    auth.error = { code: "not_invited", message: "a@b.c isn't on the list of people who can use Band PDF Manager." };
     render(<App />);
     const alert = screen.getByRole("alert");
     expect(within(alert).getByRole("heading").textContent).toBe("Band PDF Manager is invite-only for now");
     expect(alert.textContent).toMatch(/isn't on the list/);
     expect(within(alert).getByRole("link", { name: "ask for access" })).toBeTruthy();
     // the welcome and its login button are still there, to try another account
-    expect(screen.getByRole("button", { name: "Log in to get started" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Log in with Google to get started" })).toBeTruthy();
   });
 
   it("shows other login errors plainly", () => {
-    auth.error = Object.assign(new Error("Something went wrong"), { error: "server_error" });
+    auth.error = { code: "auth/internal-error", message: "Something went wrong" };
     render(<App />);
     expect(within(screen.getByRole("alert")).getByRole("heading").textContent).toBe("You couldn't be logged in");
     expect(screen.queryByRole("link", { name: "ask for access" })).toBeNull();
   });
 
-  it("shows nothing but a loading line while Auth0 starts", () => {
+  it("shows nothing but a loading line while the login is checked", () => {
     auth.isLoading = true;
     render(<App />);
     expect(screen.getByText("Loading…")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Log/ })).toBeNull();
+  });
+
+  it("starts afresh for the next person to log in", () => {
+    Object.assign(auth, { isAuthenticated: true, user: { id: "1", name: "A Librarian" } });
+    const { rerender } = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "follow a score" }));
+    expect(screen.getByText("following job-of-1")).toBeTruthy();
+    Object.assign(auth, { isAuthenticated: false, user: null });
+    rerender(<App />);
+    Object.assign(auth, { isAuthenticated: true, user: { id: "2", name: "Someone Else" } });
+    rerender(<App />);
+    expect(screen.queryByText("following job-of-1")).toBeNull();
+    expect(screen.getByText("following nothing")).toBeTruthy();
   });
 
   it("lets anyone logged in report a problem, and only admins see the reports", async () => {

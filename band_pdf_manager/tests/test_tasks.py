@@ -150,7 +150,7 @@ class CloudTasksFlowTest(api_tests.WorkerTestCase):
         job_id = self.make_job()
         self.assertEqual(self.call_task("read", job_id, token="someone-else").status_code, 403)
         self.assertEqual(self.client.post(f"/tasks/read", json={"job_id": job_id},
-                                          headers=api_tests.bearer()).status_code, 403)  # an Auth0 login is not enough
+                                          headers=api_tests.bearer()).status_code, 403)  # a login is not enough
         self.assertEqual(db.get_job(job_id)["status"], "queued")
 
     def test_bad_tasks(self):

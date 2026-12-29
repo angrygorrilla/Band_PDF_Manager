@@ -82,6 +82,7 @@ class PickerKeyTest(unittest.TestCase):
     def test_the_site_is_built_with_the_key_if_there_is_one(self):
         env, printed = self.build_env(True)
         self.assertEqual(env["VITE_GOOGLE_API_KEY"], "the-key")
+        self.assertEqual(env["VITE_FIREBASE_PROJECT"], "p1")
         self.assertNotIn("the-key", printed)
         with mock.patch.dict(os.environ):
             os.environ.pop("VITE_GOOGLE_API_KEY", None)
@@ -151,6 +152,19 @@ class DeployTest(unittest.TestCase):
         with mock.patch.dict(os.environ):
             os.environ.pop("BPM_ADMIN_EMAILS", None)
             self.assertEqual(deploy.Config("p1").env_vars()["BPM_ADMIN_EMAILS"], "")
+
+    def test_who_may_log_in_comes_from_the_environment(self):
+        with mock.patch.dict(os.environ, {"BPM_ALLOWED_EMAILS": "a@example.com,b@example.com"}):
+            self.assertEqual(deploy.Config("p1").env_vars()["BPM_ALLOWED_EMAILS"], "a@example.com,b@example.com")
+
+    def test_nothing_is_deployed_if_nobody_could_log_in(self):
+        for missing in ("VITE_FIREBASE_API_KEY", "BPM_ALLOWED_EMAILS"):
+            runner = mock.Mock(dry_run=False)
+            settings = {"VITE_FIREBASE_API_KEY": "key", "BPM_ALLOWED_EMAILS": "a@example.com", missing: " "}
+            with mock.patch.dict(os.environ, settings), self.assertRaises(SystemExit) as stopped:
+                deploy.deploy(deploy.Config("p1"), runner, "abc123")
+            self.assertIn(missing, str(stopped.exception))
+            runner.run.assert_not_called()
 
     def test_no_shell_characters_anywhere(self):
         for command in self.commands + plan("setup", "--project", "p1") + plan("setup-ci", "--project", "p1"):

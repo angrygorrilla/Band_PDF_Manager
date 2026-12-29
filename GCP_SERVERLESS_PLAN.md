@@ -148,5 +148,5 @@ docker run --rm -p 5002:8080 -v bpm-data:/var/bpm/data -v bpm-work:/var/bpm/work
 
 - `BPM_VISION_MODE=recorded` uses the recorded answers for the test scores, so no quota is used. Leave it out to call Vision for real.
 - The container starts with an empty database, so connect Google Drive again in the app.
-- Settings the container reads: `PORT`, `FRONTEND_ORIGINS`, `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, `BPM_DB_PATH`, `BPM_WORK_DIR`, `BPM_SECRETS_DIR`, `GOOGLE_CLIENT_SECRETS`, `TOKEN_KEY_PATH` (when set, the key must exist: none is generated), `TOKEN_ENC_KEY`, `BPM_OCR`, `BPM_VISION_MODE`, `BPM_VISION_PROJECT`, `BPM_VISION_MONTHLY_PAGES`, `BPM_GCP_PROJECT`.
-- The frontend build reads `VITE_API_BASE`, `VITE_GOOGLE_CLIENT_ID`, `VITE_AUTH0_DOMAIN` and `VITE_AUTH0_CLIENT_ID` (see `band_pdf_manager/.env.example`).
+- Settings the container reads: `PORT`, `FRONTEND_ORIGINS`, `BPM_GCP_PROJECT`, `BPM_ALLOWED_EMAILS`, `BPM_ADMIN_EMAILS`, `BPM_DB_PATH`, `BPM_WORK_DIR`, `BPM_SECRETS_DIR`, `GOOGLE_CLIENT_SECRETS`, `TOKEN_KEY_PATH` (when set, the key must exist: none is generated), `TOKEN_ENC_KEY`, `BPM_OCR`, `BPM_VISION_MODE`, `BPM_VISION_PROJECT`, `BPM_VISION_MONTHLY_PAGES`, `BPM_GCP_PROJECT`.
+- The frontend build reads `VITE_API_BASE`, `VITE_GOOGLE_CLIENT_ID`, `VITE_FIREBASE_API_KEY` and `VITE_FIREBASE_PROJECT` (see `band_pdf_manager/.env.example`).

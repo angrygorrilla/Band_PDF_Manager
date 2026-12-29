@@ -18,7 +18,7 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
     - a Cloud Run service `api-test`, with `BPM_VISION_MODE=recorded` by default, so testing uses no Vision quota;
     - its own Firestore collection prefix and bucket folder (or its own bucket), so test jobs never mix with real ones;
     - a second Firebase Hosting site, such as `band-pdf-manager-test.web.app`, pointing at `api-test`;
-    - its URL added to the Auth0 and Google OAuth allowed origins and redirects.
+    - its URL added to the Google OAuth client's origins, and to the authorized domains in Firebase Authentication.
   - `deploy.py`: an `--env test|live` option choosing the service, site and settings. Refuse to deploy to live from anything but `main`, with no uncommitted changes.
   - GitHub Actions (roadmap, "Finish going live"):
     - [x] run the tests on every pull request (`.github/workflows/ci.yml`);
