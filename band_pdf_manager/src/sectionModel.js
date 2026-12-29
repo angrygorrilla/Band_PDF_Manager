@@ -11,6 +11,7 @@ const family = (...names) => catalog.families
   .filter((f) => names.includes(f.name))
   .flatMap((f) => [f.name, ...(f.types ?? []).map((t) => t.name)]);
 
+export const ALL_INSTRUMENTS = family(...catalog.families.map((f) => f.name));
 const LOW_BRASS = family("Trombone", "Baritone", "Euphonium", "Tuba", "Low Brass");
 const MALLETS = family("Glockenspiel", "Xylophone", "Marimba", "Vibraphone", "Chimes", "Bells", "Mallets");
 const PRESETS = {

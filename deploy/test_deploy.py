@@ -62,6 +62,34 @@ class SetupTest(unittest.TestCase):
         self.assertIn("--max-attempts=2", queue)
 
 
+class PickerKeyTest(unittest.TestCase):
+    def test_the_key_works_only_from_our_sites_and_only_for_the_picker(self):
+        create = find(plan("picker-key", "--project", "p1"), "api-keys", "create")[0]
+        self.assertEqual(flag(create, "--api-target"), "service=picker.googleapis.com")
+        sites = flag(create, "--allowed-referrers").split(",")
+        self.assertIn("https://p1.web.app/*", sites)
+        self.assertIn("https://docs.google.com/*", sites)  # the picker's own frame
+
+    def build_env(self, has_key):
+        runner = mock.Mock()
+        runner.exists.return_value = has_key
+        runner.run.side_effect = lambda args, **_: "the-key" if "get-key-string" in args else ""
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            deploy.site(deploy.Config("p1"), runner, "https://api")
+        build = next(c for c in runner.run.call_args_list if c.args[0][0] == "npm")
+        return build.kwargs["env"], printed.getvalue()
+
+    def test_the_site_is_built_with_the_key_if_there_is_one(self):
+        env, printed = self.build_env(True)
+        self.assertEqual(env["VITE_GOOGLE_API_KEY"], "the-key")
+        self.assertNotIn("the-key", printed)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("VITE_GOOGLE_API_KEY", None)
+            env, printed = self.build_env(False)
+        self.assertNotIn("VITE_GOOGLE_API_KEY", env)
+        self.assertIn("picker-key", printed)
+
+
 class DeployTest(unittest.TestCase):
     def setUp(self):
         self.commands = plan("deploy", "--project", "p1")

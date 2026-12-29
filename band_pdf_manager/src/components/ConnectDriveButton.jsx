@@ -137,7 +137,7 @@ const ConnectDriveButton = ({ onChange }) => {
       {drive && !drive.connected && (
         <>
           <p className="hint">
-            Connect the Google Drive the parts should go to. The app can only see the files it creates there.
+            Connect the Google Drive the parts should go to. The app can only see the files it creates there, and any you choose to add.
           </p>
           <button className="primary" onClick={connect} disabled={busy}>
             {busy ? "Connecting…" : "Connect Google Drive"}

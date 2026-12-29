@@ -17,6 +17,7 @@ import concerts
 import db
 import drive_client
 import google_auth
+import import_scores
 import job_files
 import splits
 import task_queue
@@ -62,6 +63,7 @@ CORS(app, origins=FRONTEND_ORIGINS, allow_headers=["Authorization", "Content-Typ
 register_auth_error_handler(app)
 app.register_blueprint(google_bp)
 app.register_blueprint(reports_bp)
+app.register_blueprint(import_scores.import_bp)
 
 #setup queue for simple multithreading - could eventually be switched to celery
 #items are (READ, SAVE or CONCERT, id)
@@ -505,7 +507,8 @@ def list_files():
             "job_id": job["id"],
             "title": score_title(job["filename"]),
             "created_at": job["created_at"],
-            "folder_url": drive_client.folder_url(job["drive_folder_id"]),
+            "folder_url": drive_client.folder_url(job["drive_folder_id"]) if job["drive_folder_id"] else None,
+            "imported": bool(job.get("imported")),  # its files were in Drive already: they are the user's own
             "score": drive_file_json(score) if score else None,
             "parts": [drive_file_json(f) for f in parts],
         })
@@ -547,6 +550,9 @@ def reopen_job(job_id):
     saved = own_job(job_id)
     if saved is None or saved["status"] != "done" or saved.get("replaces"):
         return not_found()
+    if saved.get("imported"):
+        return jsonify({"code": "imported", "description": "This score was added from your Drive, so there is no split "
+                                                           "to change. Remove it and add it again to correct its parts."}), 409
     if db.get_google_account(g.auth0_sub) is None:
         return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive first."}), 409
     open_already = next((j for j in db.list_jobs(g.auth0_sub, limit=500) if j.get("replaces") == job_id
@@ -559,19 +565,24 @@ def reopen_job(job_id):
     return jsonify(job_json(db.get_job(new_id))), 202
 
 
-#remove a saved score: its folder in Drive, and everything in it, goes to the trash. The list of scores follows
+#remove a saved score: its folder in Drive, and everything in it, goes to the trash. One that was added from Drive
+#(import_scores.py) is only forgotten, since its files are the user's own. The list of scores follows
 #Drive (see list_files), so taking the folder out of the trash brings the score back
 @app.route("/scores/<string:job_id>", methods=["DELETE"])
 @requires_auth
 def remove_score(job_id):
     job = own_job(job_id)
-    if job is None or job["status"] != "done" or not job["drive_folder_id"]:
+    if job is None or job["status"] != "done" or not (job["drive_folder_id"] or job.get("imported")):
         return not_found()
     creds = google_auth.get_credentials(g.auth0_sub)
     if creds is None:
         return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive first."}), 409
     try:
-        drive_client.trash(drive_client.build_service(creds), job["drive_folder_id"])
+        service = drive_client.build_service(creds)
+        if job.get("imported"):
+            import_scores.forget(service, job_id)
+        else:
+            drive_client.trash(service, job["drive_folder_id"])
     except Exception as e:
         if google_auth.disconnect_if_revoked(e, g.auth0_sub):
             return jsonify({"code": "drive_not_connected", "description": google_auth.DRIVE_REVOKED_MESSAGE}), 409

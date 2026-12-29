@@ -1,4 +1,5 @@
-"""Google Drive helpers. Uses the drive.file scope, so only files this app created are visible."""
+"""Google Drive helpers. Uses the drive.file scope, so only files this app created, or the user chose
+in Google's file picker, are visible."""
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
@@ -65,6 +66,53 @@ def _list_all(service, query, fields, page_size=1000):
         page_token = page.get("nextPageToken")
         if not page_token:
             return files
+
+
+#what we need to know of a file the user chose
+CHOSEN_FIELDS = "id, name, mimeType, trashed, parents, webViewLink, appProperties, capabilities(canEdit)"
+BATCH = 50
+
+
+#run many requests in few round trips; returns {key: response}. One that fails is tried again by itself, and
+#left out if the file is not there, or not one we may see
+def _batch(service, requests):
+    results, failed = {}, []
+
+    def finished(key, response, error):
+        if error is None:
+            results[key] = response
+        else:
+            failed.append(key)
+    keys = list(requests)
+    for start in range(0, len(keys), BATCH):
+        batch = service.new_batch_http_request(callback=finished)
+        for key in keys[start:start + BATCH]:
+            batch.add(requests[key](), request_id=key)
+        batch.execute()
+    for key in failed:
+        try:
+            results[key] = requests[key]().execute(num_retries=RETRIES)
+        except HttpError as error:
+            if error.resp.status != 404:
+                raise
+    return results
+
+
+#the files with these ids that we may see and that are not in the trash, in the order given
+def get_files(service, file_ids):
+    found = _batch(service, {i: lambda i=i: service.files().get(fileId=i, fields=CHOSEN_FIELDS) for i in file_ids})
+    return [found[i] for i in file_ids if i in found and not found[i].get("trashed")]
+
+
+#what we may see in a folder: under drive.file, only what the app made or the user chose
+def list_folder(service, folder_id):
+    return _list_all(service, f"trashed=false and '{folder_id}' in parents", CHOSEN_FIELDS)
+
+
+#change the tags of files, {id: {tag: value}}; a value of None takes the tag off. Files that are gone are passed over
+def set_tags(service, tags):
+    _batch(service, {i: lambda i=i: service.files().update(fileId=i, body={"appProperties": tags[i]}, fields="id")
+                     for i in tags})
 
 
 #create a folder inside parent_id; app_props tag it so the app can find it again by query

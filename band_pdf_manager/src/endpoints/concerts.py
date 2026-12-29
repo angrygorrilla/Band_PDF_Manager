@@ -138,7 +138,7 @@ def sources_by_job(service):
     for f in drive_client.list_job_files(service):
         by_job.setdefault(f.get("appProperties", {}).get("bpm_job_id"), []).append(f)
     for files in by_job.values():
-        files.sort(key=lambda f: (f["appProperties"].get("bpm_kind") != "score", f["name"].lower()))
+        files.sort(key=lambda f: (f["appProperties"].get("bpm_kind") != "score", (f["appProperties"].get("bpm_name") or f["name"]).lower()))
     return by_job
 
 
@@ -224,7 +224,7 @@ def make_plan(concert, sections, sources, tree, owner_email=None):
                         continue
                     matched = True
                     if [section["id"], f["id"]] not in concert["dropped"]:
-                        wanted[f["id"]] = {"name": f["name"], "job": job_id, "instrument": instrument, "part": part}
+                        wanted[f["id"]] = {"name": f["appProperties"].get("bpm_name") or f["name"], "job": job_id, "instrument": instrument, "part": part}
             if named and not matched:
                 no_part.append(job_id)
         # a copy whose original has gone from Drive stays while its score is in the concert

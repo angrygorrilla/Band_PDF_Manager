@@ -13,3 +13,8 @@ export const AUTH0_TOKEN_PARAMS = {
 
 // OAuth client ID of the Google Cloud "Web application" client
 export const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID ?? "";
+
+// API key for Google's file picker; without it, adding scores that are already in Drive is not offered
+export const GOOGLE_API_KEY = import.meta.env.VITE_GOOGLE_API_KEY ?? "";
+// the number of the Google Cloud project, which client IDs start with. The picker grants access to this project
+export const GOOGLE_APP_ID = GOOGLE_CLIENT_ID.split("-")[0];

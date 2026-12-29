@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useApi } from "../useApi";
 import Confirm from "./Confirm";
 
-// Under a saved score: open it again to change its parts, or remove it.
+// Under a saved score: open it again to change its parts, or remove it. One that was added from the user's Drive
+// has no split to change, and removing it leaves its files alone.
 // onReopened(job) gets the job that changes the score; onRemoved() is called once its folder is in the trash.
 // busy: another job is being followed, so a second one can't be started yet.
 const ScoreActions = ({ score, concerts, busy, onReopened, onRemoved }) => {
@@ -25,17 +26,19 @@ const ScoreActions = ({ score, concerts, busy, onReopened, onRemoved }) => {
 
   return (
     <div className="row">
-      <button type="button" className="small" disabled={busy || working} aria-label={`Change the parts of ${score.title}`}
+      {!score.imported && <button type="button" className="small" disabled={busy || working} aria-label={`Change the parts of ${score.title}`}
               onClick={() => run(async () => onReopened(await api.json(`/jobs/${score.job_id}/reopen`, { method: "POST" })))}>
         Change parts
-      </button>
+      </button>}
       <Confirm
         label="Remove"
         ariaLabel={`Remove ${score.title}`}
         disabled={working}
-        question={`Move this score's folder, and everything in it, to your Drive's trash? ${inConcerts.length > 0
+        question={score.imported
+          ? "Take this score off the list? Its files stay in your Drive as they are, and you can add it again."
+          : `Move this score's folder, and everything in it, to your Drive's trash? ${inConcerts.length > 0
           ? `Parts already copied for ${inConcerts.join(", ")} stay there. ` : ""}Google deletes it after 30 days; until then, restoring the folder in Drive brings the score back.`}
-        choices={[{ label: "Move to trash", danger: true, onChoose: () => run(async () => {
+        choices={[{ label: score.imported ? "Take off the list" : "Move to trash", danger: !score.imported, onChoose: () => run(async () => {
           await api.json(`/scores/${score.job_id}`, { method: "DELETE" });
           await onRemoved();
         }) }]}
