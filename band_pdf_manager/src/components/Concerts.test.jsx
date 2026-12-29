@@ -21,7 +21,7 @@ const planOf = (extra = {}, section = {}) => ({
   missing: [], unassigned: [], rename: false, remove_folders: [],
   scores: [{ job_id: "j1", title: "Sleigh Ride", in_drive: true }],
   sections: [{ id: "s1", name: "Trumpets", empty: false, folder_url: null, copied: [], to_copy: ["Sleigh Ride - Trumpet 1.pdf"],
-               to_remove: [], people: [{ email: "ann@x.org", has_access: false }], to_unshare: [], no_part: [], ...section }],
+               to_remove: [], to_rename: [], people: [{ email: "ann@x.org", has_access: false }], to_unshare: [], no_part: [], ...section }],
   ...extra,
 });
 const SECTION = { id: "s1", name: "Trumpets", instruments: ["Trumpet"], emails: ["ann@x.org"], players: {}, chairs: [] };

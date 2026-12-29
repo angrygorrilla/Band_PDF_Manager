@@ -177,8 +177,49 @@ describe("ReviewSplit", () => {
           { name: "Flute", first: 2, last: 3, skip: false, folder: null },
           { name: "Trumpet 1", first: 4, last: 6, skip: false, folder: null },
         ],
+        flat: false,
       },
     });
+  });
+
+  const saved = () => api.json.mock.calls.find(([, options]) => options?.method === "PUT")[1].body;
+
+  it("renames the piece, and every file with it", async () => {
+    renderReview();
+    const name = await screen.findByLabelText("Name of the piece");
+    expect(name.value).toBe("Hands of Mercy");
+    fireEvent.change(name, { target: { value: "" } });
+    expect(screen.getByRole("alert").textContent).toBe("Give the piece a name.");
+    expect(saveButton().disabled).toBe(true);
+
+    fireEvent.change(name, { target: { value: " Sing,  Sing! " } });
+    expect(screen.getByRole("heading", { name: "Sing, Sing!" })).toBeTruthy();
+    expect(files()).toEqual(["Sing, Sing! - Flute.pdfpages 2–3", "Sing, Sing! - Trumpet.pdfpages 4–6"]);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saved().title).toBe("Sing, Sing!"));
+  });
+
+  it("puts every file in one folder", async () => {
+    renderReview();
+    fireEvent.change(await screen.findByLabelText("Name of part 2"), { target: { value: "Trumpet 1" } });
+    fireEvent.change(screen.getByLabelText("Name of part 3"), { target: { value: "Trumpet 2" } });
+    expect(files()[0]).toBe("Trumpet › Hands of Mercy - Trumpet 1.pdfpages 2–3");
+    fireEvent.click(screen.getByLabelText("Put every file in one folder"));
+    expect(files()[0]).toBe("Hands of Mercy - Trumpet 1.pdfpages 2–3");
+    expect(screen.queryByRole("button", { name: "Add to a folder" })).toBeNull();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saved().flat).toBe(true));
+    expect(saved()).not.toHaveProperty("title"); // it was not renamed
+  });
+
+  it("undoes a new name and the one folder too", async () => {
+    renderReview();
+    const name = await screen.findByLabelText("Name of the piece");
+    fireEvent.change(name, { target: { value: "Carol" } });
+    fireEvent.click(screen.getByLabelText("Put every file in one folder"));
+    fireEvent.click(screen.getByRole("button", { name: "Undo my changes" }));
+    expect([name.value, screen.getByLabelText("Put every file in one folder").checked]).toEqual(["Hands of Mercy", false]);
+    expect(screen.getByRole("button", { name: "Undo my changes" }).disabled).toBe(true);
   });
 
   describe("Add to a folder", () => {
@@ -330,12 +371,12 @@ describe("ReviewSplit", () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });
     fireEvent.click(screen.getByRole("button", { name: "Join with part below" }));
-    expect(screen.getAllByRole("textbox")).toHaveLength(2);
+    expect(screen.getAllByLabelText(/^Name of part/)).toHaveLength(2);
     expect(screen.getByLabelText("Name of part 1").value).toBe("Flute");
     expect(files()[0]).toBe("Hands of Mercy - Flute.pdfpages 1–3");
 
     fireEvent.click(screen.getByRole("button", { name: "Undo my changes" }));
-    expect(screen.getAllByRole("textbox")).toHaveLength(3);
+    expect(screen.getAllByLabelText(/^Name of part/)).toHaveLength(3);
     expect(screen.getByRole("button", { name: "Undo my changes" }).disabled).toBe(true);
   });
 

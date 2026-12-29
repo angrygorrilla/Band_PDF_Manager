@@ -5,7 +5,7 @@ const STEPS = [
   ["Connect Google Drive", "The app can only see the files and folders it creates. It never sees anything else in your Drive."],
   ["Upload a full score", "One PDF with every part in it, as it came off the scanner. Up to 100 MB."],
   ["Let it read the pages", "It reads the part name printed on each page, such as “Clarinet” or “Horn 1”, and works out where each part starts and ends. This usually takes under a minute."],
-  ["Check the parts", "You see every page with the part it was given. Fix a name, move a page, or leave a page out, then save."],
+  ["Check the parts", "You see every page with the part it was given. Fix a name, move a page, or leave a page out. You can also rename the piece, then save."],
   ["Find them in Drive", "Each part is saved as its own PDF, ready to share with the player."],
 ];
 
@@ -19,7 +19,7 @@ const DriveTree = () => (
             <span className="folder">Band PDF Manager</span> <span className="note">made when you connect Drive</span>
             <ul>
               <li>
-                <span className="folder">Humoreske</span> <span className="note">one folder per score, named after the PDF</span>
+                <span className="folder">Humoreske</span> <span className="note">one folder per score, named after the piece</span>
                 <ul>
                   <li><span className="file">Humoreske.pdf</span> <span className="note">the full score, with a bookmark for each part</span></li>
                   <li><span className="file">Humoreske - Clarinet.pdf</span></li>

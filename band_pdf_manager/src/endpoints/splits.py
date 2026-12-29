@@ -2,6 +2,7 @@
 
 A split is {"page_count": n, "segments": [{"name", "first", "last", "skip", "folder"}, ...]}.
 folder is the Drive folder the librarian chose for the part, or None for the usual one (see drive_folders).
+A split saved with "flat": True has no folders: every file goes straight in the score's folder.
 Segments cover pages 1..n once each, in order. Pages are numbered from 1 here and in the API;
 split_to_files turns them into the 0-based indexes the PDF splitter uses.
 """
@@ -11,6 +12,7 @@ import unicodedata
 import part_names
 
 NAME_MAX = 80
+TITLE_MAX = 120  # of a piece, which names its folder and every file in it
 # letters, digits, spaces, - ( ) & , . ' # and the flat and sharp signs (as in "Horn in E♭") are kept;
 # everything else (including _ and accents that are not joined to their letter) is removed.
 # splitModel.js in the browser follows the same rules.
@@ -23,6 +25,14 @@ def clean_name(name):
         return ""
     name = _NOT_ALLOWED.sub("", " ".join(unicodedata.normalize("NFC", name).split()))
     return " ".join(name.split())[:NAME_MAX].strip()
+
+
+def clean_title(title):
+    """The name typed for a piece, with its whitespace tidied, or None if it can't be used.
+
+    Unlike a part's name it may have any characters ("What's Up?"), as the name of an uploaded file may."""
+    title = " ".join(title.split()) if isinstance(title, str) else ""
+    return title if 0 < len(title) <= TITLE_MAX else None
 
 
 def name_key(name):
@@ -181,14 +191,17 @@ def segment_names(segments):
     return [seg["name"] if seg["skip"] else saved[name_key(seg["name"])] for seg in segments]
 
 
-def drive_folders(segments):
+def drive_folders(segments, flat=False):
     """The Drive folder each file of split_to_files(segments) goes in, or None for none.
 
+    With flat, that is None for all of them, whatever folders were chosen.
     A folder the librarian chose for a part wins; a file made of several parts takes the first one chosen.
     Otherwise the file goes in its instrument's folder (see instrument_folders). Chosen folders whose names
     match ignoring case are one folder, with the first spelling, and an instrument folder of the same name
     is that folder too. splitModel.js does the same.
     """
+    if flat:
+        return [None] * len(split_to_files(segments))
     chosen = {}
     for seg in segments:
         if seg["skip"]:

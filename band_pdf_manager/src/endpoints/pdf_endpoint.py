@@ -147,7 +147,7 @@ def split_pdf(pdf_path, files, parts_dir):
 #pdf_path is None for a score that came without one (zip_scores.py); parts may be made as they are asked for
 #put the original score and its parts in a new folder under the user's "Band PDF Manager" folder;
 #a part goes in a folder there if folders says so (splits.drive_folders: the folder the librarian chose,
-#or "Trumpet" for Trumpet 1 and 2, an instrument with several parts)
+#or "Trumpet" for Trumpet 1 and 2, an instrument with several parts; none if the split is flat)
 def upload_to_drive(job, pdf_path, parts, folders):
     creds = google_auth.get_credentials(job["auth0_sub"])
     if creds is None:
@@ -230,9 +230,9 @@ def read_saved_split(job, pdf_path, pages_dir):
 def replace_in_drive(job, score_path, parts, folders):
     import reopen
     saved = db.get_job(job["replaces"])
-    title = score_title(saved["filename"])
+    title = score_title(job["filename"])
     reopen.replace_files(drive_service_for(job), saved, job, parts, folders, score_path,
-                         lambda name: part_name(title, name))
+                         lambda name: part_name(title, name), title if title != score_title(saved["filename"]) else None)
     return saved["drive_folder_id"]
 
 
@@ -314,7 +314,7 @@ def save_job(job):
         return save_zip(job)
     segments = job["final_split"]["segments"]
     files = splits.split_to_files(segments)
-    folders = splits.drive_folders(segments)
+    folders = splits.drive_folders(segments, job["final_split"].get("flat", False))
     with job_files.current().workspace(job["id"]) as work:
         pdf_path = os.path.join(work, SCORE_NAME)
         try:
@@ -578,11 +578,13 @@ def get_split(job_id):
     if job["status"] != "review" or zip_scores.is_zip(job["filename"]):
         return not_in_review(job)
     proposal = job["proposed_split"]
+    saved = db.get_job(job["replaces"]) if job.get("replaces") else None  # a score opened again keeps its layout
     return jsonify({
         "job": job_json(job),
         "page_count": job["page_count"],
         "proposed_split": {"page_count": proposal["page_count"], "segments": proposal["segments"],
-                           "source": proposal.get("source", "scan")},
+                           "source": proposal.get("source", "scan"),
+                           "flat": bool(saved and (saved["final_split"] or {}).get("flat"))},
         "ocr_text_per_page": proposal["ocr_text_per_page"],
     })
 
@@ -668,7 +670,8 @@ def get_page_image(job_id, page):
     return response
 
 
-#save the librarian's split; the score is then split and uploaded in the background
+#save the librarian's split; the score is then split and uploaded in the background.
+#Body: {"segments": ..., "flat": true to use no folders, "title": the piece's new name, if it was given one}
 @app.route("/jobs/<string:job_id>/split", methods=["PUT"])
 @requires_auth
 def save_split(job_id):
@@ -677,14 +680,23 @@ def save_split(job_id):
         return not_found()
     if job["status"] != "review" or zip_scores.is_zip(job["filename"]):
         return not_in_review(job)
-    segments, problems = splits.validate_split(request.get_json(silent=True), job["page_count"])
+    body = request.get_json(silent=True)
+    segments, problems = splits.validate_split(body, job["page_count"])
+    renamed = {}
+    if isinstance(body, dict) and body.get("title") is not None:
+        title = splits.clean_title(body["title"])
+        # the title takes the place of the uploaded file's name
+        renamed = {"filename": f"{title}.pdf"}
+        if title is None:
+            problems.append({"segment": None,
+                             "message": f"Give the piece a name of up to {splits.TITLE_MAX} characters."})
     if problems:
         return jsonify({"code": "invalid_split", "description": "The split has problems. Fix them and save again.",
                         "problems": problems}), 400
-    final = {"page_count": job["page_count"], "segments": segments}
+    final = {"page_count": job["page_count"], "segments": segments, "flat": body.get("flat") is True}
     # only the first save wins if the same job is saved twice at once
     if not db.update_job(job_id, "splitting", from_status="review", final_split=final, reviewed_at=utc_now(),
-                         parts_count=len(splits.split_to_files(segments))):
+                         parts_count=len(splits.split_to_files(segments)), **renamed):
         return not_in_review(db.get_job(job_id))
     enqueue(SAVE, job_id)
     return jsonify(job_json(db.get_job(job_id)))

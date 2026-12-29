@@ -8,6 +8,7 @@
 import { parseName } from "./partNames";
 
 export const NAME_MAX = 80;
+export const TITLE_MAX = 120; // of a piece, which names its folder and every file in it
 
 let nextId = 1;
 const newId = () => `seg-${nextId++}`;
@@ -19,7 +20,7 @@ export function fromProposal(segments) {
   }));
 }
 
-// what PUT /jobs/<id>/split expects
+// the segments PUT /jobs/<id>/split expects
 export function toRequest(segments) {
   return {
     segments: segments.map(({ name, first, last, skip, folder }) => ({ name, first, last, skip, folder: folder ?? null })),
@@ -35,6 +36,9 @@ export function cleanName(name) {
   const kept = collapse(name.normalize("NFC")).replace(/[^\p{L}\p{N} \-()&,.'#♭♯]/gu, "");
   return collapse(kept).slice(0, NAME_MAX).trim();
 }
+
+// tidy the name typed for a piece the way the server will. Unlike a part's name it may have any characters
+export const cleanTitle = (title) => title.split(/\s+/).filter(Boolean).join(" ");
 
 // parts whose names match ignoring case become one file; a flat or sharp sign matches b or #
 // ("Horn in E♭" and "Horn in Eb" are one part)
@@ -158,8 +162,9 @@ export function instrumentFolders(names) {
 // with several are all numbered. folder is the Drive folder the file goes in, or null: the one the librarian
 // chose for its part (the first chosen, for a file of several parts), else its instrument's folder (see
 // instrumentFolders). Folders whose names match ignoring case are one, with the first spelling.
+// flat is for a split saved with no folders: folder is null for every file, whatever was chosen.
 // As on the server (splits.drive_folders).
-export function previewFiles(segments) {
+export function previewFiles(segments, flat = false) {
   const files = new Map();
   for (const s of segments) {
     if (s.skip) continue;
@@ -173,7 +178,7 @@ export function previewFiles(segments) {
   }
   const list = [...files.values()];
   const names = numberParts(list.map((f) => f.name));
-  const folders = instrumentFolders(names).map((auto, i) => list[i].chosen || auto);
+  const folders = instrumentFolders(names).map((auto, i) => (flat ? null : list[i].chosen || auto));
   const spelling = new Map();
   for (const folder of folders) if (folder && !spelling.has(nameKey(folder))) spelling.set(nameKey(folder), folder);
   return list.map((f, i) => ({

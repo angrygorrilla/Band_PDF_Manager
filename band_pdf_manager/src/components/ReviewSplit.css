@@ -493,6 +493,42 @@
   width: 100%;
 }
 
+.piece {
+  margin: 0.4rem 0 0.7rem;
+}
+
+.piece label {
+  font-size: 0.9em;
+}
+
+.piece #piece-name {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0.2rem 0;
+  font: inherit;
+  padding: 0.3em 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.piece #piece-name:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.piece #piece-name[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.piece .flat {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+
 .files {
   list-style: none;
   padding: 0;

@@ -13,6 +13,7 @@ import {
   numberParts,
   folderNames,
   previewFiles,
+  cleanTitle,
   rename,
   segmentColours,
   segmentIndexForPage,
@@ -222,7 +223,20 @@ describe("setFolder and chosen folders", () => {
   });
 });
 
+describe("cleanTitle", () => {
+  it("tidies whitespace and keeps every other character", () => {
+    expect(cleanTitle("  What's  Up?\t(Op. 5/2) ")).toBe("What's Up? (Op. 5/2)");
+    expect(cleanTitle("   ")).toBe("");
+  });
+});
+
 describe("previewFiles", () => {
+  it("puts no file in a folder when flat, and still numbers the parts", () => {
+    const segments = fromProposal([{ ...seg("Flute", 1, 1), folder: "Woodwinds" }, seg("Trumpet", 2, 2), seg("Trumpet 2", 3, 3)]);
+    expect(previewFiles(segments, true).map((f) => [f.name, f.folder]))
+      .toEqual([["Flute", null], ["Trumpet 1", null], ["Trumpet 2", null]]);
+  });
+
   it("lists the files that will be saved", () => {
     const files = previewFiles(fromProposal(PROPOSAL));
     expect(files.map((f) => [f.name, f.pages])).toEqual([

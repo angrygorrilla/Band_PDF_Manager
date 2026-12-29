@@ -89,18 +89,18 @@ class ReopenTestCase(concert_tests.ConcertTestCase):
         os.makedirs(pages_dir, exist_ok=True)
         return SCORE_TEXT
 
-    def saved(self, filename, segments):
+    def saved(self, filename, segments, **body):
         job_id = db.create_job("auth0|alice", filename)
         os.makedirs(job_files.job_dir(job_id))
         api_tests.make_pdf(os.path.join(job_files.job_dir(job_id), pdf_endpoint.SCORE_NAME), 6)
         pdf_endpoint.run_task(pdf_endpoint.READ, job_id)
-        self.save(job_id, segments)
+        self.save(job_id, segments, **body)
         self.assertEqual(db.get_job(job_id)["status"], "done")
         self.scans = 0
         return job_id
 
-    def save(self, job_id, segments):
-        self.call("put", f"/jobs/{job_id}/split", {"segments": segments})
+    def save(self, job_id, segments, **body):
+        self.call("put", f"/jobs/{job_id}/split", {"segments": segments, **body})
         self.work()
         return db.get_job(job_id)
 
@@ -161,6 +161,50 @@ class ReopenTests(ReopenTestCase):
         after = self.drive.of_score(self.job_id)
         self.assertEqual(after["Carol - Flute.pdf"][2], "Woodwinds")
         self.assertIn("Carol - Tuba.pdf", after)
+
+    def test_flattening_moves_only_the_parts_in_folders_and_is_remembered(self):
+        split = [seg("Flute", 1, 2), seg("Trumpet 1", 3, 3), seg("Trumpet 2", 4, 4), seg("Tuba", 5, 6)]
+        self.save(self.reopen(), split)
+        before = self.drive.of_score(self.job_id)
+        new_id = self.reopen()
+        self.assertFalse(self.proposal(new_id)["proposed_split"]["flat"])
+        self.save(new_id, split, flat=True)
+        after = self.drive.of_score(self.job_id)
+        self.assertEqual({folder for _, _, folder in after.values()}, {"Carol"})
+        self.assertEqual({n for n in after if after[n] == before[n]}, {"Carol.pdf", "Carol - Flute.pdf", "Carol - Tuba.pdf"})
+        # opened again it is still flat, even if its pages are scanned again
+        new_id = self.reopen()
+        self.assertTrue(self.proposal(new_id)["proposed_split"]["flat"])
+        self.call("post", f"/jobs/{new_id}/scan", {})
+        self.work()
+        self.assertTrue(self.proposal(new_id)["proposed_split"]["flat"])
+
+    def test_renaming_a_saved_score_keeps_its_files(self):
+        before = self.drive.of_score(self.job_id)
+        job = self.save(self.reopen(), [seg("Flute", 1, 2), *self.SPLIT[2:]], title="Silent Night")
+        self.assertEqual((job["status"], job["error"]), ("done", None))
+        after = self.drive.of_score(self.job_id)
+        self.assertEqual({name: folder for name, (_, _, folder) in after.items()}, {
+            n: "Silent Night" for n in ("Silent Night.pdf", "Silent Night - Flute.pdf", "Silent Night - Trumpet.pdf",
+                                        "Silent Night - Tuba.pdf")})
+        for part in (".pdf", " - Trumpet.pdf", " - Tuba.pdf"):
+            self.assertEqual(after[f"Silent Night{part}"][0], before[f"Carol{part}"][0])
+        [score] = self.call("get", "/files")
+        self.assertEqual((score["title"], len(score["parts"])), ("Silent Night", 3))
+        self.assertEqual(self.proposal(self.reopen())["job"]["title"], "Silent Night")
+
+    def test_files_that_could_not_be_renamed_are_named(self):
+        new_id, tuba, rename = self.reopen(), self.drive.of_score(self.job_id)["Carol - Tuba.pdf"][0], drive_client.rename
+
+        def stuck(service, file_id, name):
+            if file_id == tuba:
+                raise concert_tests.http_error(500, "backendError")
+            rename(service, file_id, name)
+        with mock.patch.object(drive_client, "rename", side_effect=stuck):
+            job = self.save(new_id, self.SPLIT, title="Silent Night")
+        self.assertIn("Your changes are saved", job["error"])
+        self.assertIn("Carol - Tuba.pdf", job["error"])
+        self.assertIn("Silent Night - Flute.pdf", self.drive.of_score(self.job_id))
 
     def test_a_failed_save_leaves_the_score_as_it_was(self):
         before = self.drive.of_score(self.job_id)
@@ -250,6 +294,21 @@ class ReopenedConcertTests(ReopenTestCase):
         self.save(self.reopen(), [seg("Flute", 1, 2), *self.SPLIT[2:]])
         self.assertEqual(self.left_to_do(concert_id), [])
 
+    def test_the_next_update_renames_the_copies_of_a_renamed_score(self):
+        self.section(emails="")
+        concert_id = self.concert(self.job_id)
+        self.sync(concert_id)
+        [copy] = [i["id"] for i in self.drive.items.values() if i["appProperties"].get("bpm_kind") == "concert_part"]
+        self.save(self.reopen(), self.SPLIT, title="Silent Night")
+        plan = self.plan(concert_id)
+        self.assertEqual((plan["scores"][0]["title"], plan["sections"][0]["to_rename"]),
+                         ("Silent Night", ["Silent Night - Trumpet.pdf"]))
+        self.assertEqual(self.left_to_do(concert_id), [])  # nothing to copy or remove
+        self.sync(concert_id)
+        self.assertEqual(self.drive.tree()["Trumpets Christmas 2026"], ["Silent Night - Trumpet.pdf"])
+        self.assertEqual(self.drive.items[copy]["name"], "Silent Night - Trumpet.pdf")
+        self.assertEqual(self.plan(concert_id)["sections"][0]["to_rename"], [])
+
     def test_removing_a_score_leaves_its_copies(self):
         self.section(emails="")
         concert_id = self.concert(self.job_id)
@@ -261,6 +320,35 @@ class ReopenedConcertTests(ReopenTestCase):
         self.assertEqual((plan["scores"][0]["in_drive"], self.left_to_do(concert_id)), (False, []))
         self.drive.items[db.get_job(self.job_id)["drive_folder_id"]]["trashed"] = False  # restored in Drive
         self.assertEqual(len(self.call("get", "/files")), 1)
+
+
+class FlatScoreTests(ReopenTestCase):
+    """Parts are told apart by their tags in Drive, never by the folder they are in, so a flat score needs no more."""
+    SPLIT = [seg("Flute", 1, 1), seg("Trumpet 1", 2, 2), seg("Trumpet 2", 3, 3), seg("Horn in F", 4, 4),
+             seg("Horn in E♭", 5, 5), seg("Tuba", 6, 6)]
+
+    def setUp(self):
+        super().setUp()
+        self.flat_id = self.saved("Carol.pdf", self.SPLIT, flat=True)
+
+    def test_your_scores_and_concerts_see_the_same_parts_flat_or_in_folders(self):
+        folders = [{f for _, _, f in self.drive.of_score(j).values()} for j in (self.job_id, self.flat_id)]
+        self.assertEqual(folders, [{"Carol", "Trumpet", "Horn"}, {"Carol"}])
+
+        listed = {s["job_id"]: [(p["name"], p["instrument"]) for p in s["parts"]] for s in self.call("get", "/files")}
+        self.assertEqual(len(listed[self.flat_id]), 6)
+        self.assertEqual(listed[self.flat_id], listed[self.job_id])
+
+        # a section, someone who plays only Trumpet 2, and one with two keys of an instrument
+        self.call("post", "/sections", {"name": "Trumpets", "instruments": ["Trumpet"], "emails": ["ann@x.org", "bob@x.org"],
+                                        "players": {"bob@x.org": ["Trumpet 2"]}}, 201)
+        self.section("Horns", ["Horn"], "")
+        copies = [[(s["name"], s["to_copy"]) for s in self.plan(self.concert(j, name=n))["sections"]]
+                  for j, n in ((self.job_id, "In folders"), (self.flat_id, "Flat"))]
+        self.assertEqual(sorted(copies[1]), [
+            ("Horns", ["Carol - Horn in E♭.pdf", "Carol - Horn in F.pdf"]), ("Trumpet 2", ["Carol - Trumpet 2.pdf"]),
+            ("Trumpets", ["Carol - Trumpet 1.pdf", "Carol - Trumpet 2.pdf"])])
+        self.assertEqual(copies[0], copies[1])
 
 
 if __name__ == "__main__":

@@ -251,6 +251,10 @@ def make_plan(concert, sections, sources, tree, owner_email=None):
             "no_part": no_part,
             "present": present,
             "copy": [{"source": source_id, **f} for source_id, f in wanted.items() if source_id not in present],
+            # copies made before the piece was renamed
+            "rename_files": [{"source": source_id, "id": r["id"], "name": wanted[source_id]["name"]}
+                             for source_id, r in present.items()
+                             if source_id in wanted and r["name"] != wanted[source_id]["name"]],
             "remove": [r for r in remove if exists and r["id"] in items],
             "people": people,
             "unshare": {e: pid for e, pid in shared.items() if e not in section["emails"]},
@@ -362,8 +366,8 @@ class Update:
             raise ConcertError("Something was deleted in Google Drive. Choose what to do about it, then update again.")
         plans = [p for p in plan["sections"] if not p["empty"]]
         self.total = len(plan["remove_folders"]) + sum(
-            1 + len(p["copy"]) + len(p["remove"]) + len(p["unshare"]) + sum(not x["has_access"] for x in p["people"])
-            for p in plans)
+            1 + len(p["copy"]) + len(p["remove"]) + len(p["rename_files"]) + len(p["unshare"])
+            + sum(not x["has_access"] for x in p["people"]) for p in plans)
         self.save()
 
         for f in plan["remove_folders"]:
@@ -405,6 +409,10 @@ class Update:
         for r in p["remove"]:
             drive_client.trash(service, r["id"])
             del folder["files"][r["source"]]
+            self.step()
+        for f in p["rename_files"]:
+            drive_client.rename(service, f["id"], f["name"])
+            folder["files"][f["source"]]["name"] = f["name"]
             self.step()
         for f in p["copy"]:
             copy_id = self.attempt(
@@ -662,6 +670,7 @@ def plan_json(plan, concert, sources):
             "copied": [r["name"] for r in p["present"].values()],
             "to_copy": [f["name"] for f in p["copy"]],
             "to_remove": [r["name"] for r in p["remove"]],
+            "to_rename": [f["name"] for f in p["rename_files"]],
             "people": p["people"],
             # scores that have the instrument, but not this player's part of it
             "no_part": [titles[j] for j in p["no_part"]],

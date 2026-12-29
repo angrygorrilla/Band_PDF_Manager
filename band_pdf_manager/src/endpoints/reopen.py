@@ -7,7 +7,8 @@ Saving puts the changes into the score's own folder and record:
 - a part with the same name, pages and folder keeps its file, and so its link;
 - the others are uploaded as new files, and the files they replace are then moved to the trash;
 - the full score keeps its file, with new bookmarks. Its bpm_rev tag counts these saves: it tells concerts.py
-  that a part gone from the score was replaced, not lost.
+  that a part gone from the score was replaced, not lost;
+- if the piece was given another name, its folder and the files it keeps are renamed.
 """
 import logging
 
@@ -51,17 +52,20 @@ def saved_split(saved, pdf_path):
 
 
 #{part name key: (its pages, its folder's name key)} of a split
-def _layout(segments):
+def _layout(split):
+    segments = split["segments"]
     return {splits.name_key(name): (pages, folder and splits.name_key(folder))
-            for (name, pages), folder in zip(splits.split_to_files(segments), splits.drive_folders(segments))}
+            for (name, pages), folder in zip(splits.split_to_files(segments),
+                                             splits.drive_folders(segments, split.get("flat", False)))}
 
 
 #put the split of `job` in place of the one `saved` has. parts are [(name, path)] for the new split, folders the
-#folder each goes in, and score_path the bookmarked full score; file_name(part name) is what a part's file is called
-def replace_files(service, saved, job, parts, folders, score_path, file_name):
+#folder each goes in, and score_path the bookmarked full score; file_name(part name) is what a part's file is called.
+#title is the piece's new name, or None if it keeps the one it has
+def replace_files(service, saved, job, parts, folders, score_path, file_name, title=None):
     score, old = score_files(service, saved["id"])
-    before = _layout(saved["final_split"]["segments"]) if saved["final_split"] else {}
-    after = _layout(job["final_split"]["segments"])
+    before = _layout(saved["final_split"]) if saved["final_split"] else {}
+    after = _layout(job["final_split"])
     in_drive = {splits.name_key(f["appProperties"].get("bpm_instrument") or "") for f in old}
     unchanged = {key for key, layout in after.items() if before.get(key) == layout and key in in_drive}
 
@@ -94,16 +98,35 @@ def replace_files(service, saved, job, parts, folders, score_path, file_name):
 
     # the record first: from here on the new files are the score's
     db.update_job(saved["id"], "done", from_status="done", final_split=job["final_split"],
-                  page_count=job["page_count"], parts_count=len(parts))
-    left = []
+                  page_count=job["page_count"], parts_count=len(parts), filename=job["filename"])
+    left, misnamed = [], []
+
+    def rename(file_id, old_name, name):
+        try:
+            drive_client.rename(service, file_id, name)
+        except Exception:
+            log.exception("job %s: could not rename %s", job["id"], file_id)
+            misnamed.append(old_name)
+    if title:
+        rename(saved["drive_folder_id"], "the score's folder", title)
+        rename(score["id"], score["name"], f"{title}.pdf")
     for f in old:
-        if splits.name_key(f["appProperties"].get("bpm_instrument") or "") not in unchanged:
+        part = f["appProperties"].get("bpm_instrument") or ""
+        if splits.name_key(part) in unchanged:
+            if title:
+                rename(f["id"], f["name"], file_name(part))
+        else:
             try:
                 drive_client.trash(service, f["id"])
             except Exception:
                 log.exception("job %s: could not trash replaced file %s", job["id"], f["id"])
                 left.append(f["name"])
+    problems = []
     if left:
-        raise ReopenError("Your changes are saved, but these old files could not be moved to the trash. "
-                          f"Delete them in Google Drive: {', '.join(left)}")
+        problems.append("these old files could not be moved to the trash. "
+                        f"Delete them in Google Drive: {', '.join(left)}")
+    if misnamed:
+        problems.append(f"these could not be renamed. Rename them in Google Drive: {', '.join(misnamed)}")
+    if problems:
+        raise ReopenError(f"Your changes are saved, but {'. Also, '.join(problems)}")
     log.info("job %s: score %s changed, %d parts new, %d kept", job["id"], saved["id"], len(added), len(unchanged))

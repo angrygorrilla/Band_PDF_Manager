@@ -107,6 +107,7 @@ function planned(plan) {
       newFolders && `Make ${count(newFolders, "shared folder")}`,
       total("to_copy") && `Copy ${count(total("to_copy"), "part")}`,
       total("to_remove") && `Remove ${count(total("to_remove"), "part")}`,
+      total("to_rename") && `Rename ${count(total("to_rename"), "part")} to match`,
       plan.rename && "Rename folders to match",
       plan.remove_folders.length && `Move to the trash, and stop sharing: ${plan.remove_folders.join(", ")}`,
       newPeople && `Give ${count(newPeople, "person", "people")} access`,

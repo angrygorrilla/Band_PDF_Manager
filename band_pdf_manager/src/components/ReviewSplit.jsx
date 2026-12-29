@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useApi } from "../useApi";
 import { useMediaQuery } from "../useMediaQuery";
 import {
+  cleanTitle,
   driveFileName,
   folderInstrument,
   folderNames,
@@ -21,6 +22,7 @@ import {
   setSkip,
   skippedPages,
   splitAt,
+  TITLE_MAX,
   toRequest,
   validate,
 } from "../splitModel";
@@ -54,6 +56,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const [loadError, setLoadError] = useState(null);
   const [original, setOriginal] = useState([]);
   const [segments, setSegments] = useState([]);
+  const [typedTitle, setTypedTitle] = useState(""); // the piece's name, as typed
+  const [flat, setFlat] = useState(false); // save every file in the piece's folder, with no folders in it
   const [selected, setSelected] = useState(0);
   const [serverProblems, setServerProblems] = useState([]);
   const [busy, setBusy] = useState(null); // "saving" | "cancelling" | null
@@ -68,6 +72,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
         setData(body);
         setOriginal(proposal);
         setSegments(proposal);
+        setTypedTitle(body.job.title);
+        setFlat(!!body.proposed_split.flat);
       },
       (error) => !stopped && setLoadError(error.message),
     );
@@ -97,13 +103,21 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
     [api, jobId],
   );
 
-  const edit = useCallback((change) => {
-    setSegments((prev) => change(prev));
+  const clearErrors = useCallback(() => {
     setServerProblems([]);
     setActionError(null);
   }, []);
+  const edit = useCallback((change) => {
+    setSegments((prev) => change(prev));
+    clearErrors();
+  }, [clearErrors]);
 
-  const changed = isChanged(segments, original);
+  const wasTitled = data?.job.title ?? "";
+  const wasFlat = !!data?.proposed_split.flat;
+  // a name left as it was is not tidied, so opening the screen never renames anything
+  const title = typedTitle === wasTitled ? wasTitled : cleanTitle(typedTitle);
+  const renamed = title !== wasTitled;
+  const changed = isChanged(segments, original) || renamed || flat !== wasFlat;
   // warn before closing the tab with unsaved changes
   useEffect(() => {
     if (!changed || busy) return;
@@ -118,11 +132,13 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const ocr = data?.ocr_text_per_page ?? [];
   const pageCount = data?.page_count ?? 0;
   const colours = useMemo(() => segmentColours(segments), [segments]);
-  const files = useMemo(() => previewFiles(segments), [segments]);
+  const files = useMemo(() => previewFiles(segments, flat), [segments, flat]);
   const folders = useMemo(() => folderNames(files), [files]);
   const missing = useMemo(() => missingParts(files.map((f) => f.name)), [files]);
   const notSaved = useMemo(() => skippedPages(segments), [segments]);
-  const problems = useMemo(() => [...validate(segments), ...serverProblems], [segments, serverProblems]);
+  const problems = useMemo(() => [
+    ...(title ? [] : [{ segment: null, message: "Give the piece a name." }]), ...validate(segments), ...serverProblems,
+  ], [title, segments, serverProblems]);
   const current = Math.min(selected, segments.length - 1);
 
   if (loadError) {
@@ -135,7 +151,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   }
   if (!data) return <section className="review"><p>⏳ Loading the pages…</p></section>;
 
-  const title = data.job.title;
+  const shownTitle = title || wasTitled; // while the box is empty
   const { source } = data.proposed_split;
   const fromBookmarks = source === "bookmarks";
   const replaces = !!data.job.replaces; // a saved score, opened again
@@ -187,7 +203,9 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
     setBusy("saving");
     setActionError(null);
     try {
-      onSaved(await api.json(`/jobs/${jobId}/split`, { method: "PUT", body: toRequest(segments) }));
+      onSaved(await api.json(`/jobs/${jobId}/split`, {
+        method: "PUT", body: { ...toRequest(segments), flat, ...(renamed && { title }) },
+      }));
     } catch (error) {
       if (error.code === "invalid_split") setServerProblems(error.body.problems ?? []);
       setActionError(error.message);
@@ -238,7 +256,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
           <li>4 · Save to Google Drive</li>
         </ol>
       </header>
-      <h2 id="review-title">{title}</h2>
+      <h2 id="review-title">{shownTitle}</h2>
       <p className="review-intro">
         {plural(pageCount, "page")}. {source === "saved" ? "You saved" : fromBookmarks ? "The PDF's bookmarks name" : "The scan found"}{" "}
         {plural(instruments, "instrument")}. Check where each part
@@ -288,6 +306,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
                 onSelect={() => setSelected(i)}
                 onRename={(name) => edit((prev) => rename(prev, i, name))}
                 onSkip={(skip) => edit((prev) => setSkip(prev, i, skip))}
+                flat={flat}
                 folders={folders}
                 onFolder={(folder) => edit((prev) => setFolder(prev, i, folder))}
                 onSplit={() => splitInTwo(i)}
@@ -305,15 +324,43 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
           </datalist>
           <section className="panel" aria-labelledby="files-title">
             <h3 id="files-title">Files that will be saved</h3>
+            <div className="piece">
+              <label htmlFor="piece-name">Name of the piece</label>
+              <input
+                id="piece-name"
+                value={typedTitle}
+                maxLength={TITLE_MAX}
+                aria-invalid={!title}
+                aria-describedby="piece-name-hint"
+                onChange={(e) => {
+                  setTypedTitle(e.target.value);
+                  clearErrors();
+                }}
+              />
+              <p id="piece-name-hint" className="hint">Names the folder in Drive, and every file in it.</p>
+              <label className="flat">
+                <input
+                  type="checkbox"
+                  checked={flat}
+                  onChange={(e) => {
+                    setFlat(e.target.checked);
+                    clearErrors();
+                  }}
+                />
+                Put every file in one folder
+              </label>
+            </div>
             <p className="hint">
-              In Google Drive › Band PDF Manager › {title}. Parts with the same name are joined into one file.
-              An instrument with several parts gets a folder of its own, and every part is numbered. To choose a
-              part's folder yourself, use Add to a folder on the part.
+              In Google Drive › Band PDF Manager › {shownTitle}. Parts with the same name are joined into one file.{" "}
+              {flat ? "Every part of an instrument with several is numbered."
+                : `An instrument with several parts gets a folder of its own, and every part is numbered. To choose a
+                  part's folder yourself, use Add to a folder on the part.`}
+              {replaces && flat && !wasFlat && " A folder this empties stays in your Drive: delete it there."}
             </p>
             <ul className="files">
               {files.map((f) => (
                 <li key={f.name.toLowerCase()}>
-                  <span>{f.folder && <span className="hint">{f.folder} › </span>}{driveFileName(title, f.name)}</span>
+                  <span>{f.folder && <span className="hint">{f.folder} › </span>}{driveFileName(shownTitle, f.name)}</span>
                   <span className="hint">{formatPages(f.pages)}</span>
                 </li>
               ))}
@@ -337,7 +384,16 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
             {busy === "saving" ? "Saving…" : `Save ${plural(files.length, "part")} to Google Drive`}
           </button>
           <div className="review-actions">
-            <button onClick={() => edit(() => original)} disabled={!changed || busy !== null}>Undo my changes</button>
+            <button
+              onClick={() => {
+                edit(() => original);
+                setTypedTitle(wasTitled);
+                setFlat(wasFlat);
+              }}
+              disabled={!(changed || typedTitle !== wasTitled) || busy !== null}
+            >
+              Undo my changes
+            </button>
             <button className="danger" onClick={cancel} disabled={busy !== null}>
               {busy === "cancelling" ? "Cancelling…" : replaces ? "Cancel these changes" : "Cancel this upload"}
             </button>
@@ -680,7 +736,7 @@ function PageImage({ page, loadImage, root, onHover, onLeave, onOpen }) {
 }
 
 function PartCard({ scanned, seg, thumbnail, index, count, colour, ocrLines, selected, problems, onSelect, onRename, onSkip,
-  onSplit, onJoinAbove, onJoinBelow, folders, onFolder }) {
+  onSplit, onJoinAbove, onJoinBelow, flat, folders, onFolder }) {
   const pages = formatPages(Array.from({ length: seg.last - seg.first + 1 }, (_, i) => seg.first + i));
   const read = !scanned ? "from the bookmarks" : ocrLines.length ? `scan read ${ocrLines.map((l) => `“${l}”`).join(", ")}` : "no instrument name found";
   return (
@@ -709,7 +765,7 @@ function PartCard({ scanned, seg, thumbnail, index, count, colour, ocrLines, sel
           </p>
         </div>
       </div>
-      {seg.folder && !seg.skip && (
+      {seg.folder && !seg.skip && !flat && (
         <p className="hint part-folder">
           In the folder <b>{seg.folder}</b>{" "}
           <button type="button" className="link-button" onClick={(e) => { e.stopPropagation(); onFolder(null); }}>
@@ -726,7 +782,7 @@ function PartCard({ scanned, seg, thumbnail, index, count, colour, ocrLines, sel
         {seg.last > seg.first && <button type="button" onClick={onSplit}>Split this part in two</button>}
         {index > 0 && <button type="button" onClick={onJoinAbove}>Join with part above</button>}
         {index === 0 && count > 1 && <button type="button" onClick={onJoinBelow}>Join with part below</button>}
-        {!seg.skip && (
+        {!seg.skip && !flat && (
           <FolderPicker
             index={index}
             current={seg.folder}
