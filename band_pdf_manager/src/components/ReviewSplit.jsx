@@ -3,7 +3,10 @@ import { createPortal } from "react-dom";
 import { useApi } from "../useApi";
 import { useMediaQuery } from "../useMediaQuery";
 import {
+  canBeCopy,
   cleanTitle,
+  copiesUnlike,
+  copyNumbers,
   driveFileName,
   folderInstrument,
   folderNames,
@@ -18,6 +21,7 @@ import {
   previewFiles,
   rename,
   segmentColours,
+  setCopy,
   setFolder,
   setSkip,
   skippedPages,
@@ -134,6 +138,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const colours = useMemo(() => segmentColours(segments), [segments]);
   const files = useMemo(() => previewFiles(segments, flat), [segments, flat]);
   const folders = useMemo(() => folderNames(files), [files]);
+  const copies = useMemo(() => copyNumbers(segments), [segments]);
   const missing = useMemo(() => missingParts(files.map((f) => f.name)), [files]);
   const notSaved = useMemo(() => skippedPages(segments), [segments]);
   const problems = useMemo(() => [
@@ -152,7 +157,9 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   if (!data) return <section className="review"><p>⏳ Loading the pages…</p></section>;
 
   const shownTitle = title || wasTitled; // while the box is empty
-  const { source } = data.proposed_split;
+  const { source, listed } = data.proposed_split;
+  const hasCopies = files.some((f) => f.copies > 1);
+  const unlike = copiesUnlike(listed, files);
   const fromBookmarks = source === "bookmarks";
   const replaces = !!data.job.replaces; // a saved score, opened again
   // Trumpet 1 and Trumpet 2 are one instrument, and so are Horn in F and Horn in E♭
@@ -281,6 +288,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
       <div className="review-body">
         <ScorePages
           segments={segments}
+          copies={copies}
           colours={colours}
           ocr={ocr}
           scanned={!fromBookmarks}
@@ -303,6 +311,9 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
                 ocrLines={unique(ocr.slice(seg.first - 1, seg.last))}
                 selected={i === current}
                 problems={problemsFor(i)}
+                copy={copies[i]}
+                canCopy={canBeCopy(segments, i)}
+                onCopy={(copy) => edit((prev) => setCopy(prev, i, copy))}
                 onSelect={() => setSelected(i)}
                 onRename={(name) => edit((prev) => rename(prev, i, name))}
                 onSkip={(skip) => edit((prev) => setSkip(prev, i, skip))}
@@ -361,11 +372,12 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
               {files.map((f) => (
                 <li key={f.name.toLowerCase()}>
                   <span>{f.folder && <span className="hint">{f.folder} › </span>}{driveFileName(shownTitle, f.name)}</span>
-                  <span className="hint">{formatPages(f.pages)}</span>
+                  <span className="hint">{formatPages(f.pages)}{f.copies > 1 && ` · ${f.copies} copies`}</span>
                 </li>
               ))}
             </ul>
             <p className="hint">
+              {hasCopies && "Where the score has several copies of a part, one is saved and the rest are counted. "}
               {replaces && "Parts you don't change keep their files. The old files of the others go to your Drive's trash. "}
               {notSaved.length ? `Not saved: ${formatPages(notSaved)}. ` : ""}{replaces ? "The full score stays." : "The full score is always saved too."}
             </p>
@@ -375,6 +387,15 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
             <p className="hint" role="status">
               No {missing.join(", ")} found. If the score has {missing.length === 1 ? "it" : "them"}, check that
               each part starts on the right page. You can save either way.
+            </p>
+          )}
+          {unlike.length > 0 && (
+            <p className="hint" role="status">
+              {hasCopies
+                ? `The list of parts on page ${listed.page} gives other numbers of copies: ${unlike
+                  .map((f) => `${f.name} (${f.listed} listed, ${f.found} found)`).join(", ")}.`
+                : `The list of parts on page ${listed.page} gives several copies of some parts, but only one of each was found.`}
+              {" "}You can save either way.
             </p>
           )}
           {generalProblems.map((p) => <p key={p.message} role="alert" className="problem">{p.message}</p>)}
@@ -411,7 +432,7 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
 // it big, beside its thumbnail; clicking or tapping it opens it over the whole screen.
 // On a phone the card takes the row's full width with the thumbnail inside it (renderPart's second argument),
 // each row has its own height, and the pages scroll with the window rather than in a box of their own.
-function ScorePages({ segments, colours, ocr, scanned, pageCount, selected, onSelect, onMove, onStartPart, loadImage,
+function ScorePages({ segments, copies, colours, ocr, scanned, pageCount, selected, onSelect, onMove, onStartPart, loadImage,
   renderPart }) {
   const scroller = useRef(null);
   const content = useRef(null);
@@ -507,10 +528,10 @@ function ScorePages({ segments, colours, ocr, scanned, pageCount, selected, onSe
             return (
               <div key={seg.id} className={`part-line${i === selected ? " selected" : ""}`}>
                 <span className="part-tag" style={{ top: top + 4, background: colour ?? undefined }}>
-                  {seg.skip ? `${name} (not saved)` : name}
+                  {seg.skip ? `${name} (not saved)` : copies[i] ? `${name} (copy ${copies[i]})` : name}
                 </span>
                 <span
-                  className={`line${seg.skip ? " skipped" : ""}`}
+                  className={`line${seg.skip ? " skipped" : copies[i] ? " copy" : ""}`}
                   style={{
                     top: top + DOT_Y,
                     height: rowTop(seg.last + 1) - top - DOT_Y - 6,
@@ -735,7 +756,7 @@ function PageImage({ page, loadImage, root, onHover, onLeave, onOpen }) {
   );
 }
 
-function PartCard({ scanned, seg, thumbnail, index, count, colour, ocrLines, selected, problems, onSelect, onRename, onSkip,
+function PartCard({ scanned, seg, thumbnail, index, count, colour, ocrLines, selected, problems, copy, canCopy, onCopy, onSelect, onRename, onSkip,
   onSplit, onJoinAbove, onJoinBelow, flat, folders, onFolder }) {
   const pages = formatPages(Array.from({ length: seg.last - seg.first + 1 }, (_, i) => seg.first + i));
   const read = !scanned ? "from the bookmarks" : ocrLines.length ? `scan read ${ocrLines.map((l) => `“${l}”`).join(", ")}` : "no instrument name found";
@@ -762,10 +783,11 @@ function PartCard({ scanned, seg, thumbnail, index, count, colour, ocrLines, sel
           <p className="hint">
             {pages[0].toUpperCase() + pages.slice(1)} · {read}
             {seg.skip && " · not saved"}
+            {copy && ` · copy ${copy} of this part, not saved again`}
           </p>
         </div>
       </div>
-      {seg.folder && !seg.skip && !flat && (
+      {seg.folder && !seg.skip && !copy && !flat && (
         <p className="hint part-folder">
           In the folder <b>{seg.folder}</b>{" "}
           <button type="button" className="link-button" onClick={(e) => { e.stopPropagation(); onFolder(null); }}>
@@ -779,10 +801,12 @@ function PartCard({ scanned, seg, thumbnail, index, count, colour, ocrLines, sel
         <button type="button" onClick={() => { onSelect(); onSkip(!seg.skip); }}>
           {seg.skip ? "Save these pages" : "Don't save these pages"}
         </button>
+        {copy ? <button type="button" onClick={() => onCopy(false)}>Not a copy</button>
+          : canCopy && <button type="button" onClick={() => onCopy(true)}>This is another copy</button>}
         {seg.last > seg.first && <button type="button" onClick={onSplit}>Split this part in two</button>}
         {index > 0 && <button type="button" onClick={onJoinAbove}>Join with part above</button>}
         {index === 0 && count > 1 && <button type="button" onClick={onJoinBelow}>Join with part below</button>}
-        {!seg.skip && !flat && (
+        {!seg.skip && !copy && !flat && (
           <FolderPicker
             index={index}
             current={seg.folder}

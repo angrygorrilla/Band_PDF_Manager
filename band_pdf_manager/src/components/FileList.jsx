@@ -119,6 +119,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy }) => {
                     <a href={part.url} target="_blank" rel="noreferrer" title={part.name}>
                       {partLabel(part.name, score.title)}
                     </a>
+                    {part.copies > 1 && <span className="hint" title={`The score has ${part.copies} copies of this part`}> ×{part.copies}</span>}
                   </li>
                 ))}
               </ul>

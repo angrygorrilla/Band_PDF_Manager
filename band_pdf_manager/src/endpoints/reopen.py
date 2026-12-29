@@ -48,6 +48,7 @@ def saved_split(saved, pdf_path):
                      for seg, name in zip(final["segments"], splits.segment_names(final["segments"]))],
         "ocr_text_per_page": text if len(text) == count else [[] for _ in range(count)],
         "source": "saved",
+        "listed": scan.get("listed"),
     }
 
 

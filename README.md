@@ -142,6 +142,19 @@ The review screen has two choices about what is saved, under **Files that will b
 
 Both can be changed later with **Change parts**. The app finds a score's parts by the tags it puts on each file in Drive (`bpm_job_id`, `bpm_kind` and `bpm_instrument`), never by the folder they are in, so "Your scores" and concerts work the same either way.
 
+## Copies of a part
+
+Publishers often put several copies of a part in one PDF, one for each player. The app saves one of each and counts the rest: "Your scores" shows `Flute 1 ×4`. The full score in Drive keeps every page, with a bookmark for each copy.
+
+What decides is **the picture of the page**. The title, part name and page numbers aren't enough: a trombone part in bass clef and the same part in treble clef can share all three. A copy is left out only if each of its pages looks like a page that is saved, so no music is lost. Two things help when scans of a page are only nearly alike:
+
+- the publisher's **list of parts** near the start ("4 - Flute 1"), if the part's pages divide into that many;
+- **page numbers** that start again (1/3, 2/3, 3/3, 1/3…).
+
+The list is never enough by itself: many PDFs have it but hold one of each part. Where it and the pages differ, the review screen says so. There, **Not a copy** and **This is another copy** correct what was found. The rules are in `band_pdf_manager/src/endpoints/copies.py`.
+
+A score split from its bookmarks isn't checked for copies, unless this app made the bookmarks.
+
 ## Finding parts
 
 "Your scores" lists each score's parts in score order (flutes first, percussion last), the order of `instruments.json`. **By instrument** shows every part for one instrument across all the scores instead, such as all the Tuba parts. When checking a split, the review screen says if a numbered part seems to be missing, such as a Trumpet 1 and 3 with no 2.

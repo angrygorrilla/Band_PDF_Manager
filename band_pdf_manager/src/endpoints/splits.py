@@ -2,10 +2,12 @@
 
 A split is {"page_count": n, "segments": [{"name", "first", "last", "skip", "folder"}, ...]}.
 folder is the Drive folder the librarian chose for the part, or None for the usual one (see drive_folders).
+"copy": True marks another copy of the part with that name: its pages are not saved again, only counted.
 A split saved with "flat": True has no folders: every file goes straight in the score's folder.
 Segments cover pages 1..n once each, in order. Pages are numbered from 1 here and in the API;
 split_to_files turns them into the 0-based indexes the PDF splitter uses.
 """
+import math
 import re
 import unicodedata
 
@@ -83,6 +85,10 @@ def validate_split(data, page_count):
             problem("'folder' must be a folder name, or null for the usual folder.")
             continue
         folder = clean_name(folder) or None
+        copy = seg.get("copy", False)
+        if not isinstance(copy, bool):
+            problem("'copy' must be true or false.")
+            continue
 
         if first != expected_first:
             if first > expected_first:
@@ -96,7 +102,8 @@ def validate_split(data, page_count):
             problem(f"This part ends at page {last}, but the score has {page_count} pages.")
         if not skip and not name:
             problem("Give this part a name, or choose not to save its pages.")
-        segments.append({"name": name, "first": first, "last": last, "skip": skip, "folder": folder})
+        segments.append({"name": name, "first": first, "last": last, "skip": skip, "folder": folder,
+                         **({"copy": True} if copy and not skip else {})})
         expected_first = max(expected_first, last + 1)
 
     if not problems and expected_first <= page_count:
@@ -104,7 +111,33 @@ def validate_split(data, page_count):
                          "message": f"The last part must end at page {page_count}, the last page of the score."})
     if not problems and all(seg["skip"] for seg in segments):
         problems.append({"segment": None, "message": "Choose at least one part to save."})
-    return (None, problems) if problems else (segments, [])
+    return (None, problems) if problems else (settle_copies(segments), [])
+
+
+def settle_copies(segments):
+    """Every part needs one copy that is saved: where all the segments with a name are copies, the first is the part.
+
+    So a part is never lost by renaming the one it was a copy of. splitModel.js does the same."""
+    settled = {name_key(seg["name"]) for seg in segments if not seg["skip"] and not seg.get("copy")}
+    result = []
+    for seg in segments:
+        if seg.get("copy") and not seg["skip"] and name_key(seg["name"]) not in settled:
+            settled.add(name_key(seg["name"]))
+            seg = {key: value for key, value in seg.items() if key != "copy"}
+        result.append(seg)
+    return result
+
+
+def copy_counts(segments):
+    """{name of a file split_to_files makes: how many copies of it the score has}, for those with more than one.
+
+    A file saved from two places has two segments in each copy."""
+    saved, copies = {}, {}
+    for seg, name in zip(segments, segment_names(segments)):
+        if not seg["skip"]:
+            which = copies if seg.get("copy") else saved
+            which[name] = which.get(name, 0) + 1
+    return {name: 1 + math.ceil(count / saved[name]) for name, count in copies.items()}
 
 
 # a part number at the end of a name: "Trumpet 2", "Horn 3 & 4", "Clarinet Solo"
@@ -169,13 +202,13 @@ def instrument_folders(names):
 def split_to_files(segments):
     """Turn an approved split into [(name, [0-based page indexes]), ...], one entry per file to save.
 
-    Skipped segments are dropped. Segments with the same name are joined into one file, pages in order.
+    Skipped segments and extra copies are dropped. Segments with the same name are joined into one file, pages in order.
     Files are in the order their name first appears; the first spelling of a name is used.
     When an instrument has several parts, all of them are numbered (see number_parts).
     """
     files = {}
     for seg in segments:
-        if seg["skip"]:
+        if seg["skip"] or seg.get("copy"):
             continue
         name = clean_name(seg["name"])
         entry = files.setdefault(name_key(name), (name, []))
@@ -185,10 +218,16 @@ def split_to_files(segments):
 
 
 def segment_names(segments):
-    """The name each segment's pages are saved under, numbered as split_to_files does; a skipped one keeps its own."""
-    keys = list(dict.fromkeys(name_key(seg["name"]) for seg in segments if not seg["skip"]))
+    """The name each segment's pages are saved under, numbered as split_to_files does; a skipped one keeps its own.
+    A copy has the name of its part."""
+    keys = _file_keys(segments)
     saved = dict(zip(keys, (name for name, _ in split_to_files(segments))))
     return [seg["name"] if seg["skip"] else saved[name_key(seg["name"])] for seg in segments]
+
+
+def _file_keys(segments):
+    """The name_key of each file of split_to_files, in its order."""
+    return list(dict.fromkeys(name_key(seg["name"]) for seg in segments if not seg["skip"] and not seg.get("copy")))
 
 
 def drive_folders(segments, flat=False):
@@ -204,14 +243,13 @@ def drive_folders(segments, flat=False):
         return [None] * len(split_to_files(segments))
     chosen = {}
     for seg in segments:
-        if seg["skip"]:
+        if seg["skip"] or seg.get("copy"):
             continue
         key = name_key(seg["name"])
         if seg.get("folder") and key not in chosen:
             chosen[key] = clean_name(seg["folder"])
     names = [name for name, _ in split_to_files(segments)]
-    # split_to_files keeps the files in the order their names first appear, as `chosen` was filled
-    keys = list(dict.fromkeys(name_key(seg["name"]) for seg in segments if not seg["skip"]))
+    keys = _file_keys(segments)
     folders = [chosen.get(key) or auto for key, auto in zip(keys, instrument_folders(names))]
     spelling = {}
     for folder in folders:
