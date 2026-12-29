@@ -8,8 +8,8 @@ const POLL_MS = 3000
 
 // Uploads a score as soon as it is chosen, and follows its job. The job lives in the parent, so it can also follow a job
 // the librarian has just saved from the review screen.
-// onReview(jobId) opens the review screen; it is called once when a followed job finishes reading.
-// onJobDone is called when a job's parts are in Drive.
+// onReview(jobId, kind) opens the review screen (kind: "score" or "zip"); it is called once when a followed job finishes reading.
+// onJobDone(job) is called when a job's parts are in Drive.
 const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
   const [file, setFile] = useState(null)
   const [uploading, setUploading] = useState(false)
@@ -35,8 +35,8 @@ const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
         if (stopped) return
         const { onJobChange, onReview, onJobDone } = callbacks.current
         onJobChange(latest)
-        if (latest.status === "review") onReview?.(latest.id)
-        if (latest.status === "done") onJobDone?.()
+        if (latest.status === "review") onReview?.(latest.id, latest.kind)
+        if (latest.status === "done") onJobDone?.(latest)
       } catch (error) {
         console.error("Could not check the job", error)
       }
@@ -84,11 +84,11 @@ const SingleFileUploader = ({ job, onJobChange, onReview, onJobDone }) => {
 
   return (
     <>
-      <p className="hint">One PDF with every part in it, up to 100 MB. It uploads as soon as you choose it.</p>
+      <p className="hint">One PDF with every part in it, or a zipped folder (.zip) of a score’s separate parts. Up to 100 MB. It uploads as soon as you choose it.</p>
       <div className="picker">
         {/* one upload at a time: the picker waits while a file is sent and while its job is being worked on */}
-        <input id="file" type="file" accept="application/pdf,.pdf" onChange={handleFileChange}
-               aria-label="Choose a PDF score to upload" disabled={uploading || !jobSettled} />
+        <input id="file" type="file" accept="application/pdf,.pdf,application/zip,.zip" onChange={handleFileChange}
+               aria-label="Choose a score to upload, as a PDF or a zipped folder" disabled={uploading || !jobSettled} />
       </div>
       {file && <p className="chosen hint">{file.name} · {formatSize(file.size)}</p>}
 
@@ -115,12 +115,12 @@ const JobStatus = ({ job, onReview }) => {
       return <p>⏳ {job.filename}: waiting to be read…</p>
     case "reading":
     case "processing":
-      return <p>⏳ {job.filename}: reading the pages… (this can take a few minutes)</p>
+      return <p>⏳ {job.filename}: {job.kind === "zip" ? "looking at the files…" : "reading the pages… (this can take a few minutes)"}</p>
     case "review":
       return (
         <p>
-          📝 {job.filename}: pages read. Waiting for you to check the parts.{" "}
-          <button onClick={() => onReview?.(job.id)}>Check parts</button>
+          📝 {job.filename}: {job.kind === "zip" ? "files" : "pages"} read. Waiting for you to check the parts.{" "}
+          <button onClick={() => onReview?.(job.id, job.kind)}>Check parts</button>
         </p>
       )
     case "splitting":

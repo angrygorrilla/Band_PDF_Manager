@@ -12,6 +12,7 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - **Concerts and sections** (the Concerts tab, `concerts.py`): the librarian makes a concert from saved scores, and lists each section's instruments and email addresses. "Update Drive" copies the parts to a folder per section and shares it with those people.
 - In Drive, each score is one flat folder: the full score, plus `<score> - <part>.pdf` for each part.
 - **Saved scores** can be opened again to change their split, which replaces only the files that differ (`reopen.py`), or removed.
+- **A zipped folder of parts** can be uploaded in place of a full score (`zip_scores.py`): the librarian checks which part each file is, and the files are saved to Drive as a split score's are.
 - **Scores already in Drive** can be added (`import_scores.py`), with their parts read from file or folder names, common abbreviations included (`file_names.py`). The files stay where they are.
 - **Bookmarks:** every PDF saved is bookmarked with its parts' names. A score uploaded with such bookmarks is not scanned, unless the librarian asks for it on the review screen.
 

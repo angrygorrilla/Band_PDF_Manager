@@ -42,7 +42,7 @@ CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"  # what 
 
 
 class LocalFiles:
-    def upload_target(self, job_id):
+    def upload_target(self, job_id, content_type="application/pdf"):
         """None: the browser sends the score to the API (PUT /jobs/<id>/file)."""
         return None
 
@@ -104,12 +104,12 @@ class CloudStorageFiles:
     def _name(self, job_id, *parts):
         return self.PREFIX + "/".join((job_id, *parts))
 
-    def upload_target(self, job_id):
-        """A signed URL the browser PUTs the score to, valid for UPLOAD_MINUTES."""
+    def upload_target(self, job_id, content_type="application/pdf"):
+        """A signed URL the browser PUTs the score (or a zip of its parts, see zip_scores.py) to, valid for UPLOAD_MINUTES."""
         url = self.bucket.blob(self._name(job_id, SCORE_NAME)).generate_signed_url(
-            version="v4", method="PUT", content_type="application/pdf",
+            version="v4", method="PUT", content_type=content_type,
             expiration=timedelta(minutes=UPLOAD_MINUTES), **self._signing())
-        return {"url": url, "method": "PUT", "headers": {"Content-Type": "application/pdf"}}
+        return {"url": url, "method": "PUT", "headers": {"Content-Type": content_type}}
 
     def _signing(self):
         """On Cloud Run the credentials hold no private key, so the URL is signed through the IAM API with

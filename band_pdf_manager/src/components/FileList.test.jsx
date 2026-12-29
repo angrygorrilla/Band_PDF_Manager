@@ -46,7 +46,7 @@ describe("FileList", () => {
   });
 
   it("lists a score added from Drive by its parts, and only takes it off the list", async () => {
-    const added = { ...score("j3", "Carol"), folder_url: null, score: null, imported: true,
+    const added = { ...score("j3", "Carol"), folder_url: null, score: null, imported: true, has_split: false,
                     parts: [{ id: "p", name: "2.pdf", url: "https://drive/p", instrument: "Trumpet 2" }] };
     api.json.mockImplementation(async (path) => (path === "/files" ? [added] : []));
     render(<FileList refreshKey={0} onReview={() => {}} />);

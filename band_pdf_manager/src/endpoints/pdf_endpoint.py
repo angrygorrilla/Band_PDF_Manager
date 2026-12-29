@@ -21,6 +21,7 @@ import import_scores
 import job_files
 import splits
 import task_queue
+import zip_scores
 from auth import register_auth_error_handler, requires_auth
 from google_auth import google_bp
 from reports import reports_bp
@@ -143,6 +144,7 @@ def split_pdf(pdf_path, files, parts_dir):
     return [(name, path) for (name, _), path in zip(files, paths)]
 
 
+#pdf_path is None for a score that came without one (zip_scores.py); parts may be made as they are asked for
 #put the original score and its parts in a new folder under the user's "Band PDF Manager" folder;
 #a part goes in a folder there if folders says so (splits.drive_folders: the folder the librarian chose,
 #or "Trumpet" for Trumpet 1 and 2, an instrument with several parts)
@@ -160,8 +162,9 @@ def upload_to_drive(job, pdf_path, parts, folders):
         title = score_title(job["filename"])
         folder_id = drive_client.create_folder(
             service, title, root_id, {"bpm_kind": "job", "bpm_job_id": job["id"]})
-        drive_client.upload_file(service, pdf_path, f"{title}.pdf", folder_id,
-                                 {"bpm_kind": "score", "bpm_job_id": job["id"]})
+        if pdf_path:
+            drive_client.upload_file(service, pdf_path, f"{title}.pdf", folder_id,
+                                     {"bpm_kind": "score", "bpm_job_id": job["id"]})
         folder_ids = {}
         for (name, path), folder in zip(parts, folders):
             parent_id = folder_id
@@ -175,7 +178,7 @@ def upload_to_drive(job, pdf_path, parts, folders):
         return folder_id
     except RefreshError as e:
         if google_auth.disconnect_if_revoked(e, job["auth0_sub"]):
-            raise JobError(google_auth.DRIVE_REVOKED_MESSAGE + " Then upload the PDF again.")
+            raise JobError(google_auth.DRIVE_REVOKED_MESSAGE + " Then upload it again.")
         raise
 
 
@@ -240,6 +243,8 @@ def replace_in_drive(job, score_path, parts, folders):
 def read_job(job):
     if not db.update_job(job["id"], "reading", from_status="queued"):
         return False
+    if zip_scores.is_zip(job["filename"]):
+        return read_zip(job)
     if job.get("replaces") and job["proposed_split"] != SCAN:
         try:
             changing_score(job, lambda: fetch_saved_score(job))
@@ -265,11 +270,48 @@ def read_job(job):
     log.info("job %s read: %d pages, waiting for review", job["id"], proposal["page_count"])
 
 
+#step 1 for a zipped folder of parts: list what is in it, with the part each file looks like
+def read_zip(job):
+    try:
+        with job_files.current().workspace(job["id"]) as work:
+            proposal = zip_scores.read(os.path.join(work, SCORE_NAME), job["filename"], MAX_UPLOAD_BYTES)
+    except zip_scores.ZipError as e:
+        raise JobError(str(e)) from e
+    db.update_job(job["id"], "review", proposed_split=proposal)
+    log.info("job %s read: a zip of %d files, waiting for review", job["id"], len(proposal["files"]))
+
+
+#step 2 for a zipped folder: upload the files the librarian chose
+def save_zip(job):
+    files = job["final_split"]["files"]
+    parts = [f for f in files if not f["score"]]
+    with job_files.current().workspace(job["id"]) as work:
+        zip_path = os.path.join(work, SCORE_NAME)
+
+        def taken_out(which, folder):
+            return zip_scores.extract(zip_path, which, os.path.join(work, folder), MAX_UPLOAD_BYTES)
+        try:
+            # the full score stays on disk while `full` waits to be asked for another, which it never is
+            full = taken_out([f for f in files if f["score"]], "full")
+            _, score_path = next(full, (None, None))
+            folder_id = upload_to_drive(job, score_path, taken_out(parts, "parts"), zip_scores.folders(parts))
+        except zip_scores.ZipError as e:
+            raise JobError(str(e)) from e
+        except JobError:
+            raise
+        except Exception as e:
+            raise JobError("Could not upload the parts to Google Drive. Try again later.") from e
+    db.update_job(job["id"], "done", drive_folder_id=folder_id)
+    log.info("job %s done: %d parts from a zip -> folder %s", job["id"], len(parts), folder_id)
+
+
 #step 2: split the score the way the librarian approved and upload the parts.
 #returns False, doing nothing, if another run has already claimed it (splitting -> uploading)
 def save_job(job):
     if not db.update_job(job["id"], "uploading", from_status="splitting"):
         return False
+    if zip_scores.is_zip(job["filename"]):
+        return save_zip(job)
     segments = job["final_split"]["segments"]
     files = splits.split_to_files(segments)
     folders = splits.drive_folders(segments)
@@ -444,6 +486,7 @@ def job_json(job):
         "updated_at": job["updated_at"],
         "reviewed_at": job["reviewed_at"],
         "expires_at": expires_at(job),
+        "kind": "zip" if zip_scores.is_zip(job["filename"]) else "score",
         "replaces": job.get("replaces"),  # the saved score this changes, if it was opened again
     }
 
@@ -508,6 +551,7 @@ def list_files():
             "title": score_title(job["filename"]),
             "created_at": job["created_at"],
             "folder_url": drive_client.folder_url(job["drive_folder_id"]) if job["drive_folder_id"] else None,
+            "has_split": not job.get("imported") and not zip_scores.is_zip(job["filename"]),  # one that can be changed
             "imported": bool(job.get("imported")),  # its files were in Drive already: they are the user's own
             "score": drive_file_json(score) if score else None,
             "parts": [drive_file_json(f) for f in parts],
@@ -531,7 +575,7 @@ def get_split(job_id):
     job = own_job(job_id)
     if job is None:
         return not_found()
-    if job["status"] != "review":
+    if job["status"] != "review" or zip_scores.is_zip(job["filename"]):
         return not_in_review(job)
     proposal = job["proposed_split"]
     return jsonify({
@@ -550,8 +594,8 @@ def reopen_job(job_id):
     saved = own_job(job_id)
     if saved is None or saved["status"] != "done" or saved.get("replaces"):
         return not_found()
-    if saved.get("imported"):
-        return jsonify({"code": "imported", "description": "This score was added from your Drive, so there is no split "
+    if saved.get("imported") or zip_scores.is_zip(saved["filename"]):
+        return jsonify({"code": "imported", "description": "This score's parts were added as they are, so there is no split "
                                                            "to change. Remove it and add it again to correct its parts."}), 409
     if db.get_google_account(g.auth0_sub) is None:
         return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive first."}), 409
@@ -631,7 +675,7 @@ def save_split(job_id):
     job = own_job(job_id)
     if job is None:
         return not_found()
-    if job["status"] != "review":
+    if job["status"] != "review" or zip_scores.is_zip(job["filename"]):
         return not_in_review(job)
     segments, problems = splits.validate_split(request.get_json(silent=True), job["page_count"])
     if problems:
@@ -641,6 +685,42 @@ def save_split(job_id):
     # only the first save wins if the same job is saved twice at once
     if not db.update_job(job_id, "splitting", from_status="review", final_split=final, reviewed_at=utc_now(),
                          parts_count=len(splits.split_to_files(segments))):
+        return not_in_review(db.get_job(job_id))
+    enqueue(SAVE, job_id)
+    return jsonify(job_json(db.get_job(job_id)))
+
+
+#the files in a zipped folder, for the librarian to check
+@app.route("/jobs/<string:job_id>/zip", methods=["GET"])
+@requires_auth
+def get_zip(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "review" or not zip_scores.is_zip(job["filename"]):
+        return not_in_review(job)
+    return jsonify({"job": job_json(job), "scan": job["proposed_split"]})
+
+
+#save the files the librarian chose from a zipped folder (the body is as import_scores.read_choices says)
+@app.route("/jobs/<string:job_id>/zip", methods=["PUT"])
+@requires_auth
+def save_zip_choices(job_id):
+    job = own_job(job_id)
+    if job is None:
+        return not_found()
+    if job["status"] != "review" or not zip_scores.is_zip(job["filename"]):
+        return not_in_review(job)
+    title, parts, problem = import_scores.read_choices(request.get_json(silent=True))
+    if problem:
+        return problem
+    if zip_scores.unknown_files(job["proposed_split"], parts):
+        return jsonify({"code": "bad_request", "description": "One of these files is not in the zip."}), 400
+    final = {"source": "zip", "files": [{"id": i, "part": part, "score": is_score}
+                                        for i, (part, is_score) in parts.items()]}
+    # the title the librarian gave takes the place of the zip's name
+    if not db.update_job(job_id, "splitting", from_status="review", final_split=final, reviewed_at=utc_now(),
+                         filename=f"{title}.zip", parts_count=sum(not is_score for _, is_score in parts.values())):
         return not_in_review(db.get_job(job_id))
     enqueue(SAVE, job_id)
     return jsonify(job_json(db.get_job(job_id)))
@@ -660,11 +740,12 @@ def cancel_job(job_id):
 
 
 #why a new upload with this name can't start, as a response; None if it can
-def new_upload_problem(filename):
+def new_upload_problem(filename, zips=False):
     if filename == '':
         return jsonify({"code": "no_file", "description": "No file selected"}), 400
-    if not allowed_file(filename):
-        return jsonify({"code": "bad_file_type", "description": "Only PDF files are supported"}), 400
+    if not allowed_file(filename) and not (zips and zip_scores.is_zip(filename)):
+        return jsonify({"code": "bad_file_type", "description": "Choose a PDF, or a .zip of a score's parts" if zips
+                        else "Only PDF files are supported"}), 400
     if db.get_google_account(g.auth0_sub) is None:
         return jsonify({"code": "drive_not_connected",
                         "description": "Connect Google Drive before uploading"}), 409
@@ -679,16 +760,17 @@ def new_upload_problem(filename):
 def start_upload():
     body = request.get_json(silent=True) or {}
     filename = display_filename(str(body.get("filename") or ""))
-    problem = new_upload_problem(filename)
+    problem = new_upload_problem(filename, zips=True)
     if problem:
         return problem
     size = body.get("size")
     if isinstance(size, int) and size > MAX_UPLOAD_BYTES:
         return too_large()
     job_id = db.create_job(g.auth0_sub, filename, status="awaiting_file")
-    target = job_files.current().upload_target(job_id)
+    content_type = "application/zip" if zip_scores.is_zip(filename) else "application/pdf"
+    target = job_files.current().upload_target(job_id, content_type)
     if target is None:
-        target = {"url": f"/jobs/{job_id}/file", "method": "PUT", "headers": {"Content-Type": "application/pdf"},
+        target = {"url": f"/jobs/{job_id}/file", "method": "PUT", "headers": {"Content-Type": content_type},
                   "api": True}
     return jsonify({"job": job_json(db.get_job(job_id)), "upload": {"api": False, **target}}), 201
 
@@ -726,6 +808,9 @@ def file_uploaded(job_id):
         return jsonify({"code": "no_file", "description": "The PDF has not arrived. Upload it again."}), 400
     if size > MAX_UPLOAD_BYTES:
         problem = too_large()
+    elif zip_scores.is_zip(job["filename"]):
+        problem = None if files.score_head(job_id, 2) == b"PK" else (
+            jsonify({"code": "bad_file_type", "description": "This file is not a zip file."}), 400)
     elif files.score_head(job_id, 5) != b"%PDF-":
         problem = jsonify({"code": "bad_file_type", "description": "This file is not a PDF."}), 400
     else:

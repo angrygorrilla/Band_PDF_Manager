@@ -49,7 +49,7 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Log in/ })).toBeNull();
     expect(screen.getByRole("region", { name: /^1 ?Google Drive$/ }).textContent).toMatch(/drive button/);
-    expect(screen.getByRole("region", { name: /^2 ?Upload a full score$/ }).textContent).toMatch(/uploader/);
+    expect(screen.getByRole("region", { name: /^2 ?Upload a score$/ }).textContent).toMatch(/uploader/);
     expect(screen.getByText("file list")).toBeTruthy();
     expect(screen.getByText(/How it works, and what it puts in your Drive/).closest("details").open).toBe(false);
   });
