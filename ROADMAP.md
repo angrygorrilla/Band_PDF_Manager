@@ -10,7 +10,7 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - **Score order** is the order of `instruments.json` (`scoreOrder.js`). "Your scores" lists parts in it, and can show one instrument's parts across every score. The review screen hints at numbered parts a score seems to lack.
 - Not yet covered: sections on the review screen, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
 - **Concerts and sections** (the Concerts tab, `concerts.py`): the librarian makes a concert from saved scores, and lists each section's instruments and email addresses. "Update Drive" copies the parts to a folder per section and shares it with those people.
-- In Drive, each score is one flat folder: the full score, plus `<score> - <part>.pdf` for each part.
+- In Drive, each score is one folder: the full score, plus `<score> - <part>.pdf` for each part. An instrument with several parts gets a folder in it, unless the librarian chooses one flat folder on the review screen. The piece can be renamed there too.
 - **Saved scores** can be opened again to change their split, which replaces only the files that differ (`reopen.py`), or removed.
 - **Bookmarks:** every PDF saved is bookmarked with its parts' names. A score uploaded with such bookmarks is not scanned, unless the librarian asks for it on the review screen.
 

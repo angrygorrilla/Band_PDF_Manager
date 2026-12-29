@@ -126,6 +126,15 @@ class ValidateSplitTest(unittest.TestCase):
             self.assertEqual(problems[0]["segment"], 0, bad)
 
 
+class CleanTitleTest(unittest.TestCase):
+    def test_whitespace_is_tidied_and_other_characters_kept(self):
+        self.assertEqual(splits.clean_title("  What's  Up?\n(Op. 5/2) "), "What's Up? (Op. 5/2)")
+
+    def test_titles_that_cannot_be_used(self):
+        for bad in ("", "  \t", "x" * (splits.TITLE_MAX + 1), None, 5, ["Carol"]):
+            self.assertIsNone(splits.clean_title(bad), bad)
+
+
 class DriveFoldersTest(unittest.TestCase):
     def folders(self, segments):
         return list(zip([name for name, _ in splits.split_to_files(segments)], splits.drive_folders(segments)))
@@ -152,6 +161,11 @@ class DriveFoldersTest(unittest.TestCase):
             self.folders([seg("Flute", 1, 1), seg("flute", 2, 2, folder="A"), seg("Flute", 3, 3, folder="B"),
                           seg("Oboe", 4, 4, True, "C"), seg("Oboe", 5, 5)]),
             [("Flute", "A"), ("Oboe", None)])
+
+    def test_flat_puts_no_file_in_a_folder(self):
+        segments = [seg("Flute", 1, 1, folder="Woodwinds"), seg("Trumpet 1", 2, 2), seg("Trumpet 2", 3, 3),
+                    seg("Cover", 4, 4, True)]
+        self.assertEqual(splits.drive_folders(segments, flat=True), [None, None, None])
 
     def test_splits_saved_before_folders_could_be_chosen(self):
         old = [{"name": "Flute", "first": 1, "last": 1, "skip": False}]

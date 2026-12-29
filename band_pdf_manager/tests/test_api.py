@@ -447,9 +447,9 @@ class WorkerTestCase(ApiTestCase):
         pdf_endpoint.run_task(pdf_endpoint.READ, job_id)
         return db.get_job(job_id)
 
-    def save(self, job_id, segments, **kw):
-        """PUT the split, then run the save task the endpoint queued."""
-        resp = self.client.put(f"/jobs/{job_id}/split", json={"segments": segments}, headers=bearer(**kw))
+    def save(self, job_id, segments, body=None, **kw):
+        """PUT the split, with anything else in body, then run the save task the endpoint queued."""
+        resp = self.client.put(f"/jobs/{job_id}/split", json={"segments": segments, **(body or {})}, headers=bearer(**kw))
         if resp.status_code == 200:
             self.assertEqual(pdf_endpoint.data_queue.get_nowait(), (pdf_endpoint.SAVE, job_id))
             pdf_endpoint.run_task(pdf_endpoint.SAVE, job_id)
@@ -578,6 +578,27 @@ class SaveTaskTests(WorkerTestCase):
             "Hands of Mercy - Trumpet 2.pdf": "folder-Brass",
             "Hands of Mercy - Tuba.pdf": "job-folder-id",
         })
+
+    def test_a_flat_split_puts_every_file_in_the_scores_folder(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        resp = self.save(job_id, [dict(seg("Flute", 1, 2), folder="Woodwinds"), seg("Trumpet", 3, 4), seg("Trumpet 2", 5, 6)],
+                         {"flat": True})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([name for name, _, _ in self.drive.folders], ["Hands of Mercy"])
+        self.assertEqual({parent for _, parent, _, _ in self.drive.files}, {"job-folder-id"})
+        # numbered and tagged as they would be in folders
+        self.assertEqual([(name, part) for name, part, _ in self.uploaded_parts()], [
+            ("Hands of Mercy - Flute.pdf", "Flute"), ("Hands of Mercy - Trumpet 1.pdf", "Trumpet 1"),
+            ("Hands of Mercy - Trumpet 2.pdf", "Trumpet 2")])
+
+    def test_a_new_title_names_the_folder_and_every_file(self):
+        job_id = self.make_job("scan0042.pdf")
+        self.read(job_id)
+        resp = self.save(job_id, [seg("Tuba", 1, 6)], {"title": " Sing,  Sing! No. 2 "})
+        self.assertEqual(resp.get_json()["title"], "Sing, Sing! No. 2")
+        self.assertEqual([name for name, _, _ in self.drive.folders], ["Sing, Sing! No. 2"])
+        self.assertEqual([name for name, *_ in self.drive.files], ["Sing, Sing! No. 2.pdf", "Sing, Sing! No. 2 - Tuba.pdf"])
 
     def test_every_part_of_an_instrument_with_several_is_numbered(self):
         job_id = self.make_job()
@@ -727,6 +748,15 @@ class ReviewEndpointTests(WorkerTestCase):
         self.assertEqual([p["segment"] for p in body["problems"]], [1, 1])
         self.assertEqual(db.get_job(job_id)["status"], "review")
         self.assertTrue(pdf_endpoint.data_queue.empty())
+
+    def test_a_title_that_cannot_be_used_is_400(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        for title in ("  ", "x" * 121, 7):
+            resp = self.save(job_id, [seg("Tuba", 1, 6)], {"title": title})
+            self.assertEqual((resp.status_code, resp.get_json()["problems"][0]["segment"]), (400, None))
+        job = db.get_job(job_id)
+        self.assertEqual((job["status"], job["filename"]), ("review", "Hands of Mercy.pdf"))
 
     def test_missing_body_is_400(self):
         job_id = self.make_job()

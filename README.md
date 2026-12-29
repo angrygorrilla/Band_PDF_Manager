@@ -133,6 +133,15 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 .venv\Scripts\python band_pdf_manager\tools\test_with_firestore.py
 ```
 
+## Names and folders
+
+The review screen has two choices about what is saved, under **Files that will be saved**:
+
+- **Name of the piece** starts as the PDF's file name. It names the folder in Drive, the full score and every part.
+- **Put every file in one folder** saves the parts beside the full score. Otherwise an instrument with several parts gets a folder of its own, as does any folder chosen for a part.
+
+Both can be changed later with **Change parts**. The app finds a score's parts by the tags it puts on each file in Drive (`bpm_job_id`, `bpm_kind` and `bpm_instrument`), never by the folder they are in, so "Your scores" and concerts work the same either way.
+
 ## Finding parts
 
 "Your scores" lists each score's parts in score order (flutes first, percussion last), the order of `instruments.json`. **By instrument** shows every part for one instrument across all the scores instead, such as all the Tuba parts. When checking a split, the review screen says if a numbered part seems to be missing, such as a Trumpet 1 and 3 with no 2.
@@ -170,7 +179,8 @@ Trashing a folder first ends its players' access, because Google lets people ope
 - a part with the same name, pages and folder keeps its file and its link;
 - the other parts get new files, and the files they replace go to Drive's trash. A folder left empty by this stays;
 - the full score keeps its file, with new bookmarks;
-- a concert with the score shows the difference, and its next update swaps the outdated copies.
+- if the piece was renamed, its folder and the files it keeps are renamed too, and their links stay the same;
+- a concert with the score shows the difference, and its next update swaps the outdated copies, or renames them.
 
 **Remove** moves the score's folder, and everything in it, to the trash. Restoring the folder in Drive brings the score back to the list. Copies already made for a concert stay. The rules are in `band_pdf_manager/src/endpoints/reopen.py`.
 
