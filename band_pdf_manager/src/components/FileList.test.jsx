@@ -30,6 +30,16 @@ describe("FileList", () => {
     expect(links(first)).toEqual(["📁 Sleigh Ride", "Full score", "Flute", "Trumpet 1", "Trumpet 2", "Tuba"]);
   });
 
+  it("says how many copies of a part the score has", async () => {
+    const carol = score("j2", "Carol", "Flute", "Trumpet");
+    carol.parts[0].copies = 4;
+    carol.parts[1].copies = 1;
+    api.json.mockImplementation(async (path) => (path === "/files" ? [carol] : []));
+    render(<FileList refreshKey={0} onReview={() => {}} />);
+    const items = within(await screen.findByRole("article")).getAllByRole("listitem").map((li) => li.textContent);
+    expect(items).toEqual(["Full score", "Flute ×4", "Trumpet"]);
+  });
+
   it("shows one instrument's parts across every score", async () => {
     render(<FileList refreshKey={0} onReview={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: "By instrument" }));

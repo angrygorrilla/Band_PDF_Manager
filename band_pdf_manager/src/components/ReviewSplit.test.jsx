@@ -199,6 +199,29 @@ describe("ReviewSplit", () => {
     await waitFor(() => expect(saved().title).toBe("Sing, Sing!"));
   });
 
+  it("saves one of each part's copies, and says where the parts list differs", async () => {
+    const split = structuredClone(SPLIT);
+    split.proposed_split.segments = [
+      { name: "Flute", first: 1, last: 2, skip: false }, { name: "Flute", first: 3, last: 4, skip: false, copy: true },
+      { name: "Tuba", first: 5, last: 6, skip: false },
+    ];
+    split.proposed_split.listed = { page: 1, counts: { Flute: 3, Tuba: 1 } };
+    api.json.mockResolvedValueOnce(split);
+    renderReview();
+    const card = (await screen.findByLabelText("Name of part 2")).closest(".part");
+    expect(card.textContent).toContain("copy 2 of this part, not saved again");
+    expect(within(card).queryByRole("button", { name: "Add to a folder" })).toBeNull();
+    expect(files()).toEqual(["Hands of Mercy - Flute.pdfpages 1–2 · 2 copies", "Hands of Mercy - Tuba.pdfpages 5–6"]);
+    expect(screen.getByRole("status").textContent).toContain("page 1 gives other numbers of copies: Flute (3 listed, 2 found)");
+
+    fireEvent.click(within(card).getByRole("button", { name: "Not a copy" }));
+    expect(files()[0]).toBe("Hands of Mercy - Flute.pdfpages 1–4");
+    expect(screen.getByRole("status").textContent).toContain("only one of each was found");
+    fireEvent.click(within(card).getByRole("button", { name: "This is another copy" }));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saved().segments.map((s) => !!s.copy)).toEqual([false, true, false]));
+  });
+
   it("puts every file in one folder", async () => {
     renderReview();
     fireEvent.change(await screen.findByLabelText("Name of part 2"), { target: { value: "Trumpet 1" } });

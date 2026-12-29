@@ -109,9 +109,9 @@ def read_pages(pdf_path, pages_dir):
     return pdf_page_titles.read_pages(pdf_path, pages_dir)
 
 
-def propose_split(page_texts):
+def propose_split(page_texts, pdf_path):
     import pdf_page_titles
-    return pdf_page_titles.propose_split(page_texts)
+    return pdf_page_titles.propose_split(page_texts, pdf_path)
 
 
 #the split the score's bookmarks give, with the page images saved for the librarian; None if it has none
@@ -259,7 +259,7 @@ def read_job(job):
             if job["proposed_split"] != SCAN:
                 proposal = read_saved_split(job, pdf_path, pages_dir) or read_bookmarks(pdf_path, pages_dir)
             if proposal is None:
-                proposal = propose_split(read_pages(pdf_path, pages_dir))
+                proposal = propose_split(read_pages(pdf_path, pages_dir), pdf_path)
     except Exception as e:
         # an OCR service that failed (eg. Cloud Vision) says so, rather than blaming the PDF
         message = getattr(e, "user_message", None) or "Could not read this PDF. Check that it is a valid, unencrypted PDF."
@@ -546,6 +546,7 @@ def list_files():
         score = next((f for f in job_files if f["appProperties"].get("bpm_kind") == "score"), None)
         parts = sorted((f for f in job_files if f["appProperties"].get("bpm_kind") == "part"),
                        key=lambda f: f["name"].lower())
+        copies = splits.copy_counts((job["final_split"] or {}).get("segments", []))
         scores.append({
             "job_id": job["id"],
             "title": score_title(job["filename"]),
@@ -554,7 +555,8 @@ def list_files():
             "has_split": not job.get("imported") and not zip_scores.is_zip(job["filename"]),  # one that can be changed
             "imported": bool(job.get("imported")),  # its files were in Drive already: they are the user's own
             "score": drive_file_json(score) if score else None,
-            "parts": [drive_file_json(f) for f in parts],
+            "parts": [{**drive_file_json(f), "copies": copies.get(f["appProperties"].get("bpm_instrument"), 1)}
+                      for f in parts],
         })
     return jsonify(scores)
 
@@ -583,7 +585,7 @@ def get_split(job_id):
         "job": job_json(job),
         "page_count": job["page_count"],
         "proposed_split": {"page_count": proposal["page_count"], "segments": proposal["segments"],
-                           "source": proposal.get("source", "scan"),
+                           "source": proposal.get("source", "scan"), "listed": proposal.get("listed"),
                            "flat": bool(saved and (saved["final_split"] or {}).get("flat"))},
         "ocr_text_per_page": proposal["ocr_text_per_page"],
     })

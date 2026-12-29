@@ -68,6 +68,7 @@ const HowItWorks = () => (
         <li>A score that is in your Drive already can be added to your scores. Its files stay where they are, and removing it leaves them alone.</li>
         <li>For a concert, each section gets a folder with copies of its parts, shared with the addresses you list. See the Concerts tab.</li>
         <li>The app can read 1,000 pages a month in all. A score that would go past that can be read next month.</li>
+        <li>If the PDF has several copies of a part, one for each player, the app saves one and tells you how many there were.</li>
         <li>Disconnecting Google Drive stops the app’s access. The files it made stay in your Drive.</li>
       </ul>
       <p className="hint">

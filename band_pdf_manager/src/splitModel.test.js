@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  canBeCopy,
   cleanName,
+  copiesUnlike,
+  copyNumbers,
   formatPages,
   fromProposal,
   guessPartName,
@@ -17,6 +20,7 @@ import {
   rename,
   segmentColours,
   segmentIndexForPage,
+  setCopy,
   setFolder,
   setSkip,
   skippedPages,
@@ -251,17 +255,17 @@ describe("previewFiles", () => {
   it("joins parts with the same name, ignoring case, in page order", () => {
     const files = previewFiles(fromProposal([seg("Tuba", 1, 1), seg("Horn", 2, 2), seg(" TUBA ", 3, 4)]));
     expect(files).toEqual([
-      { name: "Tuba", folder: null, pages: [1, 3, 4] },
-      { name: "Horn", folder: null, pages: [2] },
+      { name: "Tuba", folder: null, pages: [1, 3, 4], copies: 1 },
+      { name: "Horn", folder: null, pages: [2], copies: 1 },
     ]);
   });
 
   it("numbers every part of an instrument with several, and puts them in its folder", () => {
     const files = previewFiles(fromProposal([seg("Trumpet", 1, 1), seg("Trumpet 2", 2, 2), seg("Tuba", 3, 3)]));
     expect(files).toEqual([
-      { name: "Trumpet 1", folder: "Trumpet", pages: [1] },
-      { name: "Trumpet 2", folder: "Trumpet", pages: [2] },
-      { name: "Tuba", folder: null, pages: [3] },
+      { name: "Trumpet 1", folder: "Trumpet", pages: [1], copies: 1 },
+      { name: "Trumpet 2", folder: "Trumpet", pages: [2], copies: 1 },
+      { name: "Tuba", folder: null, pages: [3], copies: 1 },
     ]);
   });
 
@@ -315,7 +319,7 @@ describe("numberParts and instrumentFolders", () => {
     expect(cleanName("Horn in E♭")).toBe("Horn in E♭");
     expect(nameKey("Horn in E♭")).toBe(nameKey("horn in Eb"));
     const files = previewFiles(fromProposal([seg("Horn in E♭", 1, 1), seg("Horn in Eb", 2, 2)]));
-    expect(files).toEqual([{ name: "Horn in E♭", folder: null, pages: [1, 2] }]);
+    expect(files).toEqual([{ name: "Horn in E♭", folder: null, pages: [1, 2], copies: 1 }]);
   });
   it("leaves single parts alone", () => {
     expect(numberParts(["Flute", "Tuba", "Horn 2"])).toEqual(["Flute", "Tuba", "Horn 2"]);
@@ -332,6 +336,47 @@ describe("numberParts and instrumentFolders", () => {
   it("makes folders only for instruments with several parts", () => {
     expect(instrumentFolders(["Trumpet 1", "Flute", "trumpet 2", "Horn 2"])).toEqual(["Trumpet", null, "Trumpet", null]);
     expect(instrumentFolders([])).toEqual([]);
+  });
+});
+
+// the same rules as in tests/test_copies.py, so the preview matches what is saved
+describe("copies of a part", () => {
+  const copy = (name, first, last) => ({ ...seg(name, first, last), copy: true });
+  const files = (segments) => previewFiles(segments).map((f) => [f.name, f.pages, f.copies]);
+  const SCORE = fromProposal([seg("Flute", 1, 2), copy("Flute", 3, 4), copy("flute", 5, 6), seg("Tuba", 7, 7)]);
+
+  it("saves one and counts the rest", () => {
+    expect(files(SCORE)).toEqual([["Flute", [1, 2], 3], ["Tuba", [7], 1]]);
+    expect(copyNumbers(SCORE)).toEqual([null, 2, 3, null]);
+    expect(plain(SCORE).map((s) => s.copy)).toEqual([undefined, true, true, undefined]);
+  });
+
+  it("counts a part saved from two places once for each copy", () => {
+    expect(files(fromProposal([seg("Tuba", 1, 1), copy("Tuba", 2, 2), seg("Tuba", 3, 3), copy("Tuba", 4, 4)])))
+      .toEqual([["Tuba", [1, 3], 2]]);
+  });
+
+  it("makes the first copy the part when no other is left, so nothing is lost", () => {
+    expect(files(rename(SCORE, 0, "Oboe"))).toEqual([["Oboe", [1, 2], 1], ["Flute", [3, 4], 2], ["Tuba", [7], 1]]);
+    expect(copyNumbers(setSkip(SCORE, 0, true))).toEqual([null, null, 2, null]);
+  });
+
+  it("marks and unmarks a copy by hand; one with no name takes the name above it", () => {
+    const split = splitAt(fromProposal([seg("Flute", 1, 4), seg("Tuba", 5, 5)]), 3);
+    expect([0, 1, 2].map((i) => canBeCopy(split, i))).toEqual([false, true, false]);
+    expect(canBeCopy(SCORE, 0)).toBe(false); // the one that is saved
+    expect(files(setCopy(split, 1, true))).toEqual([["Flute", [1, 2], 2], ["Tuba", [5], 1]]);
+    expect(files(setCopy(SCORE, 1, false))[0]).toEqual(["Flute", [1, 2, 3, 4], 2]);
+  });
+
+  it("never loses a saved part by joining it with a copy", () => {
+    expect(files(joinWithNext(SCORE, 2))).toEqual([["Flute", [1, 2], 2], ["Tuba", [5, 6, 7], 1]]);
+  });
+
+  it("compares the counts with the publisher's list", () => {
+    const listed = { page: 2, counts: { Flute: 4, Tuba: 1, Oboe: 2 } };
+    expect(copiesUnlike(listed, previewFiles(SCORE))).toEqual([{ name: "Flute", listed: 4, found: 3 }]);
+    expect(copiesUnlike(null, previewFiles(SCORE))).toEqual([]);
   });
 });
 

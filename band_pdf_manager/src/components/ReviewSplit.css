@@ -169,6 +169,10 @@
   left: 26px;
 }
 
+.line.copy {
+  border-left-style: dotted;
+}
+
 .dot {
   position: absolute;
   left: 16px;

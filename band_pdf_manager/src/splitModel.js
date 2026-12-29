@@ -2,7 +2,8 @@
 //
 // A split is a list of segments [{ id, name, first, last, skip, folder }] that covers pages 1..pageCount
 // exactly once, in order. Every function returns a new list and leaves its input alone. folder is the Drive
-// folder the librarian chose for the part, or null for the usual one (see previewFiles).
+// folder the librarian chose for the part, or null for the usual one (see previewFiles). copy is true for another
+// copy of the part with that name: its pages are not saved again, only counted.
 // Each segment after the first starts at a boundary the librarian can move (a dot in the UI).
 // The rules for names match the server's (src/endpoints/splits.py and part_names.py).
 import { parseName } from "./partNames";
@@ -17,13 +18,16 @@ const newId = () => `seg-${nextId++}`;
 export function fromProposal(segments) {
   return segments.map((s) => ({
     id: newId(), name: s.name, first: s.first, last: s.last, skip: !!s.skip, folder: s.folder ?? null,
+    copy: !!s.copy,
   }));
 }
 
 // the segments PUT /jobs/<id>/split expects
 export function toRequest(segments) {
   return {
-    segments: segments.map(({ name, first, last, skip, folder }) => ({ name, first, last, skip, folder: folder ?? null })),
+    segments: segments.map(({ name, first, last, skip, folder, copy }) => ({
+      name, first, last, skip, folder: folder ?? null, ...(copy && !skip && { copy: true }),
+    })),
   };
 }
 
@@ -77,12 +81,13 @@ export function splitAt(segments, page, name = "") {
 }
 
 // join part `index` with the part below it. The joined part takes the name of the one that is
-// being saved; if both or neither are, the upper part's name wins.
+// being saved (rather than skipped, or another copy); if both or neither are, the upper part's name wins.
 export function joinWithNext(segments, index) {
   if (index < 0 || index >= segments.length - 1) return segments;
   const upper = segments[index];
   const lower = segments[index + 1];
-  const keep = upper.skip && !lower.skip ? lower : upper;
+  const saved = (s) => (s.skip ? 0 : s.copy ? 1 : 2);
+  const keep = saved(lower) > saved(upper) ? lower : upper;
   return [
     ...segments.slice(0, index),
     { ...keep, first: upper.first, last: lower.last },
@@ -96,6 +101,52 @@ export function rename(segments, index, name) {
 
 export function setSkip(segments, index, skip) {
   return segments.map((s, i) => (i === index ? { ...s, skip } : s));
+}
+
+// mark part `index` as another copy of the part with its name, or not. One with no name yet is a copy of the part above
+export function setCopy(segments, index, copy) {
+  const above = segments.slice(0, index).findLast((s) => !s.skip && cleanName(s.name));
+  return segments.map((s, i) => (i === index ? { ...s, copy, name: cleanName(s.name) ? s.name : above?.name ?? s.name } : s));
+}
+
+// whether part `index` could be another copy: it has the name of another part that is saved, or no name yet and a
+// part above it
+export function canBeCopy(segments, index) {
+  const { name, skip } = segments[index];
+  if (skip) return false;
+  const key = nameKey(name);
+  return segments.some((s, i) => !s.skip && nameKey(s.name)
+    && (key ? i !== index && !s.copy && nameKey(s.name) === key : i < index));
+}
+
+// every part needs one copy that is saved: where all those with a name are copies, the first is the part. So a
+// part is never lost by renaming the one it was a copy of. Same as the server
+export function settleCopies(segments) {
+  const settled = new Set(segments.filter((s) => !s.skip && !s.copy).map((s) => nameKey(s.name)));
+  return segments.map((s) => {
+    if (!s.copy || s.skip || settled.has(nameKey(s.name))) return s;
+    settled.add(nameKey(s.name));
+    return { ...s, copy: false };
+  });
+}
+
+// which copy each part is: 2 for the first one after the part that is saved, then 3; null for one that is not a copy
+export function copyNumbers(segments) {
+  const seen = new Map();
+  return settleCopies(segments).map((s) => {
+    if (!s.copy || s.skip) return null;
+    const key = nameKey(s.name);
+    seen.set(key, (seen.get(key) ?? 1) + 1);
+    return seen.get(key);
+  });
+}
+
+// where the publisher's list of parts (the proposal's `listed`) and the files differ on how many copies there are:
+// [{ name, listed, found }]
+export function copiesUnlike(listed, files) {
+  const counts = new Map(Object.entries(listed?.counts ?? {}).map(([name, count]) => [nameKey(name), count]));
+  return files.map((f) => ({ name: f.name, listed: counts.get(nameKey(f.name)), found: f.copies }))
+    .filter((f) => f.listed && f.listed !== f.found);
 }
 
 // put part `index` in the Drive folder `folder`; null puts it back in its usual folder
@@ -157,8 +208,8 @@ export function instrumentFolders(names) {
   return bases.map((base) => (counts.get(nameKey(base)) > 1 ? spelling.get(nameKey(base)) : null));
 }
 
-// the files that will be saved: [{ name, folder, pages: [1-based] }], in the order their name first
-// appears. Skipped parts are left out, parts with the same name are joined, and the parts of an instrument
+// the files that will be saved: [{ name, folder, pages: [1-based], copies }], in the order their name first
+// appears. copies is how many the score has; one is saved. Skipped parts are left out, parts with the same name are joined, and the parts of an instrument
 // with several are all numbered. folder is the Drive folder the file goes in, or null: the one the librarian
 // chose for its part (the first chosen, for a file of several parts), else its instrument's folder (see
 // instrumentFolders). Folders whose names match ignoring case are one, with the first spelling.
@@ -166,13 +217,19 @@ export function instrumentFolders(names) {
 // As on the server (splits.drive_folders).
 export function previewFiles(segments, flat = false) {
   const files = new Map();
-  for (const s of segments) {
+  const extra = new Map(); // how many segments are copies, by name
+  for (const s of settleCopies(segments)) {
     if (s.skip) continue;
     const name = cleanName(s.name);
     if (!name) continue;
     const key = nameKey(name);
-    if (!files.has(key)) files.set(key, { name, pages: [], chosen: null });
+    if (s.copy) {
+      extra.set(key, (extra.get(key) ?? 0) + 1);
+      continue;
+    }
+    if (!files.has(key)) files.set(key, { name, pages: [], chosen: null, places: 0 });
     const file = files.get(key);
+    file.places++;
     if (!file.chosen && s.folder) file.chosen = cleanName(s.folder) || null;
     for (let p = s.first; p <= s.last; p++) file.pages.push(p);
   }
@@ -183,6 +240,7 @@ export function previewFiles(segments, flat = false) {
   for (const folder of folders) if (folder && !spelling.has(nameKey(folder))) spelling.set(nameKey(folder), folder);
   return list.map((f, i) => ({
     name: names[i],
+    copies: 1 + Math.ceil((extra.get(nameKey(f.name)) ?? 0) / f.places), // a file from two places is in two in each copy
     folder: folders[i] ? spelling.get(nameKey(folders[i])) : null,
     pages: f.pages.sort((a, b) => a - b),
   }));

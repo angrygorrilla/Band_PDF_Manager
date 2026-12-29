@@ -1,4 +1,5 @@
 import fitz
+import copies
 import part_names
 import splits
 from PIL import Image
@@ -118,7 +119,9 @@ CONDUCTOR_NAME = "Conductor"
 #  when an instrument has several parts, all are numbered ("Trumpet 1", "Trumpet 2", never "Trumpet")
 #  leading pages with no instrument become "Unlabelled pages", not saved unless the librarian says so
 #  ocr_text_per_page holds the lines on each page that named an instrument, to show why
-def propose_split(page_texts):
+#with pdf_file, the extra copies of a part each get a segment of their own, with "copy": True (see copies.py), and
+#"listed" is how many copies the publisher's list gives: {"page": where it is, "counts": {part name: number}}, if it has one
+def propose_split(page_texts, pdf_file=None):
     pages = [part_names.Page(lines) for lines in page_texts]
     segments = []
     for index, page in enumerate(pages):
@@ -153,6 +156,13 @@ def propose_split(page_texts):
     for seg in proposal:
         seg["name"] = numbered.get(seg["name"], seg["name"])
 
+    listed = None
+    if pdf_file is not None:
+        try:
+            proposal, listed = _find_copies(pdf_file, page_texts, segments, proposal)
+        except Exception:
+            logging.getLogger(__name__).exception("could not look for copies of parts; showing the split without them")
+
     ocr_text_per_page = []
     for page, lines in zip(pages, page_texts):
         shown = []
@@ -161,7 +171,24 @@ def propose_split(page_texts):
             if (i in wanted or _conductor_words.search(text.lower())) and str(text) not in shown:
                 shown.append(str(text))
         ocr_text_per_page.append(shown)
-    return {"page_count": len(page_texts), "segments": proposal, "ocr_text_per_page": ocr_text_per_page}
+    return {"page_count": len(page_texts), "segments": proposal, "ocr_text_per_page": ocr_text_per_page,
+            **({"listed": listed} if listed else {})}
+
+
+#the proposal with the copies of each part marked, and the publisher's list as propose_split returns it
+#readings are the segments as they were read, one for each in the proposal
+def _find_copies(pdf_file, page_texts, readings, proposal):
+    found = copies.listed_copies(page_texts)
+    counts = {}
+    for reading, seg in zip(readings, proposal):
+        if reading["instrument"] not in (None, CONDUCTOR):
+            number = part_names.parse_name(seg["name"])["number"]
+            count = copies.listed_count(found, reading["instrument"], reading["key"], reading["clef"], number)
+            if count:
+                counts[seg["name"]] = count
+    with fitz.open(pdf_file) as doc:
+        marked = copies.mark(proposal, counts, page_texts, copies.Pictures(doc))
+    return marked, {"page": found["page"], "counts": counts} if counts else None
 
 
 #a page's part differs from the part before it when it gives a different key, clef or part number

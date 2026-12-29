@@ -8,6 +8,7 @@ A score this app marked says so in its keywords (MARK), and its bookmarks are ta
 used only if every one of them names an instrument: bookmarks may just as well be movements, or rehearsal marks.
 """
 import logging
+import re
 import shutil
 
 import fitz
@@ -18,6 +19,7 @@ log = logging.getLogger(__name__)
 
 MARK = "band-pdf-manager-parts"
 NOT_SAVED = "(not saved)"       # ends the bookmark of pages the librarian chose not to save
+COPY = re.compile(r"\s*\(copy \d+\)$")  # ends the bookmark of another copy of a part: "Flute 1 (copy 2)"
 ORIGINAL = "Original bookmarks"  # the score's own bookmarks are kept, under this one
 SCORE_TITLES = ("score", "full score", "conductor", "conductor score", "condensed score")
 
@@ -40,8 +42,16 @@ def write(pdf_path, out_path, segments, names):
             keywords = doc.metadata.get("keywords")
             doc.set_metadata({k: v for k, v in doc.metadata.items() if k not in ("format", "encryption")}
                              | {"keywords": f"{keywords}, {MARK}" if keywords else MARK})
-        toc = [[1, f"{name} {NOT_SAVED}".strip() if seg["skip"] else name, seg["first"]]
-               for seg, name in zip(segments, names)]
+        toc, copies = [], {}
+        for seg, name in zip(segments, names):
+            if seg["skip"]:
+                title = f"{name} {NOT_SAVED}".strip()
+            elif seg.get("copy"):
+                copies[name] = copies.get(name, 1) + 1
+                title = f"{name} (copy {copies[name]})"
+            else:
+                title = name
+            toc.append([1, title, seg["first"]])
         if own:
             toc += [[1, ORIGINAL, 1]] + [[level + 1, title, page] for level, title, page in own]
         doc.set_toc(toc)
@@ -91,8 +101,8 @@ def _ours(toc, count):
     # pages may have been added or taken out since
     if not _in_order(starts, count) or starts[0] != 1:
         return None
-    return [{"name": title.removesuffix(NOT_SAVED).strip(), "first": first, "last": after - 1,
-             "skip": title.endswith(NOT_SAVED)}
+    return [{"name": COPY.sub("", title.removesuffix(NOT_SAVED).strip()), "first": first, "last": after - 1,
+             "skip": title.endswith(NOT_SAVED), **({"copy": True} if COPY.search(title) else {})}
             for (title, first), after in zip(entries, starts[1:] + [count + 1])]
 
 
