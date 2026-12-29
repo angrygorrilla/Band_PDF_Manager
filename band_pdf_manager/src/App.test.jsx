@@ -21,7 +21,8 @@ vi.mock("./components/FileList", () => ({ default: () => <p>file list</p> }));
 vi.mock("./components/Concerts", () => ({ default: () => <p>concerts</p> }));
 
 vi.mock("./components/Triage", () => ({ default: () => <p>triage table</p> }));
-const api = vi.hoisted(() => ({ json: vi.fn(async () => ({ admin: false })) }));
+vi.mock("./components/Users", () => ({ default: ({ onClose }) => <button onClick={onClose}>close users</button> }));
+const api = vi.hoisted(() => ({ json: vi.fn(async () => ({ role: "user", permissions: ["use_app"] })) }));
 vi.mock("./useApi", () => ({ useApi: () => api }));
 
 describe("App", () => {
@@ -110,7 +111,7 @@ describe("App", () => {
     expect(screen.getByText("following nothing")).toBeTruthy();
   });
 
-  it("lets anyone logged in report a problem, and only admins see the reports", async () => {
+  it("lets anyone logged in report a problem, and shows each admin page to those with its permission", async () => {
     render(<App />);
     expect(screen.queryByRole("button", { name: "Report a problem" })).toBeNull();
     expect(screen.getByRole("link", { name: "Report a problem" })).toBeTruthy(); // to GitHub
@@ -121,11 +122,22 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "Report a problem" })).toBeTruthy();
     await vi.waitFor(() => expect(api.json).toHaveBeenCalledWith("/me"));
     expect(screen.queryByRole("button", { name: "Bug reports" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Users" })).toBeNull();
     cleanup();
 
-    api.json.mockResolvedValueOnce({ admin: true });
+    api.json.mockResolvedValueOnce({ role: "helper", permissions: ["use_app", "triage_reports"] });
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Bug reports" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Users" })).toBeNull();
+    cleanup();
+
+    api.json.mockResolvedValueOnce({ role: "admin", permissions: ["use_app", "triage_reports", "manage_users"] });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Bug reports" }));
     expect(screen.getByText("triage table")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Users" }));
+    expect(screen.queryByText("triage table")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "close users" }));
+    expect(screen.getByText("uploader")).toBeTruthy();
   });
 });

@@ -68,6 +68,7 @@ class ApiTestCase(unittest.TestCase):
         patches = [
             mock.patch.object(auth, "jwks_client", FakeJwksClient()),
             mock.patch.dict(os.environ, {"BPM_ALLOWED_EMAILS": "*"}),
+            mock.patch.object(auth, "_access_ready", False),
             mock.patch.object(job_files, "WORK_DIR", os.path.join(self.tmp, "work")),
             mock.patch.object(pdf_endpoint, "data_queue", pdf_endpoint.Queue()),
         ]
@@ -121,32 +122,6 @@ class AuthTests(ApiTestCase):
         jobs = self.client.get("/jobs", headers=bearer(
             sub="uid", firebase={"identities": {"google.com": ["10876"]}, "sign_in_provider": "google.com"})).get_json()
         self.assertEqual([j["id"] for j in jobs], [job_id])
-
-    def status(self, email, allowed=None, admins=None):
-        lists = {"BPM_ALLOWED_EMAILS": allowed, "BPM_ADMIN_EMAILS": admins}
-        with mock.patch.dict(os.environ, {k: v for k, v in lists.items() if v is not None}):
-            for name in (k for k, v in lists.items() if v is None):
-                os.environ.pop(name, None)
-            resp = self.client.get("/jobs", headers=bearer(email=email))
-        if resp.status_code == 403:
-            self.assertEqual(resp.get_json()["code"], "not_invited")
-            self.assertIn(email, resp.get_json()["description"])
-        return resp.status_code
-
-    def test_only_people_on_the_list_get_in(self):
-        allowed = "Alice@example.com, bob@example.com"
-        self.assertEqual(self.status("alice@Example.com", allowed), 200)
-        self.assertEqual(self.status("bob@example.com", allowed), 200)
-        self.assertEqual(self.status("eve@example.com", allowed), 403)
-        self.assertEqual(self.status("example.com", allowed), 403)
-        self.assertEqual(self.status("eve@example.com", "*"), 200)
-
-    def test_admins_get_in_without_being_on_the_list(self):
-        self.assertEqual(self.status("boss@example.com", "alice@example.com", "boss@example.com"), 200)
-
-    def test_nobody_gets_in_without_a_list(self):
-        self.assertEqual(self.status("alice@example.com"), 403)
-        self.assertEqual(self.status("alice@example.com", ""), 403)
 
     def test_cors_preflight_from_frontend(self):
         resp = self.client.options("/", headers={

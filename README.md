@@ -42,7 +42,7 @@ People log in with their Google account, through [Firebase Authentication](https
    $env:BPM_GCP_PROJECT = "my-project"
    ```
 
-This machine's API lets in any Google account (`BPM_ALLOWED_EMAILS=*` in `band_pdf_manager/config/development.env`). The live app has a list: see [Who can log in](#who-can-log-in).
+This machine's API lets in any Google account, as a user (`BPM_ALLOWED_EMAILS=*` in `band_pdf_manager/config/development.env`). The live app has a list: see [Who can log in](#who-can-log-in).
 
 Logging in and connecting Google Drive are separate steps, and can use different Google accounts.
 
@@ -95,11 +95,13 @@ Open http://localhost:5173, log in, click **Connect Google Drive**, and upload a
 $env:BPM_VISION_MODE = "live"
 ```
 
-**Bug reports:** anyone logged in can press **Report a problem** at the edge of the window. The report goes in the `bug_reports` table (SQLite here, Firestore when hosted) and its screenshot in a file beside it. Admins triage the reports in the app, from **Bug reports** at the bottom of the home page. To be an admin, start the API with your login's email address (separate several with commas):
+**Bug reports:** anyone logged in can press **Report a problem** at the edge of the window. The report goes in the `bug_reports` table (SQLite here, Firestore when hosted) and its screenshot in a file beside it. Admins triage the reports in the app, from **Bug reports** at the bottom of the home page. To be an admin on this machine, start the API with your login's email address (separate several with commas):
 
 ```powershell
 $env:BPM_ADMIN_EMAILS = "you@example.com"
 ```
+
+It is only read while there is no admin yet. After that, use the **Users** page, beside **Bug reports**.
 
 To run the tests:
 
@@ -213,16 +215,24 @@ The workflow signs in to Google Cloud as the `bpm-deployer` service account thro
 
 ### Who can log in
 
-The live app lets in only the addresses in a repository secret, `BPM_ALLOWED_EMAILS` (**Settings → Secrets and variables → Actions → Secrets**), separated by commas. Anyone else who logs in is told the app is invite-only. The admins below are always let in, and `*` would let in everyone with a Google account. To add or remove someone, update the secret, then use **Run workflow** as above. GitHub won't show you the current list, so keep a copy.
+Admins manage this in the app, from **Users** at the bottom of the home page: add someone by the email address of their Google account, change their role, or remove them. It counts from the person's next click, with no redeploy. The app doesn't email them, so send them the link. Anyone else who logs in is told the app is invite-only.
 
-The site also needs the web API key from [step 2](#2-set-up-logging-in-with-google), in a repository **variable** (the **Variables** tab beside Secrets) called `VITE_FIREBASE_API_KEY`. If either is missing, the deploy stops before changing anything.
+| Role | May |
+|---|---|
+| **user** | use the app: upload scores, split them, make concerts, report a problem (`use_app`) |
+| **admin** | also see the bug reports (`triage_reports`) and manage users (`manage_users`) |
+
+This is kept in three tables, `users`, `roles` and `role_permissions` (SQLite on this machine; when hosted, the Firestore collections `users` and `roles`). The API checks the permission, not the role, so a new role only needs rows in the tables. The code is in `band_pdf_manager/src/endpoints/auth.py` and `users.py`.
+
+**Starting off:** two repository secrets (**Settings → Secrets and variables → Actions → Secrets**), each a list of addresses separated by commas, fill the tables the first time.
+
+- `BPM_ADMIN_EMAILS` holds the first admins. Keep it: if there is ever no admin left, these people become admins again the next time the API starts.
+- `BPM_ALLOWED_EMAILS` holds the first users. It is ignored once anyone is in the table, so you can delete it then.
+
+The site also needs the web API key from [step 2](#2-set-up-logging-in-with-google), in a repository **variable** (the **Variables** tab beside Secrets) called `VITE_FIREBASE_API_KEY`. Without the key or `BPM_ADMIN_EMAILS`, the deploy stops before changing anything.
 
 People's scores are stored under the ID Auth0 gave them when the app used it: `google-oauth2|` and their Google account number. The API builds the same ID from the Google login, so nothing had to be moved. This is why the code and database call it `auth0_sub`.
 
-### Who sees bug reports
-
-The live app's admins come from a repository secret, `BPM_ADMIN_EMAILS` (**Settings → Secrets and variables → Actions**), so the addresses stay out of this public repository. Set it before deploying, and redeploy after changing it. Without it, reports are still saved but nobody can open them in the app.
-
 ### Deploying by hand
 
-You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`. Set `BPM_ALLOWED_EMAILS`, `VITE_FIREBASE_API_KEY` and `BPM_ADMIN_EMAILS` in your terminal first. The deploy stops without the first two, and clears the admins without the last.
+You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`. Set `VITE_FIREBASE_API_KEY` and `BPM_ADMIN_EMAILS` in your terminal first: the deploy stops without them.

@@ -1,64 +1,7 @@
 /* The admins' table of bug reports */
-.triage h1 {
-  font-size: 1.8em;
-}
-
 .triage h3 {
   margin: 1rem 0 0.3rem;
   font-size: 0.95em;
-}
-
-.triage-back {
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--accent);
-}
-
-.triage-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-  margin: 0.6rem 0 1rem;
-}
-
-.triage select,
-.triage textarea {
-  box-sizing: border-box;
-  padding: 0.35rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: Canvas;
-  color: inherit;
-  font: inherit;
-}
-
-.triage textarea {
-  width: 100%;
-  resize: vertical;
-}
-
-.triage button:not(.triage-back) {
-  padding: 0.35em 0.8em;
-}
-
-.triage table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.triage th,
-.triage td {
-  padding: 0.6rem 0.75rem 0.6rem 0;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  vertical-align: top;
-}
-
-.triage th {
-  color: var(--muted);
-  font-size: 0.85em;
 }
 
 .triage .when {
@@ -115,14 +58,6 @@
   color: var(--danger);
 }
 
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
 /* phones: each report is a block, with its problem across the full width */
 @media (max-width: 640px) {
   .triage thead {
@@ -161,12 +96,5 @@
 
   .report-details {
     padding: 0 0.75rem 0.75rem;
-  }
-}
-
-@media (pointer: coarse) {
-  .triage select,
-  .triage button {
-    min-height: 44px;
   }
 }

@@ -158,9 +158,9 @@ class DeployTest(unittest.TestCase):
             self.assertEqual(deploy.Config("p1").env_vars()["BPM_ALLOWED_EMAILS"], "a@example.com,b@example.com")
 
     def test_nothing_is_deployed_if_nobody_could_log_in(self):
-        for missing in ("VITE_FIREBASE_API_KEY", "BPM_ALLOWED_EMAILS"):
+        for missing in ("VITE_FIREBASE_API_KEY", "BPM_ADMIN_EMAILS"):
             runner = mock.Mock(dry_run=False)
-            settings = {"VITE_FIREBASE_API_KEY": "key", "BPM_ALLOWED_EMAILS": "a@example.com", missing: " "}
+            settings = {"VITE_FIREBASE_API_KEY": "key", "BPM_ADMIN_EMAILS": "a@example.com", missing: " "}
             with mock.patch.dict(os.environ, settings), self.assertRaises(SystemExit) as stopped:
                 deploy.deploy(deploy.Config("p1"), runner, "abc123")
             self.assertIn(missing, str(stopped.exception))
