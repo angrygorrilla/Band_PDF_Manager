@@ -5,7 +5,7 @@ import FileList from "./FileList";
 
 const api = { json: vi.fn() };
 vi.mock("../useApi", async (original) => ({ ...(await original()), useApi: () => api }));
-vi.mock("@auth0/auth0-react", () => ({ useAuth0: () => ({ isAuthenticated: true }) }));
+vi.mock("../useAuth", () => ({ useAuth: () => ({ isAuthenticated: true }) }));
 
 const score = (id, title, ...parts) => ({
   job_id: id, title, folder_url: `https://drive/${id}`, created_at: "2026-12-01T00:00:00+00:00",

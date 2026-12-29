@@ -13,13 +13,13 @@
 </head>
 <body>
   <h1>Privacy policy</h1>
-  <p><small>Band PDF Manager · last updated 27 December 2026</small></p>
+  <p><small>Band PDF Manager · last updated 29 December 2026</small></p>
 
   <p>Band PDF Manager splits a band's scanned score into one PDF per part and saves those parts to your Google Drive. This page says what it collects, why, and how long it keeps it.</p>
 
   <h2>What we collect</h2>
   <ul>
-    <li><strong>Your login.</strong> You sign in through Auth0. We keep the account ID Auth0 gives us, to link your scores and your Drive connection to you.</li>
+    <li><strong>Your login.</strong> You log in with your Google account, through Firebase Authentication, a Google service. It keeps your name, email address, picture and Google account ID. We store your scores and your Drive connection under that ID, and use your email address to check that you may use the app. Logging in does not give us access to your Drive.</li>
     <li><strong>Your Google Drive connection.</strong> When you connect Drive, we keep the Google account's email address, a refresh token, and the ID of the folder we create for your scores. The token is encrypted before it is stored.</li>
     <li><strong>Your band's sections and concerts.</strong> The names you give them, the scores in each concert, the folders made for it in your Drive, the email addresses you enter for each section, and the parts you say each person plays. Only add people who are happy to be sent music this way.</li>
     <li><strong>The scores you upload.</strong> We keep each PDF, or zipped folder of parts, and images of its pages, while it is being read, reviewed and saved.</li>
@@ -38,7 +38,7 @@
     <li><strong>Google Cloud</strong> runs the app and stores scores while they are worked on (Cloud Run, Cloud Storage, Firestore, Cloud Tasks).</li>
     <li><strong>Google Cloud Vision</strong> reads the part names printed on each page.</li>
     <li><strong>Google Drive</strong> holds the finished parts, in your own account. When you share a concert, Google receives the addresses you entered, and emails those people if you ask it to.</li>
-    <li><strong>Auth0</strong> handles signing in.</li>
+    <li><strong>Firebase Authentication</strong>, from Google, handles logging in.</li>
   </ul>
   <p>No one else receives your data.</p>
 

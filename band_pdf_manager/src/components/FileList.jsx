@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { useAuth0 } from "@auth0/auth0-react";
 import { useApi } from "../useApi";
+import { useAuth } from "../useAuth";
 import ScoreActions from "./ScoreActions";
 import { partLabel } from "../partLabel";
 import { compareParts } from "../scoreOrder";
@@ -22,7 +22,7 @@ const inScoreOrder = (score) => {
 // saved score that is being opened again; busy says a job is already being followed.
 // added is a score just saved from a zipped folder, to offer to concerts; onAddedDone() is called after that.
 const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }) => {
-  const { isAuthenticated } = useAuth0();
+  const { isAuthenticated } = useAuth();
   const api = useApi();
   const [scores, setScores] = useState(null); // null until the first load finishes
   const [waiting, setWaiting] = useState([]); // jobs in review

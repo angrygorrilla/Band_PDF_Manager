@@ -299,7 +299,7 @@ button.large {
   margin: 0.4rem 0;
 }
 
-/* a login Auth0 refused, above the welcome */
+/* a login that was refused, above the welcome */
 .card.refused {
   max-width: 40rem;
   margin: 1.5rem auto 0;

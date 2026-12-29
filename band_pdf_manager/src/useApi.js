@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { useAuth0 } from "@auth0/auth0-react";
-import { API_BASE, AUTH0_TOKEN_PARAMS } from "./config";
+import { API_BASE } from "./config";
+import { useAuth } from "./useAuth";
 
 // An error from the API, with the server's code, message and (for an invalid split) problems
 export class ApiError extends Error {
@@ -12,19 +12,24 @@ export class ApiError extends Error {
   }
 }
 
-// Calls to the Flask API with the user's Auth0 token.
+// Calls to the Flask API with the user's login token.
 // json(path, options) returns the parsed body (a plain object body is sent as JSON); blob(path) returns the response body as a Blob
 // (for page images, which <img src> can't fetch because it can't send the token).
 export function useApi() {
-  const { getAccessTokenSilently } = useAuth0();
+  const { getToken, refuse } = useAuth();
   return useMemo(() => {
     const request = async (path, options = {}) => {
-      const token = await getAccessTokenSilently(AUTH0_TOKEN_PARAMS);
+      const token = await getToken();
       const res = await fetch(`${API_BASE}${path}`, {
         ...options,
         headers: { ...options.headers, Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
+      if (!res.ok) {
+        const error = new ApiError(res.status, await res.json().catch(() => ({})));
+        // their Google account is fine, but it isn't on the API's list of who may use the app
+        if (error.code === "not_invited") refuse(error.message);
+        throw error;
+      }
       return res;
     };
     return {
@@ -39,7 +44,7 @@ export function useApi() {
       },
       blob: async (path) => (await request(path)).blob(),
       // the Authorization header, for requests made without fetch (a file sent with progress)
-      authHeader: async () => ({ Authorization: `Bearer ${await getAccessTokenSilently(AUTH0_TOKEN_PARAMS)}` }),
+      authHeader: async () => ({ Authorization: `Bearer ${await getToken()}` }),
     };
-  }, [getAccessTokenSilently]);
+  }, [getToken, refuse]);
 }

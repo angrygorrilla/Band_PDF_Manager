@@ -21,8 +21,8 @@ running, and the Firebase CLI available through npx:
     .venv\\Scripts\\python deploy\\deploy.py deploy
 
 --test-mode deploys the API with BPM_VISION_MODE=recorded, so it reads only the recorded test scores and
-uses no Vision quota. Some steps cannot be scripted (Auth0, the OAuth client, Firebase on the project, the
-budget): see "Before the first deploy" in SERVERLESS_PROGRESS.md.
+uses no Vision quota. Some steps cannot be scripted (Google login in Firebase, the OAuth client, Firebase on the
+project, the budget): see "Before the first deploy" in SERVERLESS_PROGRESS.md.
 """
 import argparse
 import json
@@ -75,8 +75,9 @@ class Config:
             "FRONTEND_ORIGINS": ",".join(self.site_origins),
             "TOKEN_KEY_PATH": "/var/bpm/key/token_enc.key",
             "GOOGLE_CLIENT_SECRETS": "/var/bpm/client/google_web_client.json",
-            # who triages bug reports: from this machine's environment (in CI, a GitHub secret), since the
-            # repository is public
+            # who may use the app, and who triages bug reports: from this machine's environment (in CI, GitHub
+            # secrets), since the repository is public
+            "BPM_ALLOWED_EMAILS": os.environ.get("BPM_ALLOWED_EMAILS", ""),
             "BPM_ADMIN_EMAILS": os.environ.get("BPM_ADMIN_EMAILS", ""),
         }
         if service_url:
@@ -322,7 +323,19 @@ def git_tag():
         return "latest"
 
 
+def check_login_settings(r, *names):
+    """Stops before anything is deployed if people could not log in to the result. The live app is left as it is."""
+    missing = [name for name in names if not os.environ.get(name, "").strip()]
+    if not missing:
+        return
+    message = f"{' and '.join(missing)} must be set, or nobody could log in. See \"Who can log in\" in README.md."
+    if not r.dry_run:
+        sys.exit(f"Nothing was deployed: {message}")
+    print(f"Note: a real deploy would stop here. {message}")
+
+
 def deploy(c, r, tag=None):
+    check_login_settings(r, "VITE_FIREBASE_API_KEY", "BPM_ALLOWED_EMAILS")
     p = ["--project", c.project]
     image = c.image(tag or git_tag())
     r.run(["gcloud", "auth", "configure-docker", f"{c.region}-docker.pkg.dev", "--quiet"])
@@ -340,7 +353,7 @@ def deploy(c, r, tag=None):
     env_file = write_temp_json(c.env_vars(url))
     service_args = [
         c.service, f"--image={image}", f"--region={c.region}", f"--service-account={c.api_account}",
-        "--allow-unauthenticated",  # the browser calls it; the app checks Auth0 logins and task tokens itself
+        "--allow-unauthenticated",  # the browser calls it; the app checks logins and task tokens itself
         "--cpu=1", "--memory=1Gi", "--concurrency=8", "--timeout=1800", "--min-instances=0", "--max-instances=2",
         f"--set-secrets=/var/bpm/key/token_enc.key={c.key_secret}:latest,"
         f"/var/bpm/client/google_web_client.json={c.client_secret}:latest",
@@ -371,11 +384,12 @@ def deploy(c, r, tag=None):
 
 def site(c, r, url=None):
     """Builds the frontend to call the API at url (by default the deployed service's) and publishes it."""
+    check_login_settings(r, "VITE_FIREBASE_API_KEY")
     if not url:
         url = r.run(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}",
                      "--format=value(status.url)", "--project", c.project], capture=True) \
             or f"https://{c.service}-PROJECT-NUMBER.{c.region}.run.app"
-    env = {**os.environ, "VITE_API_BASE": url}
+    env = {**os.environ, "VITE_API_BASE": url, "VITE_FIREBASE_PROJECT": c.project}
     key = find_picker_key(c, r)
     if key:
         env["VITE_GOOGLE_API_KEY"] = key

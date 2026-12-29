@@ -23,14 +23,14 @@ class StoreTest(unittest.TestCase):
             import db_firestore
             self.assertEqual(db.STORE, "firestore")
             self.assertIs(db.update_job, db_firestore.update_job)
-            job_id = db.create_job("auth0|alice", "Score.pdf")
+            job_id = db.create_job("google-oauth2|alice", "Score.pdf")
             self.assertTrue(db_firestore.client().collection("jobs").document(job_id).get().exists)
         else:
             self.assertEqual(db.STORE, "sqlite")
             self.assertEqual(db.update_job.__module__, "db")
 
     def test_jobs_round_trip(self):
-        job_id = db.create_job("auth0|alice", "Score.pdf")
+        job_id = db.create_job("google-oauth2|alice", "Score.pdf")
         split = {"page_count": 2, "segments": [{"start": 1, "name": "Tuba", "pages": [[1, 2]]}]}
         self.assertTrue(db.update_job(job_id, "review", page_count=2, proposed_split=split))
         job = db.get_job(job_id)
@@ -42,14 +42,14 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(db.update_job("no-such-job", "done"))
 
     def test_list_jobs_newest_first_and_only_the_users(self):
-        first = db.create_job("auth0|alice", "One.pdf")
-        second = db.create_job("auth0|alice", "Two.pdf")
-        db.create_job("auth0|bob", "Bob.pdf")
-        self.assertEqual([j["id"] for j in db.list_jobs("auth0|alice")], [second, first])
-        self.assertEqual(len(db.list_jobs("auth0|alice", limit=1)), 1)
+        first = db.create_job("google-oauth2|alice", "One.pdf")
+        second = db.create_job("google-oauth2|alice", "Two.pdf")
+        db.create_job("google-oauth2|bob", "Bob.pdf")
+        self.assertEqual([j["id"] for j in db.list_jobs("google-oauth2|alice")], [second, first])
+        self.assertEqual(len(db.list_jobs("google-oauth2|alice", limit=1)), 1)
 
     def test_from_status_changes_once(self):
-        job_id = db.create_job("auth0|alice", "Score.pdf")
+        job_id = db.create_job("google-oauth2|alice", "Score.pdf")
         db.update_job(job_id, "review")
         results = []
         threads = [threading.Thread(target=lambda: results.append(
@@ -61,9 +61,9 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(sorted(results), [False, False, False, True])
 
     def test_queries_for_the_cleanup(self):
-        reading = db.create_job("auth0|alice", "A.pdf")
-        review = db.create_job("auth0|alice", "B.pdf")
-        done = db.create_job("auth0|alice", "C.pdf")
+        reading = db.create_job("google-oauth2|alice", "A.pdf")
+        review = db.create_job("google-oauth2|alice", "B.pdf")
+        done = db.create_job("google-oauth2|alice", "C.pdf")
         db.update_job(reading, "reading")
         db.update_job(review, "review")
         db.update_job(done, "done")
@@ -74,15 +74,15 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((db.get_job(reading)["status"], db.get_job(reading)["error"]), ("error", "restarted"))
 
     def test_google_accounts(self):
-        self.assertIsNone(db.get_google_account("auth0|alice"))
-        db.upsert_google_account("auth0|alice", "a@example.com", "enc", None, "drive.file")
-        db.set_root_folder_id("auth0|alice", "root")
-        db.set_root_folder_id("auth0|nobody", "root")  # no account: nothing happens
-        account = db.get_google_account("auth0|alice")
+        self.assertIsNone(db.get_google_account("google-oauth2|alice"))
+        db.upsert_google_account("google-oauth2|alice", "a@example.com", "enc", None, "drive.file")
+        db.set_root_folder_id("google-oauth2|alice", "root")
+        db.set_root_folder_id("google-oauth2|nobody", "root")  # no account: nothing happens
+        account = db.get_google_account("google-oauth2|alice")
         self.assertEqual((account["auth0_sub"], account["google_email"], account["root_folder_id"]),
-                         ("auth0|alice", "a@example.com", "root"))
-        db.delete_google_account("auth0|alice")
-        self.assertIsNone(db.get_google_account("auth0|alice"))
+                         ("google-oauth2|alice", "a@example.com", "root"))
+        db.delete_google_account("google-oauth2|alice")
+        self.assertIsNone(db.get_google_account("google-oauth2|alice"))
 
     def test_vision_pages(self):
         self.assertEqual(db.vision_pages_used("2026-12"), 0)
@@ -93,7 +93,7 @@ class StoreTest(unittest.TestCase):
 
     def test_bug_reports(self):
         def create(report_id, about):
-            db.create_bug_report(report_id, auth0_sub="auth0|alice", email="a@example.com", about=about,
+            db.create_bug_report(report_id, auth0_sub="google-oauth2|alice", email="a@example.com", about=about,
                                  reported_at="2026-12-24T06:00:00+00:00", browser=None, screen="Home", job_id=None,
                                  actions=[{"at": "2026-12-24T05:59:00+00:00", "label": "Refresh"}],
                                  window_size="390 × 844", screenshot_type=None)

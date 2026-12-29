@@ -142,7 +142,7 @@ class ConcertTestCase(api_tests.ApiTestCase):
         self.sleigh = self.score("Sleigh Ride", "Trumpet 1", "Trumpet 2", "Horn in E♭", "Flute")
         self.carol = self.score("Carol", "Trumpet", "Tuba")
 
-    def score(self, title, *parts, sub="auth0|alice"):
+    def score(self, title, *parts, sub="google-oauth2|alice"):
         job_id = db.create_job(sub, f"{title}.pdf")
         db.update_job(job_id, "done", drive_folder_id=f"folder-{title}")
         self.drive.add({"name": f"{title}.pdf", "appProperties": {"bpm_kind": "score", "bpm_job_id": job_id}})
@@ -538,8 +538,8 @@ class ConcertApiTests(ConcertTestCase):
 
     def test_other_users_cannot_see_or_change_anything(self):
         section_id, concert_id = self.section(), self.concert(self.sleigh)
-        bob = {"sub": "auth0|bob", "email": "bob@example.com"}
-        api_tests.connect_drive("auth0|bob")
+        bob = {"sub": "google-oauth2|bob", "email": "bob@example.com"}
+        api_tests.connect_drive("google-oauth2|bob")
         self.assertEqual(self.call("get", "/sections", **bob), [])
         self.assertEqual(self.call("get", "/concerts", **bob), [])
         for method, path in [("put", f"/sections/{section_id}"), ("delete", f"/sections/{section_id}"),
@@ -579,7 +579,7 @@ class ConcertApiTests(ConcertTestCase):
 
     def test_without_drive(self):
         concert_id = self.concert(self.sleigh)
-        db.delete_google_account("auth0|alice")
+        db.delete_google_account("google-oauth2|alice")
         self.assertEqual(len(self.call("get", "/concerts")), 1)
         for method, path in [("get", ""), ("post", "/sync"), ("post", "/clean")]:
             self.assertEqual(self.call(method, f"/concerts/{concert_id}{path}", {} if method == "post" else None, 409)["code"],
@@ -616,7 +616,7 @@ class ConcertStoreTests(ConcertTestCase):
     """Run by both stores, SQLite and Firestore."""
 
     def test_round_trip_and_from_statuses(self):
-        concert_id = db.create_concert("auth0|alice", "Spring", score_ids=["a"])
+        concert_id = db.create_concert("google-oauth2|alice", "Spring", score_ids=["a"])
         made = {"folder_id": "f", "sections": {"s": {"files": {}, "shared": {"a@x.org": "p"}}}}
         self.assertFalse(db.update_concert(concert_id, ("working",), made=made))
         self.assertTrue(db.update_concert(concert_id, ("draft",), made=made, dropped=[["s", "x"]], status="queued"))
@@ -628,12 +628,12 @@ class ConcertStoreTests(ConcertTestCase):
         self.assertIsNone(db.get_concert(concert_id))
 
     def test_bringing_back_never_replaces_a_concert(self):
-        concert_id = db.create_concert("auth0|alice", "Spring")
+        concert_id = db.create_concert("google-oauth2|alice", "Spring")
         with self.assertRaises(Exception):
-            db.create_concert("auth0|bob", "Mine", concert_id=concert_id)
+            db.create_concert("google-oauth2|bob", "Mine", concert_id=concert_id)
         self.assertEqual(db.get_concert(concert_id)["name"], "Spring")
         with self.assertRaises(ValueError):
-            db.update_concert(concert_id, ("draft",), auth0_sub="auth0|bob")
+            db.update_concert(concert_id, ("draft",), auth0_sub="google-oauth2|bob")
 
 
 if __name__ == "__main__":

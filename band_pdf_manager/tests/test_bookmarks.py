@@ -142,7 +142,7 @@ class BookmarkJobTests(api_tests.WorkerTestCase):
         job_id = self.bookmarked_job()
         self.read(job_id)
         scan = f"/jobs/{job_id}/scan"
-        self.assertEqual(self.client.post(scan, headers=bearer(sub="auth0|bob", email="bob@example.com")).status_code, 404)
+        self.assertEqual(self.client.post(scan, headers=bearer(sub="google-oauth2|bob", email="bob@example.com")).status_code, 404)
         self.assertEqual(self.client.post(scan, headers=bearer()).get_json()["status"], "queued")
         self.assertEqual(self.client.post(scan, headers=bearer()).status_code, 409)
         with mock.patch.object(pdf_endpoint, "read_pages", return_value=api_tests.SCORE_TEXT):

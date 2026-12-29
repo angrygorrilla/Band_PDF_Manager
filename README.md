@@ -8,7 +8,7 @@ The intended workflows are as follows:
 
 ## Setting up a development machine
 
-The app has a React frontend (Vite, port 5173) and a Flask API (port 5002). People log in with Auth0, the app saves parts to each librarian's Google Drive, and Google Cloud Vision reads the page headers.
+The app has a React frontend (Vite, port 5173) and a Flask API (port 5002). People log in with their Google account, the app saves parts to each librarian's Google Drive, and Google Cloud Vision reads the page headers.
 
 ### What to install
 
@@ -30,41 +30,21 @@ npm --prefix band_pdf_manager install
 
 `requirements.txt` has everything the app needs. `requirements-easyocr.txt` adds EasyOCR and PyTorch, which are needed only for the offline OCR route (`BPM_OCR=easyocr`).
 
-### 2. Connect to Auth0 (login)
+### 2. Set up logging in with Google
 
-The code already points at the project's development tenant. Skip this step if you use that tenant. To set up your own:
+People log in with their Google account, through [Firebase Authentication](https://firebase.google.com/docs/auth) in the same Google Cloud project as the rest of the app. In the [Firebase console](https://console.firebase.google.com), open the project `band-pdf-manager` (or add Firebase to your own). Then:
 
-1. Create a tenant at [auth0.com](https://auth0.com), then an application of type **Single Page Application**.
-2. In the application's settings, put `http://localhost:5173` in **Allowed Callback URLs**, **Allowed Logout URLs** and **Allowed Web Origins**.
-3. The API checks that each access token carries the user's email. Add it with a post-login Action (**Actions → Library → Create Action**, trigger **Login / Post Login**), then deploy the Action and drag it into the Login flow:
-   ```js
-   exports.onExecutePostLogin = async (event, api) => {
-     api.accessToken.setCustomClaim("https://my-app.example.com/email", event.user.email);
-   };
+1. **Turn on Google login:** **Authentication → Get started → Sign-in method → Google → Enable**. Leave every other method off.
+2. **Allow your machine:** in **Authentication → Settings → Authorized domains**, add `localhost`. The project's `web.app` and `firebaseapp.com` addresses should already be there.
+3. **Get the web API key:** in **Project settings → General → Your apps**, add a **Web** app if there is none, and copy `apiKey` from its configuration. Put it in `band_pdf_manager/.env.local` (copy `band_pdf_manager/.env.example`) as `VITE_FIREBASE_API_KEY`. The key isn't secret: every visitor's browser gets it.
+4. Using a project of your own? Also set `VITE_FIREBASE_PROJECT` there, and start the API with the same project:
+   ```powershell
+   $env:BPM_GCP_PROJECT = "my-project"
    ```
-   The project's tenant also runs a **Login Allow List** Action first in the Login flow. It lets in only the addresses written in its `allowList`, and only once Auth0 has verified the address; anyone else is sent back to the site, which explains why. To let someone in, add their address to that list and deploy the Action. The addresses are kept in Auth0, not in this repository.
-   ```js
-   exports.onExecutePostLogin = async (event, api) => {
-     const allowList = ['librarian@example.com'];
-     const email = (event.user.email || '').trim().toLowerCase();
-     if (!allowList.map((e) => e.toLowerCase()).includes(email)) {
-       api.access.deny("This account isn't on the list of people who can use Band PDF Manager.");
-       return;
-     }
-     if (event.user.email_verified !== true) {
-       api.access.deny('Verify your email address (Auth0 sent you an email), then log in again.');
-     }
-   };
-   ```
-   The project's login page is branded in Auth0, not in this repository. **Settings → General** sets the Friendly Name and logo; **Branding → Universal Login** sets the logo again (the branding theme's Widget → Logo url, which the login page uses) and the text under "Welcome" (**Edit text and translations**, prompts `login` and `signup`). Both logo settings point at `https://band-pdf-manager.web.app/logo.png`, which is `band_pdf_manager/public/logo.png`, so keep that file.
-4. Point the app at your tenant:
-   - In `band_pdf_manager/.env.local` (copy `band_pdf_manager/.env.example`), set `VITE_AUTH0_DOMAIN` (for example `my-tenant.us.auth0.com`) and `VITE_AUTH0_CLIENT_ID`.
-   - Before starting the API, set the same domain for it:
-     ```powershell
-     $env:AUTH0_DOMAIN = "my-tenant.us.auth0.com"
-     ```
 
-The access token's audience is the tenant's Management API (`https://<domain>/api/v2/`). Moving to a dedicated Auth0 API is on the to-do list in [PROGRESS.md](PROGRESS.md).
+This machine's API lets in any Google account (`BPM_ALLOWED_EMAILS=*` in `band_pdf_manager/config/development.env`). The live app has a list: see [Who can log in](#who-can-log-in).
+
+Logging in and connecting Google Drive are separate steps, and can use different Google accounts.
 
 ### 3. Get the Google Cloud IDs (Drive and Vision)
 
@@ -231,6 +211,18 @@ Merging a pull request into `main` deploys it. The GitHub Actions workflow [`.gi
 
 The workflow signs in to Google Cloud as the `bpm-deployer` service account through Workload Identity Federation, so no key is stored in GitHub. Google Cloud accepts that sign-in only from this repository's `main` branch. `deploy/deploy.py setup-ci` creates this access, and running it again is safe.
 
-**Who sees bug reports:** the live app's admins come from a repository secret, `BPM_ADMIN_EMAILS` (**Settings → Secrets and variables → Actions**), so the addresses stay out of this public repository. Set it before deploying, and redeploy after changing it. Without it, reports are still saved but nobody can open them in the app. The app trusts the email address in the login, so keep Auth0 letting in only verified addresses (the Login Allow List Action above).
+### Who can log in
 
-You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`. Set `BPM_ADMIN_EMAILS` in your terminal first, or the deploy clears the admins.
+The live app lets in only the addresses in a repository secret, `BPM_ALLOWED_EMAILS` (**Settings → Secrets and variables → Actions → Secrets**), separated by commas. Anyone else who logs in is told the app is invite-only. The admins below are always let in, and `*` would let in everyone with a Google account. To add or remove someone, update the secret, then use **Run workflow** as above. GitHub won't show you the current list, so keep a copy.
+
+The site also needs the web API key from [step 2](#2-set-up-logging-in-with-google), in a repository **variable** (the **Variables** tab beside Secrets) called `VITE_FIREBASE_API_KEY`. If either is missing, the deploy stops before changing anything.
+
+People's scores are stored under the ID Auth0 gave them when the app used it: `google-oauth2|` and their Google account number. The API builds the same ID from the Google login, so nothing had to be moved. This is why the code and database call it `auth0_sub`.
+
+### Who sees bug reports
+
+The live app's admins come from a repository secret, `BPM_ADMIN_EMAILS` (**Settings → Secrets and variables → Actions**), so the addresses stay out of this public repository. Set it before deploying, and redeploy after changing it. Without it, reports are still saved but nobody can open them in the app.
+
+### Deploying by hand
+
+You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`. Set `BPM_ALLOWED_EMAILS`, `VITE_FIREBASE_API_KEY` and `BPM_ADMIN_EMAILS` in your terminal first. The deploy stops without the first two, and clears the admins without the last.

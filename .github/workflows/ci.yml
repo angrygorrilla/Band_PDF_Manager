@@ -73,5 +73,9 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - run: python deploy/deploy.py deploy
         env:
+          # who can log in, and the key the site logs people in with (a repository variable: it isn't secret).
+          # Without both, deploy.py stops before changing anything
+          BPM_ALLOWED_EMAILS: ${{ secrets.BPM_ALLOWED_EMAILS }}
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
           # who can triage bug reports: email addresses, separated by commas (a repository secret)
           BPM_ADMIN_EMAILS: ${{ secrets.BPM_ADMIN_EMAILS }}

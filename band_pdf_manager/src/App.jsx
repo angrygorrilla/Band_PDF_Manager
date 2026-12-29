@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useAuth0 } from '@auth0/auth0-react';
 import './App.css';
 import { SETTLED } from './jobStatus';
 
@@ -15,27 +14,27 @@ import ReportProblem from './components/ReportProblem';
 import Triage from './components/Triage';
 import { recordActions } from './actionLog';
 import { useApi } from './useApi';
+import { useAuth } from './useAuth';
 
-// The page before logging in: what the app does, and how.
-// A login Auth0 refused: the "Login Allow List" Action turns away anyone not on its list, or whose
-// email address isn't verified, and Auth0 sends them back here with its reason.
+// A login that failed: usually the API turning away someone who isn't on its list (BPM_ALLOWED_EMAILS).
 const LoginRefused = ({ error }) => (
   <section className="card refused" role="alert" aria-labelledby="refused-title">
     <h2 id="refused-title">
-      {error.error === "access_denied" ? "Band PDF Manager is invite-only for now" : "You couldn't be logged in"}
+      {error.code === "not_invited" ? "Band PDF Manager is invite-only for now" : "You couldn't be logged in"}
     </h2>
     <p>{error.message}</p>
-    {error.error === "access_denied" && (
+    {error.code === "not_invited" && (
       <p className="hint">
-        If you were invited with another email address, log in with that one, or{" "}
+        If you were invited with another Google account, log in with that one, or{" "}
         <a href="https://github.com/angrygorrilla/Band_PDF_Manager/issues">ask for access</a>.
       </p>
     )}
   </section>
 );
 
+// The page before logging in: what the app does, and how.
 const Welcome = () => {
-  const { loginWithRedirect, error } = useAuth0();
+  const { login, error } = useAuth();
   return (
     <>
       {error && <LoginRefused error={error} />}
@@ -45,7 +44,7 @@ const Welcome = () => {
           Upload one scanned PDF with every part in it. Band PDF Manager reads the part names on the pages,
           lets you check where each part starts and ends, and saves one PDF per instrument to your Google Drive.
         </p>
-        <button className="primary large" onClick={() => loginWithRedirect()}>Log in to get started</button>
+        <button className="primary large" onClick={login}>Log in with Google to get started</button>
       </section>
       <HowItWorks />
     </>
@@ -100,7 +99,7 @@ const Scores = ({ job, setJob, openReview, filesVersion, refreshFiles }) => {
 
 // Whether the logged-in user may triage bug reports. The API checks it again; this only shows the way in.
 const useIsAdmin = () => {
-  const { isAuthenticated } = useAuth0();
+  const { isAuthenticated } = useAuth();
   const api = useApi();
   const [admin, setAdmin] = useState(false);
   useEffect(() => {
@@ -110,8 +109,8 @@ const useIsAdmin = () => {
   return isAuthenticated && admin;
 };
 
-function App() {
-  const { isAuthenticated, isLoading } = useAuth0();
+function Session() {
+  const { isAuthenticated, isLoading } = useAuth();
   const isAdmin = useIsAdmin();
   // the buttons pressed lately, to go with a bug report
   useEffect(recordActions, []);
@@ -194,5 +193,12 @@ function App() {
     </>
   );
 }
+
+// Logging in and out doesn't reload the page, so each person starts afresh: nobody is left following the score,
+// or looking at the screen, of whoever used this browser before them.
+const App = () => {
+  const { user } = useAuth();
+  return <Session key={user?.id ?? "logged out"} />;
+};
 
 export default App;
