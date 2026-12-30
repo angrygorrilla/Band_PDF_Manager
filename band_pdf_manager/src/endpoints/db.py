@@ -1,4 +1,5 @@
-"""Small SQLite store for server-side state (linked Google accounts and processing jobs)."""
+"""Small SQLite store for server-side state (who may use the app, linked Google accounts and processing jobs)."""
+import hashlib
 import json
 import os
 import sqlite3
@@ -69,6 +70,25 @@ CREATE TABLE IF NOT EXISTS bug_reports (
     updated_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS bug_reports_by_time ON bug_reports (created_at);
+
+-- who may use the app, and what they may do. A person has one role, and a role has permissions (the names are
+-- in auth.py). auth.py checks these on every request, and admins change them on the Users page (users.py)
+CREATE TABLE IF NOT EXISTS roles (
+    name        TEXT PRIMARY KEY,
+    description TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS role_permissions (
+    role       TEXT NOT NULL REFERENCES roles (name),
+    permission TEXT NOT NULL,
+    PRIMARY KEY (role, permission)
+);
+CREATE TABLE IF NOT EXISTS users (
+    id       TEXT PRIMARY KEY, -- user_id(email)
+    email    TEXT NOT NULL UNIQUE, -- of their Google account, in lower case
+    role     TEXT NOT NULL REFERENCES roles (name),
+    added_by TEXT, -- an admin's email, or null if set_up_access added them
+    added_at TEXT NOT NULL
+);
 """
 
 JOB_STATUSES = ("awaiting_file", "queued", "reading", "review", "splitting", "uploading", "done", "error", "cancelled", "expired")
@@ -83,6 +103,14 @@ REPORT_PRIORITIES = ("high", "medium", "low")  # or None, until someone has deci
 REPORT_FIELDS = ("auth0_sub", "email", "about", "reported_at", "actions", "screen", "job_id", "browser",
                  "window_size", "screenshot_type")
 REPORT_TRIAGE_FIELDS = {"status", "priority", "notes"}
+# the roles every store starts with: name -> (description, permissions). Only a missing role is added, so a
+# release that adds a permission must also add it to the roles already stored
+ADMIN_ROLE, USER_ROLE = "admin", "user"
+DEFAULT_ROLES = {
+    ADMIN_ROLE: ("Everything a user can do, plus bug reports and this page",
+                 ("use_app", "triage_reports", "manage_users")),
+    USER_ROLE: ("Use the app: upload scores, split them and make concerts", ("use_app",)),
+}
 # columns added after the first release; added to older databases when they are opened
 ADDED_JOB_COLUMNS = {"page_count": "INTEGER", "proposed_split": "TEXT", "final_split": "TEXT",
                      "reviewed_at": "TEXT", "replaces": "TEXT", "imported": "INTEGER"}
@@ -499,6 +527,97 @@ def delete_bug_report(report_id):
         conn.execute("DELETE FROM bug_reports WHERE id = ?", (report_id,))
 
 
+def user_id(email):
+    """The key of a person's row. Made from their address, so addresses stay out of URLs and logs."""
+    return hashlib.sha256(email.strip().lower().encode()).hexdigest()[:32]
+
+
+def _new_user(email, role, added_by):
+    return {"id": user_id(email), "email": email.strip().lower(), "role": role, "added_by": added_by,
+            "added_at": _now()}
+
+
+_INSERT_USER = """INSERT INTO users (id, email, role, added_by, added_at)
+                  VALUES (:id, :email, :role, :added_by, :added_at)"""
+
+
+def set_up_access(admin_emails, user_emails):
+    """Make sure the default roles exist and somebody is an admin. Changes nothing once that is so.
+
+    With no admin, everyone in admin_emails becomes one. With nobody at all, user_emails are added as users."""
+    with closing(_connect()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            have = {row["name"] for row in conn.execute("SELECT name FROM roles")}
+            for name, (description, permissions) in DEFAULT_ROLES.items():
+                if name not in have:
+                    conn.execute("INSERT INTO roles (name, description) VALUES (?, ?)", (name, description))
+                    conn.executemany("INSERT INTO role_permissions (role, permission) VALUES (?, ?)",
+                                     [(name, p) for p in permissions])
+            nobody = conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
+            if conn.execute("SELECT 1 FROM users WHERE role = ? LIMIT 1", (ADMIN_ROLE,)).fetchone() is None:
+                conn.executemany(_INSERT_USER + " ON CONFLICT(id) DO UPDATE SET role = excluded.role",
+                                 [_new_user(e, ADMIN_ROLE, None) for e in admin_emails])
+            if nobody:
+                conn.executemany(_INSERT_USER + " ON CONFLICT(id) DO NOTHING",
+                                 [_new_user(e, USER_ROLE, None) for e in user_emails])
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def list_roles():
+    with closing(_connect()) as conn:
+        roles = [{**dict(r), "permissions": []} for r in conn.execute("SELECT * FROM roles ORDER BY name")]
+        by_name = {r["name"]: r for r in roles}
+        for row in conn.execute("SELECT * FROM role_permissions ORDER BY permission"):
+            if row["role"] in by_name:
+                by_name[row["role"]]["permissions"].append(row["permission"])
+        return roles
+
+
+#{"role", "permissions"} of someone who has been added, or None
+def get_access(id):
+    with closing(_connect()) as conn:
+        rows = conn.execute("""SELECT users.role, role_permissions.permission FROM users
+                               LEFT JOIN role_permissions ON role_permissions.role = users.role
+                               WHERE users.id = ? ORDER BY role_permissions.permission""", (id,)).fetchall()
+        if not rows:
+            return None
+        return {"role": rows[0]["role"], "permissions": [r["permission"] for r in rows if r["permission"]]}
+
+
+def get_user(id):
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (id,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_users():
+    with closing(_connect()) as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM users ORDER BY email")]
+
+
+#returns the new user, or None if that address has been added already
+def add_user(email, role, added_by):
+    user = _new_user(email, role, added_by)
+    with closing(_connect()) as conn, conn:
+        cur = conn.execute(_INSERT_USER + " ON CONFLICT(id) DO NOTHING", user)
+        return user if cur.rowcount == 1 else None
+
+
+#returns False if there is no such user
+def set_user_role(id, role):
+    with closing(_connect()) as conn, conn:
+        return conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, id)).rowcount == 1
+
+
+def delete_user(id):
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM users WHERE id = ?", (id,))
+
+
 # Which store: "sqlite" (the default; this file) or "firestore" (db_firestore.py, for the hosted app).
 # With firestore, the public functions above are replaced by db_firestore's, so callers never change.
 STORES = ("sqlite", "firestore")
@@ -506,7 +625,8 @@ PUBLIC_FUNCTIONS = ("get_google_account", "upsert_google_account", "set_root_fol
                     "create_job", "get_job", "list_jobs", "update_job", "job_ids_with_status",
                     "jobs_older_than", "review_jobs_older_than", "fail_unfinished_jobs", "vision_pages_used", "reserve_vision_pages",
                     "release_vision_pages", "create_bug_report", "get_bug_report", "list_bug_reports",
-                    "update_bug_report", "delete_bug_report")
+                    "update_bug_report", "delete_bug_report", "set_up_access", "list_roles", "get_access", "get_user",
+                    "list_users", "add_user", "set_user_role", "delete_user")
 STORE = os.environ.get("BPM_STORE", "sqlite").strip().lower()
 if STORE not in STORES:
     raise ValueError(f"BPM_STORE must be one of {', '.join(STORES)}, not {STORE!r}")

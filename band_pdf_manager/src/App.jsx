@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import './App.css';
 import { SETTLED } from './jobStatus';
 
@@ -12,11 +12,12 @@ import ReviewSplit from './components/ReviewSplit';
 import ReviewZip from './components/ReviewZip';
 import ReportProblem from './components/ReportProblem';
 import Triage from './components/Triage';
+import Users from './components/Users';
 import { recordActions } from './actionLog';
 import { useApi } from './useApi';
 import { useAuth } from './useAuth';
 
-// A login that failed: usually the API turning away someone who isn't on its list (BPM_ALLOWED_EMAILS).
+// A login that failed: usually the API turning away someone who isn't on its list (the Users page).
 const LoginRefused = ({ error }) => (
   <section className="card refused" role="alert" aria-labelledby="refused-title">
     <h2 id="refused-title">
@@ -97,21 +98,29 @@ const Scores = ({ job, setJob, openReview, filesVersion, refreshFiles }) => {
   );
 };
 
-// Whether the logged-in user may triage bug reports. The API checks it again; this only shows the way in.
-const useIsAdmin = () => {
+// What the logged-in user's role lets them do. The API checks it again; this only shows the way in.
+const usePermissions = () => {
   const { isAuthenticated } = useAuth();
   const api = useApi();
-  const [admin, setAdmin] = useState(false);
+  const [permissions, setPermissions] = useState([]);
   useEffect(() => {
     if (!isAuthenticated) return;
-    api.json("/me").then((me) => setAdmin(me.admin === true), (e) => console.error("Could not check for admin access", e));
+    api.json("/me").then((me) => setPermissions(me.permissions ?? []),
+      (e) => console.error("Could not check what this account may do", e));
   }, [api, isAuthenticated]);
-  return isAuthenticated && admin;
+  return permissions;
 };
+
+// The admins' pages: what each is called, and the permission it needs (the names are auth.py's)
+const ADMIN_PAGES = [
+  { title: "Users", permission: "manage_users", Page: Users },
+  { title: "Bug reports", permission: "triage_reports", Page: Triage },
+];
 
 function Session() {
   const { isAuthenticated, isLoading } = useAuth();
-  const isAdmin = useIsAdmin();
+  const permissions = usePermissions();
+  const adminPages = isAuthenticated ? ADMIN_PAGES.filter((p) => permissions.includes(p.permission)) : [];
   // the buttons pressed lately, to go with a bug report
   useEffect(recordActions, []);
   // bumped whenever the files in Drive or the list of jobs may have changed, so the list reloads
@@ -123,9 +132,10 @@ function Session() {
   const [review, setReview] = useState(null);
   const reviewJobId = review?.id ?? null;
   const openReview = useCallback((id, kind) => setReview({ id, kind }), []);
-  // an admin is looking at the bug reports
-  const [triaging, setTriaging] = useState(false);
-  const closeTriage = useCallback(() => setTriaging(false), []);
+  // the title of the admin page that is open, or null
+  const [adminTitle, setAdminTitle] = useState(null);
+  const closeAdminPage = useCallback(() => setAdminTitle(null), []);
+  const adminPage = adminPages.find((p) => p.title === adminTitle);
 
   const closeReview = useCallback(() => {
     setReview(null);
@@ -154,9 +164,9 @@ function Session() {
         onCancelled={reviewDone}
       />
     );
-  } else if (triaging && isAdmin) {
-    screen = "Bug reports";
-    content = <Triage onClose={closeTriage} />;
+  } else if (adminPage) {
+    screen = adminPage.title;
+    content = <adminPage.Page onClose={closeAdminPage} />;
   } else {
     content = (
       <Home job={job} setJob={setJob} openReview={openReview}
@@ -182,12 +192,12 @@ function Session() {
           </>
         )}
         {/* not while checking a score: leaving that screen could lose changes */}
-        {isAdmin && !reviewJobId && !triaging && (
-          <>
+        {!reviewJobId && adminPages.filter((p) => p !== adminPage).map(({ title }) => (
+          <Fragment key={title}>
             <span aria-hidden="true">·</span>
-            <button type="button" className="footer-link" onClick={() => setTriaging(true)}>Bug reports</button>
-          </>
-        )}
+            <button type="button" className="footer-link" onClick={() => setAdminTitle(title)}>{title}</button>
+          </Fragment>
+        ))}
       </footer>
       {isAuthenticated && <ReportProblem screen={screen} jobId={reviewJobId ?? job?.id ?? null} />}
     </>

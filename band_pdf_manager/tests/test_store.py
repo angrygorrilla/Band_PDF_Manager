@@ -116,6 +116,27 @@ class StoreTest(unittest.TestCase):
         db.delete_bug_report("r1")
         self.assertIsNone(db.get_bug_report("r1"))
 
+    def test_users_and_roles(self):
+        db.set_up_access({"Boss@example.com"}, {"alice@example.com", "boss@example.com"})
+        db.set_up_access({"eve@example.com"}, {"eve@example.com"})  # there is an admin: nothing changes
+        self.assertEqual([(u["email"], u["role"], u["added_by"]) for u in db.list_users()],
+                         [("alice@example.com", "user", None), ("boss@example.com", "admin", None)])
+        self.assertEqual([(r["name"], r["permissions"]) for r in db.list_roles()],
+                         [("admin", ["manage_users", "triage_reports", "use_app"]), ("user", ["use_app"])])
+        self.assertEqual(db.get_access(db.user_id("BOSS@example.com")),
+                         {"role": "admin", "permissions": ["manage_users", "triage_reports", "use_app"]})
+        self.assertIsNone(db.get_access(db.user_id("eve@example.com")))
+
+        eve = db.add_user("Eve@example.com", "user", "boss@example.com")
+        self.assertEqual(db.get_user(eve["id"]), eve)
+        self.assertEqual((eve["email"], eve["added_by"]), ("eve@example.com", "boss@example.com"))
+        self.assertIsNone(db.add_user("eve@example.com", "admin", "boss@example.com"))
+        self.assertTrue(db.set_user_role(eve["id"], "admin"))
+        self.assertEqual(db.get_access(eve["id"])["role"], "admin")
+        self.assertFalse(db.set_user_role("no-such-user", "admin"))
+        db.delete_user(eve["id"])
+        self.assertIsNone(db.get_user(eve["id"]))
+
 
 if __name__ == "__main__":
     unittest.main()

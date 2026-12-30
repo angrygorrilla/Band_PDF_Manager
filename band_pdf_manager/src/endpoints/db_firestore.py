@@ -9,6 +9,7 @@ the ones here. Documents mirror db.py's tables:
   Their queries filter on one field and sort here, so they need no composite index
 - vision_usage/<"2026-12">
 - bug_reports/<report id>: actions is JSON text, as in SQLite
+- users/<db.user_id(email)>, and roles/<name>, which holds its permissions as a list instead of a second table
 
 Times are ISO-8601 text in UTC, as in SQLite, so they sort the same way. The queries need two composite
 indexes (firestore.indexes.json): jobs by auth0_sub + created_at, and jobs by status + updated_at. Bug reports
@@ -26,6 +27,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 import db
 
 ACCOUNTS, JOBS, VISION, REPORTS = "google_accounts", "jobs", "vision_usage", "bug_reports"
+USERS, ROLES = "users", "roles"
 _client = None
 
 
@@ -295,6 +297,79 @@ def update_bug_report(report_id, **changes):
 
 def delete_bug_report(report_id):
     _col(REPORTS).document(report_id).delete()
+
+
+# Who may use the app
+
+def _user(snap):
+    return {"id": snap.id, **snap.to_dict()} if snap.exists else None
+
+
+def _user_values(email, role, added_by):
+    return {k: v for k, v in db._new_user(email, role, added_by).items() if k != "id"}
+
+
+def set_up_access(admin_emails, user_emails):
+    have = set(_ids(_col(ROLES)))
+    admins = _col(USERS).where(filter=FieldFilter("role", "==", db.ADMIN_ROLE))
+    no_admin = not _ids(admins.limit(1))
+    nobody = no_admin and not _ids(_col(USERS).limit(1))
+    people = {}
+    if nobody:
+        people.update({email: db.USER_ROLE for email in user_emails})
+    if no_admin:
+        people.update({email: db.ADMIN_ROLE for email in admin_emails})
+    # all at once, so a failure part way can't leave some people out for good
+    batch = client().batch()
+    for name, (description, permissions) in db.DEFAULT_ROLES.items():
+        if name not in have:
+            batch.set(_col(ROLES).document(name), {"description": description, "permissions": sorted(permissions)})
+    for email, role in people.items():
+        batch.set(_col(USERS).document(db.user_id(email)), _user_values(email, role, None))
+    batch.commit()
+
+
+def list_roles():
+    return sorted(({"name": snap.id, **snap.to_dict()} for snap in _col(ROLES).stream()), key=lambda r: r["name"])
+
+
+def get_access(id):
+    user = get_user(id)
+    if user is None:
+        return None
+    role = _col(ROLES).document(user["role"]).get()
+    return {"role": user["role"], "permissions": role.get("permissions") if role.exists else []}
+
+
+def get_user(id):
+    return _user(_col(USERS).document(id).get())
+
+
+def list_users():
+    return sorted((_user(snap) for snap in _col(USERS).stream()), key=lambda u: u["email"])
+
+
+def add_user(email, role, added_by):
+    from google.api_core.exceptions import AlreadyExists
+    values = _user_values(email, role, added_by)
+    try:
+        _col(USERS).document(db.user_id(email)).create(values)
+    except AlreadyExists:
+        return None
+    return {"id": db.user_id(email), **values}
+
+
+def set_user_role(id, role):
+    from google.api_core.exceptions import NotFound
+    try:
+        _col(USERS).document(id).update({"role": role})
+        return True
+    except NotFound:
+        return False
+
+
+def delete_user(id):
+    _col(USERS).document(id).delete()
 
 
 def clear_emulator():

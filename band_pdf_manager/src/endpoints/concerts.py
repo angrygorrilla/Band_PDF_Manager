@@ -45,14 +45,14 @@ log = logging.getLogger(__name__)
 concerts_bp = Blueprint("concerts", __name__)
 
 FULL_SCORE = "Full score"  # listed among a section's instruments, it gives the section the full score
-MAX_EMAILS = 200
+MAXEMAILS = 200
 MAX_PARTS = 10  # that one person plays in a section
 MAX_MESSAGE = 2000
 SAVE_EVERY = 5  # steps between saving progress
 
 STOPPED_MESSAGE = "Something stopped this before it finished. Try again: it carries on from where it got to."
 NO_DRIVE_MESSAGE = "Connect Google Drive first."
-_EMAIL = re.compile(r"[^\s@<>,;:\"()\[\]]+@[^\s@<>,;:\"()\[\].]+(?:\.[^\s@<>,;:\"()\[\].]+)+")
+EMAIL = re.compile(r"[^\s@<>,;:\"()\[\]]+@[^\s@<>,;:\"()\[\].]+(?:\.[^\s@<>,;:\"()\[\].]+)+")
 
 
 #queue the worker's task for a concert; set by pdf_endpoint, which owns the queue
@@ -539,7 +539,7 @@ def parse_emails(value):
     for chunk in re.split(r"[,;\n\r]+", value if isinstance(value, str) else ""):
         named = re.search(r"<([^<>]*)>\s*$", chunk)
         for word in [named.group(1).strip()] if named else chunk.split():
-            if len(word) <= 254 and _EMAIL.fullmatch(word):
+            if len(word) <= 254 and EMAIL.fullmatch(word):
                 found.append(word.lower())
             else:
                 bad.append(word)
@@ -582,8 +582,8 @@ def _section_fields(own_id=None):
     emails, bad = parse_emails(body.get("emails"))
     if bad:
         return None, _error("bad_emails", f"Not an email address: {', '.join(bad[:5])}", 400, emails=bad)
-    if len(emails) > MAX_EMAILS:
-        return None, _error("too_many_emails", f"A section can have up to {MAX_EMAILS} addresses.", 400)
+    if len(emails) > MAXEMAILS:
+        return None, _error("too_many_emails", f"A section can have up to {MAXEMAILS} addresses.", 400)
     players, problem = _players(body.get("players"), emails, instruments, name)
     if problem:
         return None, problem

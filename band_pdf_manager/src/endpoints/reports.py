@@ -1,4 +1,4 @@
-"""Bug reports: any logged-in user can send one, and the admins (BPM_ADMIN_EMAILS) triage them.
+"""Bug reports: any logged-in user can send one, and the admins triage them.
 
 A report holds what the user wrote, when, the buttons they pressed before it, which screen they were on and,
 if they left it in, a screenshot. It lands in the bug_reports table as "new".
@@ -13,7 +13,7 @@ from flask import Blueprint, g, jsonify, request, send_file
 
 import db
 import report_files
-from auth import is_admin, requires_admin, requires_auth
+from auth import TRIAGE_REPORTS, requires_auth, requires_permission
 
 log = logging.getLogger(__name__)
 reports_bp = Blueprint("reports", __name__)
@@ -63,13 +63,6 @@ def not_found():
     return _error("not_found", "Report not found", 404)
 
 
-#what the page needs to know about the caller
-@reports_bp.route("/me", methods=["GET"])
-@requires_auth
-def me():
-    return jsonify({"email": g.current_user, "admin": is_admin(g.current_user)})
-
-
 #send a report. Multipart: "report" is JSON {about, reported_at, actions: [{at, label}], screen, job_id,
 #window_size}, and "screenshot" is a PNG or JPEG, or left out
 @reports_bp.route("/reports", methods=["POST"])
@@ -117,13 +110,13 @@ def create_report():
 
 
 @reports_bp.route("/reports", methods=["GET"])
-@requires_admin
+@requires_permission(TRIAGE_REPORTS)
 def list_reports():
     return jsonify([report_json(r) for r in db.list_bug_reports()])
 
 
 @reports_bp.route("/reports/<string:report_id>/screenshot", methods=["GET"])
-@requires_admin
+@requires_permission(TRIAGE_REPORTS)
 def get_screenshot(report_id):
     report = db.get_bug_report(report_id)
     if report is None:
@@ -139,7 +132,7 @@ def get_screenshot(report_id):
 
 #triage: change a report's status, priority (or null) or notes. Body: any of the three
 @reports_bp.route("/reports/<string:report_id>", methods=["PATCH"])
-@requires_admin
+@requires_permission(TRIAGE_REPORTS)
 def triage_report(report_id):
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not body or set(body) - db.REPORT_TRIAGE_FIELDS:
@@ -157,7 +150,7 @@ def triage_report(report_id):
 
 #delete a report and its screenshot (spam, or a user asking for their data to go)
 @reports_bp.route("/reports/<string:report_id>", methods=["DELETE"])
-@requires_admin
+@requires_permission(TRIAGE_REPORTS)
 def delete_report(report_id):
     if db.get_bug_report(report_id) is None:
         return not_found()

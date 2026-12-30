@@ -75,8 +75,8 @@ class Config:
             "FRONTEND_ORIGINS": ",".join(self.site_origins),
             "TOKEN_KEY_PATH": "/var/bpm/key/token_enc.key",
             "GOOGLE_CLIENT_SECRETS": "/var/bpm/client/google_web_client.json",
-            # who may use the app, and who triages bug reports: from this machine's environment (in CI, GitHub
-            # secrets), since the repository is public
+            # the first users and admins (after that, the app's Users page is what counts): from this machine's
+            # environment (in CI, GitHub secrets), since the repository is public
             "BPM_ALLOWED_EMAILS": os.environ.get("BPM_ALLOWED_EMAILS", ""),
             "BPM_ADMIN_EMAILS": os.environ.get("BPM_ADMIN_EMAILS", ""),
         }
@@ -335,7 +335,7 @@ def check_login_settings(r, *names):
 
 
 def deploy(c, r, tag=None):
-    check_login_settings(r, "VITE_FIREBASE_API_KEY", "BPM_ALLOWED_EMAILS")
+    check_login_settings(r, "VITE_FIREBASE_API_KEY", "BPM_ADMIN_EMAILS")
     p = ["--project", c.project]
     image = c.image(tag or git_tag())
     r.run(["gcloud", "auth", "configure-docker", f"{c.region}-docker.pkg.dev", "--quiet"])
@@ -347,8 +347,6 @@ def deploy(c, r, tag=None):
     if r.exists(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}", *p]):
         url = r.run(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}",
                      "--format=value(status.url)", *p], capture=True)
-    if not os.environ.get("BPM_ADMIN_EMAILS"):
-        print("Note: BPM_ADMIN_EMAILS is not set, so nobody will be able to see the bug reports users send.")
     # the settings go in a file: gcloud.cmd runs through cmd.exe, which would split them at | or ^
     env_file = write_temp_json(c.env_vars(url))
     service_args = [

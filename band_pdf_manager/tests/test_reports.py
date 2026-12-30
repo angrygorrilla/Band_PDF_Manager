@@ -112,15 +112,6 @@ class TriageTests(ReportsTestCase):
         self.assertEqual(self.client.post("/reports").status_code, 401)
         self.assertEqual(len(self.listed()), 1)
 
-    def test_nobody_is_an_admin_by_default(self):
-        for value in ("", " , "):
-            with mock.patch.dict(os.environ, {"BPM_ADMIN_EMAILS": value}):
-                self.assertEqual(self.client.get("/reports", headers=bearer(**ADMIN)).status_code, 403)
-
-    def test_me_says_who_is_an_admin(self):
-        self.assertTrue(self.client.get("/me", headers=bearer(**ADMIN)).get_json()["admin"])
-        self.assertFalse(self.client.get("/me", headers=bearer()).get_json()["admin"])
-
     def test_status_priority_and_notes(self):
         report = self.triage({"status": "in_progress", "priority": "high", "notes": "Same as #12"}).get_json()
         self.assertEqual((report["status"], report["priority"], report["notes"]),

@@ -1,0 +1,67 @@
+/* The admins' list of who may use the app */
+.add-user {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  margin: 0.6rem 0;
+}
+
+.add-user label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.add-user .email {
+  flex: 1 1 16rem;
+  max-width: 26rem;
+}
+
+.users-page .roles {
+  margin: 0 0 1.5rem;
+  padding-left: 1.2rem;
+}
+
+.users-page .person {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.users-page .person .hint {
+  display: block;
+}
+
+.users-page td:last-child {
+  white-space: nowrap;
+}
+
+.users-page .confirm {
+  min-width: 14rem;
+  white-space: normal;
+}
+
+/* phones: each person is a block, with their address across the full width */
+@media (max-width: 640px) {
+  .users-page thead {
+    display: none;
+  }
+
+  .users-page table,
+  .users-page tbody {
+    display: block;
+  }
+
+  .users-page tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .users-page td {
+    padding: 0;
+    border: none;
+  }
+}

@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { useApi } from "../useApi";
+import "./Admin.css";
 import "./Triage.css";
 
 // the values are reports.py's
@@ -60,10 +61,10 @@ const Triage = ({ onClose }) => {
 
   const shown = reports?.filter((r) => matches(r, filter)) ?? [];
   return (
-    <section className="triage" aria-labelledby="triage-title">
-      <button type="button" className="triage-back" onClick={onClose}>← Back to my scores</button>
+    <section className="admin-page triage" aria-labelledby="triage-title">
+      <button type="button" className="admin-back" onClick={onClose}>← Back to my scores</button>
       <h1 id="triage-title">Bug reports</h1>
-      <div className="triage-bar">
+      <div className="admin-bar">
         <label>
           Show{" "}
           <select value={filter} onChange={(e) => setFilter(e.target.value)}>
@@ -183,7 +184,7 @@ function Details({ report, onChange, onDelete }) {
         <h3><label htmlFor={`notes-${report.id}`}>Notes</label></h3>
         <textarea id={`notes-${report.id}`} rows={3} maxLength={4000} value={notes}
                   onChange={(e) => setNotes(e.target.value)} />
-        <div className="triage-bar">
+        <div className="admin-bar">
           <button type="button" onClick={saveNotes} disabled={saving || notes === report.notes}>
             {saving ? "Saving…" : "Save notes"}
           </button>

@@ -1,4 +1,4 @@
-"""Who is calling: checks the login token on each request, and that its owner may use the app.
+"""Who is calling, and what they may do: checks the login token on each request, then its owner's role.
 
 People log in with Google through Firebase Authentication. The site sends the Firebase ID token, which is
 checked as https://firebase.google.com/docs/auth/admin/verify-id-tokens describes (third-party JWT library).
@@ -8,6 +8,8 @@ from functools import wraps
 
 import jwt
 from flask import g, jsonify, request
+
+import db
 
 # The Firebase project people log in to: the same one the app runs in
 FIREBASE_PROJECT = os.environ.get("BPM_GCP_PROJECT") or "band-pdf-manager"
@@ -24,24 +26,34 @@ USER_ID_PREFIX = "google-oauth2|"
 # PyJWKClient caches the signing keys, so they are not fetched on every request.
 jwks_client = jwt.PyJWKClient(JWKS_URL)
 
-# Who may use the app: email addresses, separated by commas, or * for anyone with a Google account.
-# Nobody but the admins, if it isn't set.
-ALLOWED_EMAILS_VAR = "BPM_ALLOWED_EMAILS"
-# Who may see and triage bug reports: email addresses, separated by commas. They may always use the app.
+# What someone may do. Their role says which of these they have (db.py: users, roles and role_permissions)
+USE_APP = "use_app"  # log in at all: scores, concerts, reporting a problem
+TRIAGE_REPORTS = "triage_reports"  # see and work through everyone's bug reports
+MANAGE_USERS = "manage_users"  # add and remove people, and change their roles
+
+# Two lists of email addresses, separated by commas, that start the users table off (db.set_up_access).
+# After that, the table is what counts. The admins are used again only if there is no admin left.
 ADMIN_EMAILS_VAR = "BPM_ADMIN_EMAILS"
+# A * here lets in anyone with a Google account who isn't in the table, as a user. For development.
+ALLOWED_EMAILS_VAR = "BPM_ALLOWED_EMAILS"
+_access_ready = False  # whether this process has called db.set_up_access
 
 
 def _emails(variable):
     return {e.strip().lower() for e in os.environ.get(variable, "").split(",") if e.strip()}
 
 
-def is_admin(email):
-    return email.strip().lower() in _emails(ADMIN_EMAILS_VAR)
-
-
-def is_allowed(email):
+def _access(email):
+    """{"role", "permissions"} of the person with this address, or None if they may not use the app."""
+    global _access_ready
     allowed = _emails(ALLOWED_EMAILS_VAR)
-    return "*" in allowed or email.strip().lower() in allowed or is_admin(email)
+    if not _access_ready:
+        db.set_up_access(_emails(ADMIN_EMAILS_VAR), allowed - {"*"})
+        _access_ready = True
+    access = db.get_access(db.user_id(email))
+    if access is None and "*" in allowed:
+        access = {"role": db.USER_ROLE, "permissions": list(db.DEFAULT_ROLES[db.USER_ROLE][1])}
+    return access if access and USE_APP in access["permissions"] else None
 
 
 class AuthError(Exception):
@@ -126,27 +138,32 @@ def _google_account(claims):
 def requires_auth(f):
     """Verifies the login token, and that the caller may use the app. Stores the caller on flask.g.
 
-    Sets g.auth0_sub (stable user id, see USER_ID_PREFIX) and g.current_user (email).
+    Sets g.auth0_sub (stable user id, see USER_ID_PREFIX), g.current_user (email), g.role and g.permissions.
     Must be the decorator closest to the view function.
     """
     @wraps(f)
     def decorated(*args, **kwargs):
         number, email = _google_account(_verified_claims(get_token_auth_header()))
-        if not is_allowed(email):
+        access = _access(email)
+        if access is None:
             raise AuthError({"code": "not_invited",
                              "description": f"{email} isn't on the list of people who can use Band PDF Manager."}, 403)
         g.auth0_sub = USER_ID_PREFIX + number
         g.current_user = email
+        g.role = access["role"]
+        g.permissions = access["permissions"]
         return f(*args, **kwargs)
     return decorated
 
 
-def requires_admin(f):
-    """requires_auth, and the caller must be one of BPM_ADMIN_EMAILS."""
-    @wraps(f)
-    @requires_auth
-    def decorated(*args, **kwargs):
-        if not is_admin(g.current_user):
-            raise AuthError({"code": "forbidden", "description": "Only the app's admins can do this."}, 403)
-        return f(*args, **kwargs)
-    return decorated
+def requires_permission(permission):
+    """requires_auth, and the caller's role must have this permission."""
+    def decorator(f):
+        @wraps(f)
+        @requires_auth
+        def decorated(*args, **kwargs):
+            if permission not in g.permissions:
+                raise AuthError({"code": "forbidden", "description": "Your account isn't allowed to do this."}, 403)
+            return f(*args, **kwargs)
+        return decorated
+    return decorator
