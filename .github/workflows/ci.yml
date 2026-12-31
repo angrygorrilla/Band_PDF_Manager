@@ -67,18 +67,22 @@ jobs:
       - name: TEMPORARY lock files
         run: |
           for env in dev test; do
+            terraform -chdir=infra/envs/$env init -backend=false -input=false >/dev/null
             terraform -chdir=infra/envs/$env providers lock -platform=windows_amd64 -platform=linux_amd64 -platform=darwin_arm64 >/dev/null
           done
           cmp infra/envs/dev/.terraform.lock.hcl infra/envs/test/.terraform.lock.hcl && echo same
           echo LOCKSTART; base64 -w0 infra/envs/dev/.terraform.lock.hcl; echo; echo LOCKEND
       - run: terraform fmt -check -recursive -diff infra
+        if: always()
       - name: Check dev and test
+        if: always()
         run: |
           for env in dev test; do
             terraform -chdir=infra/envs/$env init -backend=false -input=false
             terraform -chdir=infra/envs/$env validate
           done
       - name: Test the module
+        if: always()
         run: |
           terraform -chdir=infra/modules/app init -backend=false -input=false
           terraform -chdir=infra/modules/app test
