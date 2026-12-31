@@ -1,0 +1,39 @@
+{
+  "region": "us-east1",
+  "repository": "angrygorrilla/Band_PDF_Manager",
+  "environments": {
+    "live": { "project": "band-pdf-manager", "branch": "main", "vision_mode": "live", "terraform": false },
+    "test": { "project": "band-pdf-manager-test", "branch": "test", "vision_mode": "cached", "monthly_pages": 100, "terraform": true },
+    "dev": { "project": "band-pdf-manager-dev", "branch": "dev", "vision_mode": "recorded", "terraform": true }
+  },
+  "apis": [
+    "run.googleapis.com",
+    "artifactregistry.googleapis.com",
+    "firestore.googleapis.com",
+    "cloudtasks.googleapis.com",
+    "cloudscheduler.googleapis.com",
+    "secretmanager.googleapis.com",
+    "storage.googleapis.com",
+    "iamcredentials.googleapis.com",
+    "vision.googleapis.com",
+    "drive.googleapis.com",
+    "monitoring.googleapis.com",
+    "firebasehosting.googleapis.com",
+    "picker.googleapis.com",
+    "apikeys.googleapis.com"
+  ],
+  "api_roles": [
+    "roles/datastore.user",
+    "roles/cloudtasks.enqueuer",
+    "roles/monitoring.metricWriter"
+  ],
+  "deployer_roles": [
+    "roles/run.admin",
+    "roles/artifactregistry.writer",
+    "roles/cloudscheduler.admin",
+    "roles/firebasehosting.admin",
+    "roles/serviceusage.apiKeysViewer",
+    "roles/serviceusage.serviceUsageConsumer"
+  ],
+  "work_files_days": 15
+}

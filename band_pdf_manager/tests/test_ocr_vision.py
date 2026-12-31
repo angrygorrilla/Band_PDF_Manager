@@ -16,7 +16,9 @@ import fitz  # noqa: E402
 import requests  # noqa: E402
 
 import ocr_vision  # noqa: E402
+import part_names  # noqa: E402
 import pdf_page_titles as ppt  # noqa: E402
+import vision_answers  # noqa: E402
 
 
 def make_pdf(path, n_pages):
@@ -393,6 +395,102 @@ class RecordedModeTest(unittest.TestCase):
         answers = ocr_vision.RecordedSession(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                                                           "vision_recordings")).answers
         self.assertEqual(len(answers), 31 + 27 + 48)
+
+
+class CachedModeTest(unittest.TestCase):
+    """BPM_VISION_MODE=cached (the test site) sends a page to Google only the first time it is seen."""
+
+    def setUp(self):
+        self.db = use_temp_db_and_no_metric(self)
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.pdf = os.path.join(self.dir, "score.pdf")
+        make_pdf(self.pdf, 6)
+        self.recordings = os.path.join(self.dir, "recordings")
+        os.makedirs(self.recordings)
+        self.sent = []
+        for patcher in [mock.patch.dict(os.environ, {"BPM_VISION_MODE": "cached"}),
+                        mock.patch.object(ocr_vision, "RECORDINGS_DIR", self.recordings),
+                        mock.patch.dict(ocr_vision._recorded_sessions, clear=True),
+                        mock.patch.object(vision_answers, "FOLDER", os.path.join(self.dir, "answers")),
+                        mock.patch.object(ocr_vision, "annotate", self.annotate)]:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def annotate(self, images):
+        """Vision, as far as these tests need it: names each page after its width, which make_pdf varies."""
+        self.sent.append(len(images))
+        return [[part_names.OcrLine(f"Pàrt {ocr_vision.image_size(i)[0]}", (0.1, 0.05, 1 / 3, 0.07)),
+                 part_names.OcrLine("Allegro")] for i in images]
+
+    def read(self, pdf=None):
+        return ppt.read_pages(pdf or self.pdf, engine="vision")
+
+    def used(self):
+        return self.db.vision_pages_used("2026-12")
+
+    def test_a_second_read_sends_nothing_and_answers_the_same(self):
+        first = self.read()
+        self.assertEqual((self.sent, self.used()), ([4, 2], 6))
+        second = self.read()
+        self.assertEqual((self.sent, self.used(), self.reported), ([4, 2], 6, [6]))
+        self.assertEqual(second, first)
+        self.assertEqual([[line.box for line in page] for page in second],
+                         [[line.box for line in page] for page in first])
+
+    def test_a_score_that_failed_half_way_sends_only_the_rest(self):
+        real = self.annotate
+
+        def fails_second_time(images):
+            if self.sent:
+                raise ocr_vision.VisionError("down")
+            return real(images)
+        with mock.patch.object(ocr_vision, "annotate", fails_second_time), self.assertRaises(ocr_vision.VisionError):
+            self.read()
+        self.assertEqual(self.used(), 4)
+        self.assertEqual([page[0] for page in self.read()], [f"Pàrt {200 + 2 * i}" for i in range(6)])
+        self.assertEqual((self.sent, self.used()), ([4, 2], 6))
+
+    def test_recorded_pages_are_not_sent(self):
+        import json
+        recorded = os.path.join(self.dir, "recorded.pdf")
+        make_pdf(recorded, 2)
+        with open(os.path.join(self.recordings, "score.json"), "w", encoding="utf-8") as f:
+            json.dump(record_vision.record(recorded, [["Flute 1"], []]), f)
+        self.assertEqual([page[:1] for page in self.read()],
+                         [["Flute 1"], []] + [[f"Pàrt {200 + 2 * i}"] for i in range(2, 6)])
+        self.assertEqual((self.sent, self.used()), ([4], 4))
+
+    def test_past_the_limit_only_saved_scores_can_be_read(self):
+        longer = os.path.join(self.dir, "longer.pdf")
+        make_pdf(longer, 9)
+        with mock.patch.object(ocr_vision, "MONTHLY_PAGES", 8):
+            self.read()
+            with self.assertRaises(ocr_vision.VisionLimitError) as caught:
+                self.read(longer)
+            self.assertIn("has 3 new pages, but only 2 of this month's 8 pages", caught.exception.user_message)
+            self.assertEqual(len(self.read()), 6)
+        self.assertEqual(self.used(), 6)
+
+    def test_an_answer_that_cannot_be_saved_is_still_used(self):
+        with open(vision_answers.FOLDER, "w"):  # a file where the folder should go
+            pass
+        with self.assertLogs("vision_answers", "WARNING"):
+            self.assertEqual(len(self.read()), 6)
+
+    def test_answers_are_kept_in_the_bucket_when_hosted(self):
+        from test_job_files import FakeBucket
+        import job_files
+        bucket = FakeBucket()
+        with mock.patch.dict(os.environ, {"BPM_FILES": "gcs"}), \
+                mock.patch.dict(job_files._current, {"gcs": job_files.CloudStorageFiles(bucket)}):
+            first = self.read()
+            self.assertEqual(self.read(), first)
+            self.assertEqual(job_files.current().job_ids(), [])  # they are not mistaken for jobs, and cleaned up
+        self.assertEqual(self.sent, [4, 2])
+        self.assertFalse(os.path.exists(vision_answers.FOLDER))
+        self.assertTrue(all(name.startswith("vision/") and name.endswith(".json") for name in bucket.objects))
+        self.assertEqual(len(bucket.objects), 6)
 
 
 class VisionModeTest(unittest.TestCase):

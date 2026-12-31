@@ -10,7 +10,11 @@ development machine, `gcloud auth application-default login` with a quota projec
 Recorded mode, for development and testing: with BPM_VISION_MODE=recorded, Vision's answers come from
 answers recorded earlier for the test scores (band_pdf_manager/vision_recordings/), so nothing is sent to
 Google and none of the monthly quota is used. Unset, or "live", calls the real API: that is the default,
-and what hosting uses. The local dev server turns recorded mode on from config/development.env.
+and what the live app uses. The local dev server turns recorded mode on from config/development.env.
+
+Cached mode, for the test site: with BPM_VISION_MODE=cached, a page is sent to Google only the first time it is
+seen. The answers are the recordings, then those saved from earlier (vision_answers.py). Only pages really sent
+count towards the monthly limit.
 """
 import base64
 import glob
@@ -22,6 +26,7 @@ import struct
 import fitz
 
 import part_names
+import vision_answers
 
 ENDPOINT = os.environ.get("BPM_VISION_ENDPOINT", "https://vision.googleapis.com/v1/images:annotate")
 SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]  # Vision, and Monitoring for the usage metric
@@ -36,13 +41,14 @@ class VisionError(Exception):
     user_message = "Google Cloud Vision could not read the pages. Try again later."
 
 
-VISION_MODES = ("live", "recorded")
+VISION_MODES = ("live", "recorded", "cached")
 RECORDINGS_DIR = os.environ.get("BPM_VISION_RECORDINGS", os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "vision_recordings")))
 
 
 def vision_mode():
-    """"live" (the default: the real API) or "recorded" (answers recorded for the test scores)."""
+    """"live" (the default: the real API), "recorded" (answers recorded for the test scores) or "cached" (the
+    real API, but only once for each page)."""
     mode = os.environ.get("BPM_VISION_MODE", "live").strip().lower()
     if mode not in VISION_MODES:
         raise ValueError(f"BPM_VISION_MODE must be one of {', '.join(VISION_MODES)}, not {mode!r}")
@@ -82,15 +88,22 @@ class RecordedSession:
                 for page in json.load(f)["pages"]:
                     self.answers[page["image_sha256"]] = (page["text"], page.get("boxes"))
 
+    def response(self, image):
+        """The API's response for one image, or None if it was not recorded."""
+        key = image_key(image)
+        if key not in self.answers:
+            return None
+        text, boxes = self.answers[key]
+        if not text:
+            return {}
+        return {"textAnnotations": [{"description": text}] + _recorded_words(text, boxes, image_size(image))}
+
     def post(self, url, json=None, timeout=None):
-        responses = []
-        for request in json["requests"]:
-            key = image_key(base64.b64decode(request["image"]["content"]))
-            if key not in self.answers:
-                raise RecordingMissing(f"no recorded Vision answer for page image {key[:12]}")
-            text, boxes = self.answers[key]
-            responses.append({"textAnnotations": [{"description": text}] + _recorded_words(text, boxes, image_size(
-                base64.b64decode(request["image"]["content"])))} if text else {})
+        images = [base64.b64decode(request["image"]["content"]) for request in json["requests"]]
+        responses = [self.response(image) for image in images]
+        if None in responses:
+            missing = image_key(images[responses.index(None)])
+            raise RecordingMissing(f"no recorded Vision answer for page image {missing[:12]}")
         return _Response(200, {"responses": responses})
 
 
@@ -232,30 +245,55 @@ def this_month():
 
 
 def read_pdf_pages(doc, count):
-    """Text lines for each of the first `count` pages of an open PDF, a few pages per request.
-
-    The pages are counted against this month's limit before any is sent (not in recorded mode, which
-    sends nothing)."""
-    if recorded():
+    """Text lines for each of the first `count` pages of an open PDF, a few pages per request."""
+    mode = vision_mode()
+    if mode == "recorded":
         return [lines for start in range(0, count, BATCH)
                 for lines in annotate([page_image(doc.load_page(i)) for i in range(start, min(start + BATCH, count))])]
+    if mode == "cached":
+        return _read_new_pages(doc, count)
+    return _send_pages(doc, range(count), f"{count} pages")
 
+
+def _read_new_pages(doc, count):
+    """Cached mode: sends only the pages that have no answer yet, and saves theirs."""
+    texts = [_known_answer(page_image(doc.load_page(i))) for i in range(count)]
+    new = [i for i, lines in enumerate(texts) if lines is None]
+    if new:
+        for i, lines in zip(new, _send_pages(doc, new, f"{len(new)} new pages", save=True)):
+            texts[i] = lines
+    return texts
+
+
+def _known_answer(image):
+    response = recorded_session().response(image)
+    return vision_answers.load(image_key(image)) if response is None else lines_from(response, image_size(image))
+
+
+def _send_pages(doc, pages, what, save=False):
+    """Text lines for these pages (numbered from 0), from the API. what says how many there are, for the error.
+
+    They are counted against this month's limit before any is sent."""
     import db
 
-    month = this_month()
+    month, count = this_month(), len(pages)
     total = db.reserve_vision_pages(month, count, MONTHLY_PAGES)
     if total is None:
         used = db.vision_pages_used(month)
-        error = VisionLimitError(f"monthly Vision limit: {used} of {MONTHLY_PAGES} pages used, score has {count}")
-        error.user_message = (f"This score has {count} pages, but only {max(0, MONTHLY_PAGES - used)} of this "
+        error = VisionLimitError(f"monthly Vision limit: {used} of {MONTHLY_PAGES} pages used, score has {what}")
+        error.user_message = (f"This score has {what}, but only {max(0, MONTHLY_PAGES - used)} of this "
                               f"month's {MONTHLY_PAGES} pages for reading scores are left. It can be read next month, "
                               "or once the limit is raised.")
         raise error
     texts = []
     try:
         for start in range(0, count, BATCH):
-            images = [page_image(doc.load_page(i)) for i in range(start, min(start + BATCH, count))]
-            texts.extend(annotate(images))
+            images = [page_image(doc.load_page(i)) for i in pages[start:start + BATCH]]
+            answers = annotate(images)
+            texts.extend(answers)
+            if save:  # after each request, so a score that fails half way sends only the rest next time
+                for image, lines in zip(images, answers):
+                    vision_answers.save(image_key(image), lines)
     finally:
         if len(texts) < count:  # pages never read are not counted
             db.release_vision_pages(month, count - len(texts))

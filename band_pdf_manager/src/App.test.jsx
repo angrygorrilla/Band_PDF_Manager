@@ -24,11 +24,27 @@ vi.mock("./components/Triage", () => ({ default: () => <p>triage table</p> }));
 vi.mock("./components/Users", () => ({ default: ({ onClose }) => <button onClick={onClose}>close users</button> }));
 const api = vi.hoisted(() => ({ json: vi.fn(async () => ({ role: "user", permissions: ["use_app"] })) }));
 vi.mock("./useApi", () => ({ useApi: () => api }));
+const config = vi.hoisted(() => ({ ENVIRONMENT: "" }));
+vi.mock("./config", () => config);
 
 describe("App", () => {
   afterEach(() => {
     cleanup();
     Object.assign(auth, { isAuthenticated: false, isLoading: false, user: null, error: undefined });
+  });
+
+  it("says so on the dev and test sites, and only there", () => {
+    render(<App />);
+    expect(screen.queryByRole("note")).toBeNull();
+    cleanup();
+    config.ENVIRONMENT = "test";
+    render(<App />);
+    expect(screen.getByRole("note").textContent).toMatch(/^Test site\. .*separate from the live app/);
+    cleanup();
+    config.ENVIRONMENT = "dev";
+    render(<App />);
+    expect(screen.getByRole("note").textContent).toMatch(/^Development site\./);
+    config.ENVIRONMENT = "";
   });
 
   it("explains the app before logging in", () => {

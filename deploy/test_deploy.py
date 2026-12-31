@@ -4,8 +4,10 @@ Run from the repository root: .venv\\Scripts\\python -m unittest discover -s dep
 """
 import contextlib
 import io
+import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -158,9 +160,10 @@ class DeployTest(unittest.TestCase):
             self.assertEqual(deploy.Config("p1").env_vars()["BPM_ALLOWED_EMAILS"], "a@example.com,b@example.com")
 
     def test_nothing_is_deployed_if_nobody_could_log_in(self):
-        for missing in ("VITE_FIREBASE_API_KEY", "BPM_ADMIN_EMAILS"):
+        for missing in ("VITE_FIREBASE_API_KEY", "BPM_ADMIN_EMAILS", "VITE_GOOGLE_CLIENT_ID"):
             runner = mock.Mock(dry_run=False)
-            settings = {"VITE_FIREBASE_API_KEY": "key", "BPM_ADMIN_EMAILS": "a@example.com", missing: " "}
+            settings = {"VITE_FIREBASE_API_KEY": "key", "BPM_ADMIN_EMAILS": "a@example.com",
+                        "VITE_GOOGLE_CLIENT_ID": "id", missing: " "}
             with mock.patch.dict(os.environ, settings), self.assertRaises(SystemExit) as stopped:
                 deploy.deploy(deploy.Config("p1"), runner, "abc123")
             self.assertIn(missing, str(stopped.exception))
@@ -170,6 +173,114 @@ class DeployTest(unittest.TestCase):
         for command in self.commands + plan("setup", "--project", "p1") + plan("setup-ci", "--project", "p1"):
             if command[0] == "gcloud":
                 self.assertFalse(any(ch in a for a in command for ch in "|^&<>"), command)
+
+
+class EnvironmentTest(unittest.TestCase):
+    LIVE, TEST, DEV = "band-pdf-manager", "band-pdf-manager-test", "band-pdf-manager-dev"
+
+    def test_live_unless_told_otherwise(self):
+        self.assertTrue(find(plan("setup"), "buckets", "create", f"gs://{self.LIVE}-jobs"))
+        for env, project in (("test", self.TEST), ("dev", self.DEV)):
+            commands = plan("deploy", "--env", env) + plan("secrets", "--env", env)
+            self.assertTrue(find(commands, "run", "deploy", project))
+            for command in commands:  # nothing reaches the live project
+                self.assertNotIn(self.LIVE, command)
+                self.assertFalse(any(f"@{self.LIVE}." in a or f"/{self.LIVE}/" in a for a in command), command)
+
+    def test_terraform_sets_up_dev_and_test(self):
+        for env in ("dev", "test"):
+            for what in ("setup", "setup-ci", "picker-key", "all"):
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as printed:
+                    plan(what, "--env", env)
+                self.assertIn(f"infra/envs/{env}", printed.getvalue())
+
+    def test_each_environment_is_its_own(self):
+        for field in ("project", "branch"):
+            values = [e[field] for e in deploy.ENVIRONMENTS.values()]
+            self.assertEqual(len(set(values)), len(values), field)
+        files = {deploy.Config(p).client_file for p in (self.LIVE, self.TEST, self.DEV)}
+        self.assertEqual(len(files), 3)
+
+    def test_how_each_reads_scores(self):
+        def vision(project):
+            env = deploy.Config(project).env_vars()
+            return env["BPM_VISION_MODE"], env.get("BPM_VISION_MONTHLY_PAGES")
+        self.assertEqual(vision(self.LIVE), ("live", None))
+        self.assertEqual(vision(self.TEST), ("cached", "100"))
+        self.assertEqual(vision(self.DEV), ("recorded", None))
+
+    def test_github_deploys_live_only_from_main(self):
+        for project in (self.LIVE, "p1"):
+            self.assertIn("assertion.ref == 'refs/heads/main'",
+                          deploy.provider_trust(deploy.Config(project))["--attribute-condition"])
+
+    def test_secrets_are_filled_once_and_never_shown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            c = deploy.Config(self.TEST)
+            c.client_file = os.path.join(folder, "client.json")
+            with open(c.client_file, "w") as f:
+                json.dump({"web": {"project_id": self.TEST}}, f)
+            runner = mock.Mock(dry_run=False)
+            runner.exists.return_value = False
+            deploy.secrets(c, runner)
+            calls = runner.run.call_args_list
+            self.assertEqual([call.args[0][4] for call in calls], ["bpm-google-client", "bpm-token-key"])
+            for call in calls:
+                self.assertIn("--data-file=-", call.args[0])
+                self.assertTrue(call.kwargs["stdin"])
+            runner.reset_mock()
+            runner.exists.return_value = True
+            with contextlib.redirect_stdout(io.StringIO()):
+                deploy.secrets(c, runner)
+            runner.run.assert_not_called()
+
+    def check_source(self, project, branch, changes="", dry_run=False):
+        answers = {"rev-parse": branch, "status": changes}
+        with mock.patch.dict(os.environ), mock.patch.object(deploy, "git", lambda *args: answers[args[0]]), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            os.environ.pop("GITHUB_REF_NAME", None)
+            deploy.check_source(deploy.Config(project), mock.Mock(dry_run=dry_run))
+        return printed.getvalue()
+
+    def test_only_what_is_committed_on_main_goes_live(self):
+        self.check_source(self.LIVE, "main")
+        for branch, changes, reason in (("dev", "", "only from main"), ("main", " M README.md", "aren't committed")):
+            with self.assertRaisesRegex(SystemExit, reason):
+                self.check_source(self.LIVE, branch, changes)
+            self.assertIn(reason, self.check_source(self.LIVE, branch, changes, dry_run=True))
+            self.check_source(self.TEST, branch, changes)
+            self.check_source("p1", branch, changes)
+
+    def build_env(self, project):
+        runner = mock.Mock(dry_run=True)
+        runner.exists.return_value = False
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ):
+            os.environ.pop("VITE_ENVIRONMENT", None)
+            deploy.site(deploy.Config(project), runner, "https://api")
+        return next(c for c in runner.run.call_args_list if c.args[0][0] == "npm").kwargs["env"]
+
+    def test_the_dev_and_test_sites_say_what_they_are(self):
+        self.assertEqual(self.build_env(self.TEST)["VITE_ENVIRONMENT"], "test")
+        self.assertEqual(self.build_env(self.DEV)["VITE_ENVIRONMENT"], "dev")
+        self.assertNotIn("VITE_ENVIRONMENT", self.build_env(self.LIVE))
+
+    def test_a_missing_or_wrong_oauth_client_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            c = deploy.Config(self.TEST)
+            self.assertTrue(c.client_file.endswith("google_web_client.test.json"))
+            c.client_file = os.path.join(folder, "client.json")
+            runner = mock.Mock(dry_run=False)
+            runner.exists.return_value = False
+            for owner, reason in ((None, "download the OAuth client"), (self.LIVE, "is from the project band-pdf-manager,")):
+                if owner:
+                    with open(c.client_file, "w") as f:
+                        json.dump({"web": {"project_id": owner}}, f)
+                with self.assertRaisesRegex(SystemExit, reason):
+                    deploy.secrets(c, runner)
+                runner.run.assert_not_called()
+            with open(c.client_file, "w") as f:
+                json.dump({"web": {"project_id": self.TEST}}, f)
+            self.assertIn(self.TEST.encode(), deploy.client_data(c))
 
 
 class SetupCiTest(unittest.TestCase):

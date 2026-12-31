@@ -12,19 +12,12 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
 
 ## Running the app
 
-- [ ] **A dev branch and a test deployment**, so changes can be tried on Google Cloud before they reach the live site. Today `deploy.py` deploys whatever is checked out, from any branch, straight to the live app.
-  - Branches: work goes into `dev` (or feature branches merged into it). `main` holds only what is live, and is merged from `dev` once tested.
-  - A test environment beside the live one, in the same project to start with:
-    - a Cloud Run service `api-test`, with `BPM_VISION_MODE=recorded` by default, so testing uses no Vision quota;
-    - its own Firestore collection prefix and bucket folder (or its own bucket), so test jobs never mix with real ones;
-    - a second Firebase Hosting site, such as `band-pdf-manager-test.web.app`, pointing at `api-test`;
-    - its URL added to the Google OAuth client's origins, and to the authorized domains in Firebase Authentication.
-  - `deploy.py`: an `--env test|live` option choosing the service, site and settings. Refuse to deploy to live from anything but `main`, with no uncommitted changes.
-  - GitHub Actions (roadmap, "Finish going live"):
-    - [x] run the tests on every pull request (`.github/workflows/ci.yml`);
-    - [x] deploy `main` to live on merge, signing in to Google Cloud with Workload Identity Federation (no stored key);
-    - [ ] publish each pull request's frontend to a Firebase preview channel;
-    - [ ] deploy `dev` to test on every push, once the test environment exists. The Workload Identity provider trusts only `main` today; widen its condition (`provider_trust` in `deploy.py`) to let `dev` in.
+- [ ] **Set up the development and test sites' Google Cloud projects**, so changes can be tried before they reach the live site. The code is ready: Terraform builds both, `dev` and `test` deploy to them, and each has its own data, users and settings ([README](README.md#the-dev-and-test-sites)).
+  - [ ] the one-time steps in the README, which need the project owner's login: development first, then test;
+  - [ ] try the whole flow on the test site: log in, connect Drive, upload a new score twice (the second time should use no Vision pages), save it;
+  - [ ] move the live project into Terraform too (`terraform import`), so all three are described in one place;
+  - [ ] protect `main`, so that only a pull request can change it;
+  - [ ] publish each pull request's frontend to a Firebase preview channel.
 
 - [ ] **Telemetry, so I can see when things fail.** Today a failure only shows in the Cloud Run logs, if I go looking.
   - Alerts in Cloud Monitoring, sent to me by email:

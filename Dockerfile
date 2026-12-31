@@ -15,7 +15,7 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY band_pdf_manager/src/endpoints/ band_pdf_manager/src/endpoints/
-# recorded Vision answers for the test scores, used only when BPM_VISION_MODE=recorded
+# recorded Vision answers for the test scores, used only when BPM_VISION_MODE is recorded or cached
 COPY band_pdf_manager/vision_recordings/ band_pdf_manager/vision_recordings/
 
 # Everything the app writes or reads at run time lives under /var/bpm: on Cloud Run, secrets are mounted

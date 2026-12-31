@@ -12,6 +12,7 @@ import ReviewSplit from './components/ReviewSplit';
 import ReviewZip from './components/ReviewZip';
 import ReportProblem from './components/ReportProblem';
 import Triage from './components/Triage';
+import { ENVIRONMENT } from './config';
 import Users from './components/Users';
 import { recordActions } from './actionLog';
 import { useApi } from './useApi';
@@ -117,6 +118,9 @@ const ADMIN_PAGES = [
   { title: "Bug reports", permission: "triage_reports", Page: Triage },
 ];
 
+// what the banner calls the sites that aren't live
+const SITE_NAMES = { dev: "Development site", test: "Test site" };
+
 function Session() {
   const { isAuthenticated, isLoading } = useAuth();
   const permissions = usePermissions();
@@ -176,6 +180,12 @@ function Session() {
 
   return (
     <>
+      {SITE_NAMES[ENVIRONMENT] && (
+        <p className="site-banner" role="note">
+          <strong>{SITE_NAMES[ENVIRONMENT]}.</strong> Scores and users here are separate from the live app, but Google Drive and
+          the emails it sends are real.
+        </p>
+      )}
       <Header />
       <main>{content}</main>
       <footer className="app-footer">
