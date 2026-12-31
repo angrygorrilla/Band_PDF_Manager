@@ -176,27 +176,63 @@ class DeployTest(unittest.TestCase):
 
 
 class EnvironmentTest(unittest.TestCase):
-    LIVE, TEST = "band-pdf-manager", "band-pdf-manager-test"
+    LIVE, TEST, DEV = "band-pdf-manager", "band-pdf-manager-test", "band-pdf-manager-dev"
 
     def test_live_unless_told_otherwise(self):
         self.assertTrue(find(plan("setup"), "buckets", "create", f"gs://{self.LIVE}-jobs"))
-        test = plan("setup", "--env", "test") + plan("deploy", "--env", "test") + plan("setup-ci", "--env", "test")
-        self.assertTrue(find(test, "buckets", "create", f"gs://{self.TEST}-jobs"))
-        for command in test:  # nothing reaches the live project
-            self.assertNotIn(self.LIVE, command)
-            self.assertFalse(any(f"@{self.LIVE}." in a or f"/{self.LIVE}/" in a for a in command), command)
+        for env, project in (("test", self.TEST), ("dev", self.DEV)):
+            commands = plan("deploy", "--env", env) + plan("secrets", "--env", env)
+            self.assertTrue(find(commands, "run", "deploy", project))
+            for command in commands:  # nothing reaches the live project
+                self.assertNotIn(self.LIVE, command)
+                self.assertFalse(any(f"@{self.LIVE}." in a or f"/{self.LIVE}/" in a for a in command), command)
 
-    def test_the_test_site_saves_vision_answers_and_has_a_low_limit(self):
-        env = deploy.Config(self.TEST).env_vars()
-        self.assertEqual((env["BPM_VISION_MODE"], env["BPM_VISION_MONTHLY_PAGES"]), ("cached", "100"))
-        env = deploy.Config(self.LIVE).env_vars()
-        self.assertEqual(env["BPM_VISION_MODE"], "live")
-        self.assertNotIn("BPM_VISION_MONTHLY_PAGES", env)
+    def test_terraform_sets_up_dev_and_test(self):
+        for env in ("dev", "test"):
+            for what in ("setup", "setup-ci", "picker-key", "all"):
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as printed:
+                    plan(what, "--env", env)
+                self.assertIn(f"infra/envs/{env}", printed.getvalue())
 
-    def test_github_deploys_each_from_its_own_branch(self):
-        for project, branch in ((self.LIVE, "main"), (self.TEST, "dev"), ("p1", "main")):
-            self.assertIn(f"assertion.ref == 'refs/heads/{branch}'",
+    def test_each_environment_is_its_own(self):
+        for field in ("project", "branch"):
+            values = [e[field] for e in deploy.ENVIRONMENTS.values()]
+            self.assertEqual(len(set(values)), len(values), field)
+        files = {deploy.Config(p).client_file for p in (self.LIVE, self.TEST, self.DEV)}
+        self.assertEqual(len(files), 3)
+
+    def test_how_each_reads_scores(self):
+        def vision(project):
+            env = deploy.Config(project).env_vars()
+            return env["BPM_VISION_MODE"], env.get("BPM_VISION_MONTHLY_PAGES")
+        self.assertEqual(vision(self.LIVE), ("live", None))
+        self.assertEqual(vision(self.TEST), ("cached", "100"))
+        self.assertEqual(vision(self.DEV), ("recorded", None))
+
+    def test_github_deploys_live_only_from_main(self):
+        for project in (self.LIVE, "p1"):
+            self.assertIn("assertion.ref == 'refs/heads/main'",
                           deploy.provider_trust(deploy.Config(project))["--attribute-condition"])
+
+    def test_secrets_are_filled_once_and_never_shown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            c = deploy.Config(self.TEST)
+            c.client_file = os.path.join(folder, "client.json")
+            with open(c.client_file, "w") as f:
+                json.dump({"web": {"project_id": self.TEST}}, f)
+            runner = mock.Mock(dry_run=False)
+            runner.exists.return_value = False
+            deploy.secrets(c, runner)
+            calls = runner.run.call_args_list
+            self.assertEqual([call.args[0][4] for call in calls], ["bpm-google-client", "bpm-token-key"])
+            for call in calls:
+                self.assertIn("--data-file=-", call.args[0])
+                self.assertTrue(call.kwargs["stdin"])
+            runner.reset_mock()
+            runner.exists.return_value = True
+            with contextlib.redirect_stdout(io.StringIO()):
+                deploy.secrets(c, runner)
+            runner.run.assert_not_called()
 
     def check_source(self, project, branch, changes="", dry_run=False):
         answers = {"rev-parse": branch, "status": changes}
@@ -223,11 +259,12 @@ class EnvironmentTest(unittest.TestCase):
             deploy.site(deploy.Config(project), runner, "https://api")
         return next(c for c in runner.run.call_args_list if c.args[0][0] == "npm").kwargs["env"]
 
-    def test_the_test_site_says_what_it_is(self):
+    def test_the_dev_and_test_sites_say_what_they_are(self):
         self.assertEqual(self.build_env(self.TEST)["VITE_ENVIRONMENT"], "test")
+        self.assertEqual(self.build_env(self.DEV)["VITE_ENVIRONMENT"], "dev")
         self.assertNotIn("VITE_ENVIRONMENT", self.build_env(self.LIVE))
 
-    def test_setup_refuses_a_missing_or_wrong_oauth_client(self):
+    def test_a_missing_or_wrong_oauth_client_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             c = deploy.Config(self.TEST)
             self.assertTrue(c.client_file.endswith("google_web_client.test.json"))
@@ -239,7 +276,7 @@ class EnvironmentTest(unittest.TestCase):
                     with open(c.client_file, "w") as f:
                         json.dump({"web": {"project_id": owner}}, f)
                 with self.assertRaisesRegex(SystemExit, reason):
-                    deploy.setup(c, runner)
+                    deploy.secrets(c, runner)
                 runner.run.assert_not_called()
             with open(c.client_file, "w") as f:
                 json.dump({"web": {"project_id": self.TEST}}, f)

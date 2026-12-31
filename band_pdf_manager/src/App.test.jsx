@@ -33,13 +33,17 @@ describe("App", () => {
     Object.assign(auth, { isAuthenticated: false, isLoading: false, user: null, error: undefined });
   });
 
-  it("says so on the test site, and only there", () => {
+  it("says so on the dev and test sites, and only there", () => {
     render(<App />);
-    expect(screen.queryByText("Test site.")).toBeNull();
+    expect(screen.queryByRole("note")).toBeNull();
     cleanup();
     config.ENVIRONMENT = "test";
     render(<App />);
     expect(screen.getByRole("note").textContent).toMatch(/^Test site\. .*separate from the live app/);
+    cleanup();
+    config.ENVIRONMENT = "dev";
+    render(<App />);
+    expect(screen.getByRole("note").textContent).toMatch(/^Development site\./);
     config.ENVIRONMENT = "";
   });
 

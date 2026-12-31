@@ -12,9 +12,10 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
 
 ## Running the app
 
-- [ ] **Set up the test site's Google Cloud project**, so changes can be tried before they reach the live site. The code is ready: `dev` deploys to it, and it has its own data, users and settings ([README](README.md#the-test-site)).
-  - [ ] the one-time steps in the README, which need the project owner's login;
-  - [ ] try the whole flow there: log in, connect Drive, upload a new score twice (the second time should use no Vision pages), save it;
+- [ ] **Set up the development and test sites' Google Cloud projects**, so changes can be tried before they reach the live site. The code is ready: Terraform builds both, `dev` and `test` deploy to them, and each has its own data, users and settings ([README](README.md#the-dev-and-test-sites)).
+  - [ ] the one-time steps in the README, which need the project owner's login: development first, then test;
+  - [ ] try the whole flow on the test site: log in, connect Drive, upload a new score twice (the second time should use no Vision pages), save it;
+  - [ ] move the live project into Terraform too (`terraform import`), so all three are described in one place;
   - [ ] protect `main`, so that only a pull request can change it;
   - [ ] publish each pull request's frontend to a Firebase preview channel.
 

@@ -197,3 +197,12 @@ cython_debug/
 
 # Firebase CLI cache
 .firebase/
+
+# Terraform: what it downloads, saved plans, any state or settings kept on this machine
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+# only the environments' lock files count; the module is locked by whichever uses it
+/infra/modules/app/.terraform.lock.hcl

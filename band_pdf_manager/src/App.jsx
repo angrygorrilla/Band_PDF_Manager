@@ -118,6 +118,9 @@ const ADMIN_PAGES = [
   { title: "Bug reports", permission: "triage_reports", Page: Triage },
 ];
 
+// what the banner calls the sites that aren't live
+const SITE_NAMES = { dev: "Development site", test: "Test site" };
+
 function Session() {
   const { isAuthenticated, isLoading } = useAuth();
   const permissions = usePermissions();
@@ -177,9 +180,9 @@ function Session() {
 
   return (
     <>
-      {ENVIRONMENT === "test" && (
-        <p className="test-banner" role="note">
-          <strong>Test site.</strong> Scores and users here are separate from the live app, but Google Drive and
+      {SITE_NAMES[ENVIRONMENT] && (
+        <p className="site-banner" role="note">
+          <strong>{SITE_NAMES[ENVIRONMENT]}.</strong> Scores and users here are separate from the live app, but Google Drive and
           the emails it sends are real.
         </p>
       )}

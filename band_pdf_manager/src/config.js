@@ -5,7 +5,7 @@ export const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:5002"
 export const FIREBASE_PROJECT = import.meta.env.VITE_FIREBASE_PROJECT || "band-pdf-manager";
 export const FIREBASE_API_KEY = import.meta.env.VITE_FIREBASE_API_KEY ?? "";
 
-// "test" on the test site, which says so at the top of every page. deploy.py sets it
+// "dev" or "test" on those sites, which say so at the top of every page. deploy.py sets it
 export const ENVIRONMENT = import.meta.env.VITE_ENVIRONMENT ?? "";
 
 // OAuth client ID of the Google Cloud "Web application" client

@@ -1,14 +1,14 @@
-# Tests every pull request. Once their tests pass, dev is deployed to the test site and main to the live app.
+# Tests every pull request. Once their tests pass, main is deployed to the live app, test to the test site and
+# dev to the development site.
 # The deploy signs in to Google Cloud as bpm-deployer through Workload Identity Federation, so no key is
-# stored in GitHub. `deploy/deploy.py setup-ci` made that access, for each project: the live one trusts only this
-# repository's main, and the test one only its dev.
+# stored in GitHub. Each site's project trusts only this repository's branch for that site.
 name: Test and deploy
 
 on:
   pull_request:
   push:
-    branches: [main, dev]
-  workflow_dispatch: # "Run workflow" on main or dev redeploys it
+    branches: [main, test, dev]
+  workflow_dispatch: # "Run workflow" on one of those branches redeploys it
 
 permissions:
   contents: read
@@ -55,17 +55,51 @@ jobs:
       - run: npm --prefix band_pdf_manager run lint
       - run: npm --prefix band_pdf_manager run build
 
-  # skipped until the test project is set up ("The test site" in README.md): the variable is its last step
-  deploy-test:
-    name: Deploy to the test site
-    needs: [backend, firestore, frontend]
-    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' && vars.TEST_WORKLOAD_IDENTITY_PROVIDER != ''
+  # reads the configuration and plans it with stand-ins for Google Cloud: no login, and nothing is created
+  terraform:
+    name: Terraform check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.1"
+      - name: TEMPORARY lock files
+        run: |
+          for env in dev test; do
+            terraform -chdir=infra/envs/$env providers lock -platform=windows_amd64 -platform=linux_amd64 -platform=darwin_arm64 >/dev/null
+          done
+          cmp infra/envs/dev/.terraform.lock.hcl infra/envs/test/.terraform.lock.hcl && echo same
+          echo LOCKSTART; base64 -w0 infra/envs/dev/.terraform.lock.hcl; echo; echo LOCKEND
+      - run: terraform fmt -check -recursive -diff infra
+      - name: Check dev and test
+        run: |
+          for env in dev test; do
+            terraform -chdir=infra/envs/$env init -backend=false -input=false
+            terraform -chdir=infra/envs/$env validate
+          done
+      - name: Test the module
+        run: |
+          terraform -chdir=infra/modules/app init -backend=false -input=false
+          terraform -chdir=infra/modules/app test
+
+  # the dev branch to the development site, and the test branch to the test site. Each is skipped until its
+  # project exists ("The dev and test sites" in README.md): the variable is one of the last steps.
+  # vars[...] picks one name, so a missing value stays missing and is never the other site's
+  deploy-dev-or-test:
+    name: Deploy to ${{ github.ref_name }}
+    needs: [backend, firestore, frontend, terraform]
+    if: >-
+      github.event_name != 'pull_request' && (
+        (github.ref == 'refs/heads/dev' && vars.DEV_WORKLOAD_IDENTITY_PROVIDER != '') ||
+        (github.ref == 'refs/heads/test' && vars.TEST_WORKLOAD_IDENTITY_PROVIDER != '')
+      )
     runs-on: ubuntu-latest
     environment:
-      name: test
-      url: https://band-pdf-manager-test.web.app
+      name: ${{ github.ref_name }}
+      url: https://band-pdf-manager-${{ github.ref_name }}.web.app
     concurrency:
-      group: deploy-test
+      group: deploy-${{ github.ref_name }}
       cancel-in-progress: false # a deploy already running finishes; the next one waits
     permissions:
       contents: read
@@ -83,15 +117,16 @@ jobs:
       - run: npm --prefix band_pdf_manager ci --no-audit --no-fund
       - uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.TEST_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: bpm-deployer@band-pdf-manager-test.iam.gserviceaccount.com
+          workload_identity_provider: ${{ vars[github.ref_name == 'dev' && 'DEV_WORKLOAD_IDENTITY_PROVIDER' || 'TEST_WORKLOAD_IDENTITY_PROVIDER'] }}
+          service_account: bpm-deployer@band-pdf-manager-${{ github.ref_name }}.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@v2
-      - run: python deploy/deploy.py deploy --env test
+      - run: python deploy/deploy.py deploy --env "$SITE"
         env:
-          # the same first admins as the live app. They add anyone else on the test site's own Users page
+          SITE: ${{ github.ref_name }}
+          # the same first admins as the live app. They add anyone else on each site's own Users page
           BPM_ADMIN_EMAILS: ${{ secrets.BPM_ADMIN_EMAILS }}
-          VITE_FIREBASE_API_KEY: ${{ vars.TEST_FIREBASE_API_KEY }}
-          VITE_GOOGLE_CLIENT_ID: ${{ vars.TEST_GOOGLE_CLIENT_ID }}
+          VITE_FIREBASE_API_KEY: ${{ vars[github.ref_name == 'dev' && 'DEV_FIREBASE_API_KEY' || 'TEST_FIREBASE_API_KEY'] }}
+          VITE_GOOGLE_CLIENT_ID: ${{ vars[github.ref_name == 'dev' && 'DEV_GOOGLE_CLIENT_ID' || 'TEST_GOOGLE_CLIENT_ID'] }}
 
   deploy:
     name: Deploy to live

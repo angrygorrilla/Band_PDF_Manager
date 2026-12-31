@@ -10,6 +10,7 @@ Two parts, both safe to run again:
     setup-ci  once: lets GitHub Actions deploy (.github/workflows/ci.yml) without a stored key. It makes a
             deployer service account and a Workload Identity pool that trusts only this repository's branch
             for the environment, then prints the values the workflow needs
+    secrets  once, after Terraform: puts the values in the secrets it made (dev and test only)
     picker-key  once: makes the API key Google's file picker needs, for "Add existing score from Drive".
             The next deploy finds it and builds it into the site; until then the button is not shown
 
@@ -20,8 +21,9 @@ running, and the Firebase CLI available through npx:
     .venv\\Scripts\\python deploy\\deploy.py setup
     .venv\\Scripts\\python deploy\\deploy.py deploy
 
-There are two environments (ENVIRONMENTS below), each in a Google Cloud project of its own, so their data can't
-mix. Every command is for the live app unless it says --env test. "The test site" in README.md has the steps.
+There are three environments (settings.json), each in a Google Cloud project of its own, so their data can't mix.
+Every command is for the live app unless it says --env dev or --env test. Those two are set up by Terraform
+(infra/) instead of setup, setup-ci and picker-key: "The dev and test sites" in README.md has the steps.
 
 --test-mode deploys the API with BPM_VISION_MODE=recorded, so it reads only the recorded test scores and
 uses no Vision quota. Some steps cannot be scripted (Google login in Firebase, the OAuth client, Firebase on the
@@ -36,24 +38,17 @@ import sys
 import tempfile
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-APIS = ["run.googleapis.com", "artifactregistry.googleapis.com", "firestore.googleapis.com",
-        "cloudtasks.googleapis.com", "cloudscheduler.googleapis.com", "secretmanager.googleapis.com",
-        "storage.googleapis.com", "iamcredentials.googleapis.com", "vision.googleapis.com",
-        "drive.googleapis.com", "monitoring.googleapis.com", "firebasehosting.googleapis.com",
-        "picker.googleapis.com", "apikeys.googleapis.com"]
-LIFECYCLE_DAYS = 15  # anything under work/ older than this is deleted, whatever the app did
+# what this script and Terraform (infra/) both need to know: the environments, APIs and roles
+with open(os.path.join(ROOT, "deploy", "settings.json"), encoding="utf-8") as _f:
+    SETTINGS = json.load(_f)
+ENVIRONMENTS = SETTINGS["environments"]
+APIS = SETTINGS["apis"]
+LIFECYCLE_DAYS = SETTINGS["work_files_days"]  # anything under work/ older than this is deleted, whatever the app did
 SECRETS_DIR = os.path.join(ROOT, "band_pdf_manager", "src", "endpoints", "secrets")
-
-# branch: the one GitHub Actions deploys it from. The test site sends each new page to Vision only once
-# (BPM_VISION_MODE=cached), and has a low monthly limit, so trying things out costs next to nothing
-ENVIRONMENTS = {
-    "live": {"project": "band-pdf-manager", "branch": "main"},
-    "test": {"project": "band-pdf-manager-test", "branch": "dev", "vision_mode": "cached", "monthly_pages": 100},
-}
 
 
 class Config:
-    def __init__(self, project, region="us-east1", service="api", test_mode=False):
+    def __init__(self, project, region=SETTINGS["region"], service="api", test_mode=False):
         self.project, self.region, self.service = project, region, service
         # which of ENVIRONMENTS this is, or None for a project of someone's own
         self.environment = next((name for name, e in ENVIRONMENTS.items() if e["project"] == project), None)
@@ -61,8 +56,9 @@ class Config:
         self.branch = settings.get("branch", "main")
         self.vision_mode = "recorded" if test_mode else settings.get("vision_mode", "live")
         self.monthly_pages = settings.get("monthly_pages")
+        self.terraform = settings.get("terraform", False)  # whether infra/ sets the project up, instead of setup()
         # the OAuth client downloaded from the project. The plain name is the one this machine's API uses
-        name = "google_web_client.test.json" if self.environment == "test" else "google_web_client.json"
+        name = f"google_web_client.{self.environment}.json" if self.terraform else "google_web_client.json"
         self.client_file = os.path.join(SECRETS_DIR, name)
         self.bucket = f"{project}-jobs"
         self.queue = "bpm-tasks"
@@ -75,7 +71,7 @@ class Config:
         self.site_origins = [f"https://{project}.web.app", f"https://{project}.firebaseapp.com"]
         self.picker_key = "bpm-picker"
         self.deployer_account = f"bpm-deployer@{project}.iam.gserviceaccount.com"
-        self.github_repository = "angrygorrilla/Band_PDF_Manager"
+        self.github_repository = SETTINGS["repository"]
         self.identity_pool = "github"
         self.identity_provider = "github"
 
@@ -166,6 +162,27 @@ def client_data(c):
     return data
 
 
+def new_key():
+    from cryptography.fernet import Fernet
+    return Fernet.generate_key()
+
+
+def secrets(c, r):
+    """Puts the values in the secrets Terraform made places for. A secret that has a value already keeps it."""
+    p = ["--project", c.project]
+    missing = [name for name in (c.client_secret, c.key_secret)
+               if not r.exists(["gcloud", "secrets", "versions", "describe", "latest", f"--secret={name}", *p])]
+    values = {}
+    if not r.dry_run:  # both are ready before either is stored
+        if c.client_secret in missing:
+            values[c.client_secret] = client_data(c)
+        values[c.key_secret] = new_key()
+    for name in missing:
+        r.run(["gcloud", "secrets", "versions", "add", name, "--data-file=-", *p], stdin=values.get(name))
+    if not missing:
+        print("Both secrets have a value already.")
+
+
 def setup(c, r):
     p = ["--project", c.project]
     if not r.dry_run and not r.exists(["gcloud", "secrets", "describe", c.client_secret, *p]):
@@ -177,7 +194,7 @@ def setup(c, r):
         if not r.exists(["gcloud", "iam", "service-accounts", "describe", f"{name}@{c.project}.iam.gserviceaccount.com", *p]):
             r.run(["gcloud", "iam", "service-accounts", "create", name, "--display-name", title, *p])
     api_member = f"serviceAccount:{c.api_account}"
-    for role in ("roles/datastore.user", "roles/cloudtasks.enqueuer", "roles/monitoring.metricWriter"):
+    for role in SETTINGS["api_roles"]:
         r.run(["gcloud", "projects", "add-iam-policy-binding", c.project, "--member", api_member, "--role", role,
                "--condition=None", "--quiet"])
     # the API signs upload URLs as itself, and creates tasks that carry the invoker's token
@@ -220,12 +237,7 @@ def setup(c, r):
 
     # secrets: the Google OAuth client from this machine, and a new token key made here (never this
     # machine's: production gets its own, and Drive is connected again there)
-    def new_key():
-        from cryptography.fernet import Fernet
-        return Fernet.generate_key()
-
-    secrets = [(c.client_secret, lambda: client_data(c)), (c.key_secret, new_key)]
-    for name, data in secrets:
+    for name, data in ((c.client_secret, lambda: client_data(c)), (c.key_secret, new_key)):
         if not r.exists(["gcloud", "secrets", "describe", name, *p]):
             r.run(["gcloud", "secrets", "create", name, "--replication-policy=user-managed",
                    f"--locations={c.region}", "--data-file=-", *p], stdin=None if r.dry_run else data())
@@ -258,8 +270,7 @@ def setup(c, r):
 # tasks account call it; the image goes to Artifact Registry; the cleanup job is updated; the site is
 # published (Firebase also reads the project's API keys); the service runs as bpm-api, and the cleanup job
 # signs as bpm-tasks, so the deployer must be able to act as both
-DEPLOYER_ROLES = ["roles/run.admin", "roles/artifactregistry.writer", "roles/cloudscheduler.admin",
-                  "roles/firebasehosting.admin", "roles/serviceusage.apiKeysViewer", "roles/serviceusage.serviceUsageConsumer"]
+DEPLOYER_ROLES = SETTINGS["deployer_roles"]
 
 
 def provider_trust(c):
@@ -313,12 +324,8 @@ def setup_ci(c, r):
            "--role", "roles/iam.workloadIdentityUser", *p])
 
     provider = f"{pool}/providers/{c.identity_provider}"
-    if c.environment == "test":
-        print(f"\nOn GitHub, add a repository variable (Settings, Secrets and variables, Actions, Variables):\n"
-              f"  TEST_WORKLOAD_IDENTITY_PROVIDER: {provider}")
-    else:
-        print(f"\nIn .github/workflows/ci.yml:\n  workload_identity_provider: {provider}\n"
-              f"  service_account: {c.deployer_account}")
+    print(f"\nIn .github/workflows/ci.yml:\n  workload_identity_provider: {provider}\n"
+          f"  service_account: {c.deployer_account}")
     return provider
 
 
@@ -356,7 +363,7 @@ def git(*args):
 
 
 def check_source(c, r):
-    """Only what is committed on main may go to the live app. Anything may go to the test site."""
+    """Only what is committed on main may go to the live app. Anything may go to the others."""
     if c.environment != "live":
         return
     branch = os.environ.get("GITHUB_REF_NAME") or git("rev-parse", "--abbrev-ref", "HEAD")
@@ -366,7 +373,7 @@ def check_source(c, r):
     elif git("status", "--porcelain", "--untracked-files=no"):
         problem = "there are changes that aren't committed."
     if problem and not r.dry_run:
-        sys.exit(f"Nothing was deployed: {problem} To try it out, deploy it to the test site with --env test.")
+        sys.exit(f"Nothing was deployed: {problem} To try it out, deploy it with --env dev or --env test.")
     if problem:
         print(f"Note: a real deploy would stop here: {problem}")
 
@@ -449,8 +456,8 @@ def site(c, r, url=None):
                      "--format=value(status.url)", "--project", c.project], capture=True) \
             or f"https://{c.service}-PROJECT-NUMBER.{c.region}.run.app"
     env = {**os.environ, "VITE_API_BASE": url, "VITE_FIREBASE_PROJECT": c.project}
-    if c.environment == "test":
-        env["VITE_ENVIRONMENT"] = "test"  # the site says so at the top of every page
+    if c.environment and c.environment != "live":
+        env["VITE_ENVIRONMENT"] = c.environment  # the site says so at the top of every page
     key = find_picker_key(c, r)
     if key:
         env["VITE_GOOGLE_API_KEY"] = key
@@ -464,18 +471,23 @@ def site(c, r, url=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("what", choices=["setup", "deploy", "site", "all", "setup-ci", "picker-key"],
+    parser.add_argument("what", choices=["setup", "deploy", "site", "all", "setup-ci", "picker-key", "secrets"],
                         help="site: only build and publish the frontend, for the API already deployed")
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--env", choices=list(ENVIRONMENTS), default="live", help="which of our own (default: live)")
     where.add_argument("--project", help="another Google Cloud project instead")
-    parser.add_argument("--region", default="us-east1")
+    parser.add_argument("--region", default=SETTINGS["region"])
     parser.add_argument("--test-mode", action="store_true", help="read only the recorded test scores (no Vision quota)")
     parser.add_argument("--dry-run", action="store_true", help="print the commands without running them")
     parser.add_argument("--tag", help="the image tag (default: the git commit)")
     args = parser.parse_args(argv)
     c = Config(args.project or ENVIRONMENTS[args.env]["project"], args.region, test_mode=args.test_mode)
+    if c.terraform and args.what in ("setup", "all", "setup-ci", "picker-key"):
+        parser.error(f"Terraform sets up {c.environment}: see infra/envs/{c.environment}, and \"The dev and test sites\" "
+                     "in README.md.")
     r = Runner(dry_run=args.dry_run)
+    if args.what == "secrets":
+        secrets(c, r)
     if args.what in ("setup", "all"):
         setup(c, r)
     if args.what in ("deploy", "all"):
