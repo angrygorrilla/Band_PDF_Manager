@@ -494,3 +494,13 @@ button.large {
     align-items: center;
   }
 }
+
+/* the test site, at the top of every page */
+.test-banner {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  background: #ffd54a;
+  color: #1d1d1d;
+  font-size: 0.9rem;
+  text-align: center;
+}

@@ -12,6 +12,7 @@ import ReviewSplit from './components/ReviewSplit';
 import ReviewZip from './components/ReviewZip';
 import ReportProblem from './components/ReportProblem';
 import Triage from './components/Triage';
+import { ENVIRONMENT } from './config';
 import Users from './components/Users';
 import { recordActions } from './actionLog';
 import { useApi } from './useApi';
@@ -176,6 +177,12 @@ function Session() {
 
   return (
     <>
+      {ENVIRONMENT === "test" && (
+        <p className="test-banner" role="note">
+          <strong>Test site.</strong> Scores and users here are separate from the live app, but Google Drive and
+          the emails it sends are real.
+        </p>
+      )}
       <Header />
       <main>{content}</main>
       <footer className="app-footer">

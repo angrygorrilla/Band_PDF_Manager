@@ -1,13 +1,14 @@
-# Tests every pull request, and deploys main to the live app once its tests pass.
+# Tests every pull request. Once their tests pass, dev is deployed to the test site and main to the live app.
 # The deploy signs in to Google Cloud as bpm-deployer through Workload Identity Federation, so no key is
-# stored in GitHub. `deploy/deploy.py setup-ci` made that access; it trusts only this repository's main.
+# stored in GitHub. `deploy/deploy.py setup-ci` made that access, for each project: the live one trusts only this
+# repository's main, and the test one only its dev.
 name: Test and deploy
 
 on:
   pull_request:
   push:
-    branches: [main]
-  workflow_dispatch: # "Run workflow" on main redeploys it
+    branches: [main, dev]
+  workflow_dispatch: # "Run workflow" on main or dev redeploys it
 
 permissions:
   contents: read
@@ -54,6 +55,44 @@ jobs:
       - run: npm --prefix band_pdf_manager run lint
       - run: npm --prefix band_pdf_manager run build
 
+  # skipped until the test project is set up ("The test site" in README.md): the variable is its last step
+  deploy-test:
+    name: Deploy to the test site
+    needs: [backend, firestore, frontend]
+    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' && vars.TEST_WORKLOAD_IDENTITY_PROVIDER != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: test
+      url: https://band-pdf-manager-test.web.app
+    concurrency:
+      group: deploy-test
+      cancel-in-progress: false # a deploy already running finishes; the next one waits
+    permissions:
+      contents: read
+      id-token: write # to sign in to Google Cloud
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: band_pdf_manager/package-lock.json
+      - run: npm --prefix band_pdf_manager ci --no-audit --no-fund
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.TEST_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: bpm-deployer@band-pdf-manager-test.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: python deploy/deploy.py deploy --env test
+        env:
+          # the same first admins as the live app. They add anyone else on the test site's own Users page
+          BPM_ADMIN_EMAILS: ${{ secrets.BPM_ADMIN_EMAILS }}
+          VITE_FIREBASE_API_KEY: ${{ vars.TEST_FIREBASE_API_KEY }}
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.TEST_GOOGLE_CLIENT_ID }}
+
   deploy:
     name: Deploy to live
     needs: [backend, firestore, frontend]
@@ -84,7 +123,7 @@ jobs:
           workload_identity_provider: projects/83048484387/locations/global/workloadIdentityPools/github/providers/github
           service_account: bpm-deployer@band-pdf-manager.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@v2
-      - run: python deploy/deploy.py deploy
+      - run: python deploy/deploy.py deploy --env live
         env:
           # the first admins (without one, nobody could let the others in) and the key the site logs people in
           # with (a repository variable: it isn't secret). Without both, deploy.py stops before changing anything

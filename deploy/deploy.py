@@ -7,9 +7,9 @@ Two parts, both safe to run again:
             Registry repository and the Cloud Tasks queue
     deploy  each release: builds and pushes the API image, deploys it to Cloud Run, points the cleanup
             schedule at it, then builds the frontend and deploys it to Firebase Hosting
-    setup-ci  once: lets GitHub Actions deploy main (.github/workflows/ci.yml) without a stored key. It
-            makes a deployer service account and a Workload Identity pool that trusts only this
-            repository's main branch, then prints the two values the workflow needs
+    setup-ci  once: lets GitHub Actions deploy (.github/workflows/ci.yml) without a stored key. It makes a
+            deployer service account and a Workload Identity pool that trusts only this repository's branch
+            for the environment, then prints the values the workflow needs
     picker-key  once: makes the API key Google's file picker needs, for "Add existing score from Drive".
             The next deploy finds it and builds it into the site; until then the button is not shown
 
@@ -19,6 +19,9 @@ running, and the Firebase CLI available through npx:
     .venv\\Scripts\\python deploy\\deploy.py setup --dry-run     # print the commands, run nothing
     .venv\\Scripts\\python deploy\\deploy.py setup
     .venv\\Scripts\\python deploy\\deploy.py deploy
+
+There are two environments (ENVIRONMENTS below), each in a Google Cloud project of its own, so their data can't
+mix. Every command is for the live app unless it says --env test. "The test site" in README.md has the steps.
 
 --test-mode deploys the API with BPM_VISION_MODE=recorded, so it reads only the recorded test scores and
 uses no Vision quota. Some steps cannot be scripted (Google login in Firebase, the OAuth client, Firebase on the
@@ -39,11 +42,28 @@ APIS = ["run.googleapis.com", "artifactregistry.googleapis.com", "firestore.goog
         "drive.googleapis.com", "monitoring.googleapis.com", "firebasehosting.googleapis.com",
         "picker.googleapis.com", "apikeys.googleapis.com"]
 LIFECYCLE_DAYS = 15  # anything under work/ older than this is deleted, whatever the app did
+SECRETS_DIR = os.path.join(ROOT, "band_pdf_manager", "src", "endpoints", "secrets")
+
+# branch: the one GitHub Actions deploys it from. The test site sends each new page to Vision only once
+# (BPM_VISION_MODE=cached), and has a low monthly limit, so trying things out costs next to nothing
+ENVIRONMENTS = {
+    "live": {"project": "band-pdf-manager", "branch": "main"},
+    "test": {"project": "band-pdf-manager-test", "branch": "dev", "vision_mode": "cached", "monthly_pages": 100},
+}
 
 
 class Config:
     def __init__(self, project, region="us-east1", service="api", test_mode=False):
-        self.project, self.region, self.service, self.test_mode = project, region, service, test_mode
+        self.project, self.region, self.service = project, region, service
+        # which of ENVIRONMENTS this is, or None for a project of someone's own
+        self.environment = next((name for name, e in ENVIRONMENTS.items() if e["project"] == project), None)
+        settings = ENVIRONMENTS.get(self.environment, {})
+        self.branch = settings.get("branch", "main")
+        self.vision_mode = "recorded" if test_mode else settings.get("vision_mode", "live")
+        self.monthly_pages = settings.get("monthly_pages")
+        # the OAuth client downloaded from the project. The plain name is the one this machine's API uses
+        name = "google_web_client.test.json" if self.environment == "test" else "google_web_client.json"
+        self.client_file = os.path.join(SECRETS_DIR, name)
         self.bucket = f"{project}-jobs"
         self.queue = "bpm-tasks"
         self.repository = "bpm"
@@ -71,7 +91,7 @@ class Config:
             "BPM_STORE": "firestore", "BPM_FILES": "gcs", "BPM_BUCKET": self.bucket, "BPM_QUEUE": "cloudtasks",
             "BPM_TASKS_QUEUE": self.queue_path, "BPM_TASKS_INVOKER": self.invoker_account,
             "BPM_GCP_PROJECT": self.project, "BPM_OCR": "vision",
-            "BPM_VISION_MODE": "recorded" if self.test_mode else "live",
+            "BPM_VISION_MODE": self.vision_mode,
             "FRONTEND_ORIGINS": ",".join(self.site_origins),
             "TOKEN_KEY_PATH": "/var/bpm/key/token_enc.key",
             "GOOGLE_CLIENT_SECRETS": "/var/bpm/client/google_web_client.json",
@@ -80,6 +100,8 @@ class Config:
             "BPM_ALLOWED_EMAILS": os.environ.get("BPM_ALLOWED_EMAILS", ""),
             "BPM_ADMIN_EMAILS": os.environ.get("BPM_ADMIN_EMAILS", ""),
         }
+        if self.monthly_pages:
+            values["BPM_VISION_MONTHLY_PAGES"] = str(self.monthly_pages)
         if service_url:
             values["BPM_SERVICE_URL"] = service_url
         return values
@@ -131,8 +153,23 @@ def write_temp_json(data):
     return path
 
 
+def client_data(c):
+    """The OAuth client file for this project. Stops if it is missing or is another environment's, because the
+    site would then connect people's Drive through the wrong project."""
+    if not os.path.isfile(c.client_file):
+        sys.exit(f"Nothing was set up: download the OAuth client of {c.project} and save it as {c.client_file}")
+    with open(c.client_file, "rb") as f:
+        data = f.read()
+    owner = json.loads(data).get("web", {}).get("project_id")
+    if c.environment and owner != c.project:
+        sys.exit(f"Nothing was set up: {c.client_file} is from the project {owner}, not {c.project}.")
+    return data
+
+
 def setup(c, r):
     p = ["--project", c.project]
+    if not r.dry_run and not r.exists(["gcloud", "secrets", "describe", c.client_secret, *p]):
+        client_data(c)  # needed further down: better to stop now than half way
     r.run(["gcloud", "services", "enable", *APIS, *p])
 
     # service accounts: the API runs as one; Cloud Tasks and Cloud Scheduler sign their calls as the other
@@ -183,16 +220,11 @@ def setup(c, r):
 
     # secrets: the Google OAuth client from this machine, and a new token key made here (never this
     # machine's: production gets its own, and Drive is connected again there)
-    client_file = os.path.join(ROOT, "band_pdf_manager", "src", "endpoints", "secrets", "google_web_client.json")
-    def client_data():
-        with open(client_file, "rb") as f:
-            return f.read()
-
     def new_key():
         from cryptography.fernet import Fernet
         return Fernet.generate_key()
 
-    secrets = [(c.client_secret, client_data), (c.key_secret, new_key)]
+    secrets = [(c.client_secret, lambda: client_data(c)), (c.key_secret, new_key)]
     for name, data in secrets:
         if not r.exists(["gcloud", "secrets", "describe", name, *p]):
             r.run(["gcloud", "secrets", "create", name, "--replication-policy=user-managed",
@@ -231,12 +263,12 @@ DEPLOYER_ROLES = ["roles/run.admin", "roles/artifactregistry.writer", "roles/clo
 
 
 def provider_trust(c):
-    """Which GitHub sign-ins Google Cloud accepts: only workflow runs on this repository's main branch."""
+    """Which GitHub sign-ins Google Cloud accepts: only workflow runs on this repository's branch for c."""
     return {
         "--attribute-mapping": "google.subject=assertion.sub,attribute.repository=assertion.repository,"
                                "attribute.ref=assertion.ref",
         "--attribute-condition": f"assertion.repository == '{c.github_repository}' && "
-                                 "assertion.ref == 'refs/heads/main'",
+                                 f"assertion.ref == 'refs/heads/{c.branch}'",
     }
 
 
@@ -257,7 +289,7 @@ def setup_ci(c, r):
         r.run(["gcloud", "iam", "service-accounts", "add-iam-policy-binding", account, "--member", member,
                "--role", "roles/iam.serviceAccountUser", *p])
 
-    # GitHub's sign-in tokens are trusted only from this repository's main branch
+    # GitHub's sign-in tokens are trusted only from this repository's branch for this environment
     where = ["--location=global", *p]
     if not r.exists(["gcloud", "iam", "workload-identity-pools", "describe", c.identity_pool, *where]):
         r.run(["gcloud", "iam", "workload-identity-pools", "create", c.identity_pool,
@@ -281,8 +313,12 @@ def setup_ci(c, r):
            "--role", "roles/iam.workloadIdentityUser", *p])
 
     provider = f"{pool}/providers/{c.identity_provider}"
-    print(f"\nIn .github/workflows/ci.yml:\n  workload_identity_provider: {provider}\n"
-          f"  service_account: {c.deployer_account}")
+    if c.environment == "test":
+        print(f"\nOn GitHub, add a repository variable (Settings, Secrets and variables, Actions, Variables):\n"
+              f"  TEST_WORKLOAD_IDENTITY_PROVIDER: {provider}")
+    else:
+        print(f"\nIn .github/workflows/ci.yml:\n  workload_identity_provider: {provider}\n"
+              f"  service_account: {c.deployer_account}")
     return provider
 
 
@@ -315,27 +351,51 @@ def find_picker_key(c, r):
         return None  # not worth failing a deploy for: the site works without it
 
 
+def git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout.decode().strip()
+
+
+def check_source(c, r):
+    """Only what is committed on main may go to the live app. Anything may go to the test site."""
+    if c.environment != "live":
+        return
+    branch = os.environ.get("GITHUB_REF_NAME") or git("rev-parse", "--abbrev-ref", "HEAD")
+    problem = None
+    if branch != c.branch:
+        problem = f"the live app is deployed only from {c.branch}, and this is {branch}."
+    elif git("status", "--porcelain", "--untracked-files=no"):
+        problem = "there are changes that aren't committed."
+    if problem and not r.dry_run:
+        sys.exit(f"Nothing was deployed: {problem} To try it out, deploy it to the test site with --env test.")
+    if problem:
+        print(f"Note: a real deploy would stop here: {problem}")
+
+
 def git_tag():
     try:
-        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, check=True,
-                              stdout=subprocess.PIPE).stdout.decode().strip()
+        return git("rev-parse", "--short", "HEAD")
     except (OSError, subprocess.CalledProcessError):
         return "latest"
 
 
-def check_login_settings(r, *names):
-    """Stops before anything is deployed if people could not log in to the result. The live app is left as it is."""
+def check_login_settings(c, r, *names):
+    """Stops before anything is deployed if people could not log in to the result, or connect Drive. What is
+    deployed already is left as it is."""
+    names = ["VITE_FIREBASE_API_KEY", *names]
+    if c.environment != "live":
+        names.append("VITE_GOOGLE_CLIENT_ID")  # .env.production holds the live one, which must not be used here
     missing = [name for name in names if not os.environ.get(name, "").strip()]
     if not missing:
         return
-    message = f"{' and '.join(missing)} must be set, or nobody could log in. See \"Who can log in\" in README.md."
+    message = f"{' and '.join(missing)} must be set, or nobody could log in or connect Drive. See \"Deploying\" in README.md."
     if not r.dry_run:
         sys.exit(f"Nothing was deployed: {message}")
     print(f"Note: a real deploy would stop here. {message}")
 
 
 def deploy(c, r, tag=None):
-    check_login_settings(r, "VITE_FIREBASE_API_KEY", "BPM_ADMIN_EMAILS")
+    check_source(c, r)
+    check_login_settings(c, r, "BPM_ADMIN_EMAILS")
     p = ["--project", c.project]
     image = c.image(tag or git_tag())
     r.run(["gcloud", "auth", "configure-docker", f"{c.region}-docker.pkg.dev", "--quiet"])
@@ -382,12 +442,15 @@ def deploy(c, r, tag=None):
 
 def site(c, r, url=None):
     """Builds the frontend to call the API at url (by default the deployed service's) and publishes it."""
-    check_login_settings(r, "VITE_FIREBASE_API_KEY")
     if not url:
+        check_source(c, r)
+        check_login_settings(c, r)
         url = r.run(["gcloud", "run", "services", "describe", c.service, f"--region={c.region}",
                      "--format=value(status.url)", "--project", c.project], capture=True) \
             or f"https://{c.service}-PROJECT-NUMBER.{c.region}.run.app"
     env = {**os.environ, "VITE_API_BASE": url, "VITE_FIREBASE_PROJECT": c.project}
+    if c.environment == "test":
+        env["VITE_ENVIRONMENT"] = "test"  # the site says so at the top of every page
     key = find_picker_key(c, r)
     if key:
         env["VITE_GOOGLE_API_KEY"] = key
@@ -403,13 +466,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("what", choices=["setup", "deploy", "site", "all", "setup-ci", "picker-key"],
                         help="site: only build and publish the frontend, for the API already deployed")
-    parser.add_argument("--project", default="band-pdf-manager")
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--env", choices=list(ENVIRONMENTS), default="live", help="which of our own (default: live)")
+    where.add_argument("--project", help="another Google Cloud project instead")
     parser.add_argument("--region", default="us-east1")
     parser.add_argument("--test-mode", action="store_true", help="read only the recorded test scores (no Vision quota)")
     parser.add_argument("--dry-run", action="store_true", help="print the commands without running them")
     parser.add_argument("--tag", help="the image tag (default: the git commit)")
     args = parser.parse_args(argv)
-    c = Config(args.project, args.region, test_mode=args.test_mode)
+    c = Config(args.project or ENVIRONMENTS[args.env]["project"], args.region, test_mode=args.test_mode)
     r = Runner(dry_run=args.dry_run)
     if args.what in ("setup", "all"):
         setup(c, r)

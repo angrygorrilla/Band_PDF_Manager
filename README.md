@@ -209,9 +209,20 @@ The full score saved to Drive has a bookmark for each part, and each part PDF on
 
 ## Deploying
 
-Merging a pull request into `main` deploys it. The GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend and frontend tests on every pull request and every push to `main`. When they pass on `main`, it runs `deploy/deploy.py deploy`: the API goes to Cloud Run and the site to Firebase Hosting. To redeploy `main` without a new commit, use **Actions → Test and deploy → Run workflow**.
+There are two copies of the app, each in its own Google Cloud project, so their users, scores and files never mix:
 
-The workflow signs in to Google Cloud as the `bpm-deployer` service account through Workload Identity Federation, so no key is stored in GitHub. Google Cloud accepts that sign-in only from this repository's `main` branch. `deploy/deploy.py setup-ci` creates this access, and running it again is safe.
+| | Live | Test |
+|---|---|---|
+| **Address** | [band-pdf-manager.web.app](https://band-pdf-manager.web.app) | `band-pdf-manager-test.web.app` |
+| **Deployed from** | `main` | `dev` |
+| **Google Cloud project** | `band-pdf-manager` | `band-pdf-manager-test` |
+| **Reading scores** | Google Cloud Vision, 1,000 pages a month | Vision only the first time it sees a page, 100 new pages a month |
+
+**The way a change goes live:** branch from `dev`, open a pull request into `dev`, and try it on the test site once it is merged. Then open a pull request from `dev` into `main`.
+
+Merging a pull request into `main` deploys it. The GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend and frontend tests on every pull request and every push to `main` or `dev`. When they pass, it runs `deploy/deploy.py deploy` for that branch's copy: the API goes to Cloud Run and the site to Firebase Hosting. To redeploy without a new commit, use **Actions → Test and deploy → Run workflow**.
+
+The workflow signs in to Google Cloud as the `bpm-deployer` service account through Workload Identity Federation, so no key is stored in GitHub. Each project accepts that sign-in only from its own branch of this repository. `deploy/deploy.py setup-ci` creates this access, and running it again is safe.
 
 ### Who can log in
 
@@ -233,6 +244,43 @@ The site also needs the web API key from [step 2](#2-set-up-logging-in-with-goog
 
 People's scores are stored under the ID Auth0 gave them when the app used it: `google-oauth2|` and their Google account number. The API builds the same ID from the Google login, so nothing had to be moved. This is why the code and database call it `auth0_sub`.
 
+### The test site
+
+Until its project exists, pushes to `dev` only run the tests. To set it up, once, with the Google Cloud CLI logged in as the owner, from the repository root:
+
+1. **Make the project**, and give it billing. `gcloud.cmd billing accounts list` shows the ID to use:
+   ```powershell
+   gcloud.cmd projects create band-pdf-manager-test --name="Band PDF Manager test"
+   gcloud.cmd billing projects link band-pdf-manager-test --billing-account=YOUR-BILLING-ID
+   ```
+   Then add a $5 [budget alert](https://console.cloud.google.com/billing/budgets) for it.
+2. **Add Firebase.** The last command prints the `apiKey` for step 6:
+   ```powershell
+   npx.cmd --yes firebase-tools projects:addfirebase band-pdf-manager-test
+   npx.cmd --yes firebase-tools apps:create WEB "Band PDF Manager test" --project band-pdf-manager-test
+   npx.cmd --yes firebase-tools apps:sdkconfig WEB --project band-pdf-manager-test
+   ```
+3. **Turn on Google login:** in the project's [Firebase Authentication](https://console.firebase.google.com/project/band-pdf-manager-test/authentication), **Get started → Google → Enable**.
+4. **Make its Google sign-in client**, for connecting Drive. In [Google Auth Platform](https://console.cloud.google.com/auth/clients?project=band-pdf-manager-test), choose **External**, leave it in **Testing**, add the scope `.../auth/drive.file` under **Data Access**, and add each tester's address under **Audience → Test users**. Then create a **Web application** client with the JavaScript origins `https://band-pdf-manager-test.web.app` and `https://band-pdf-manager-test.firebaseapp.com`. Download its JSON to `band_pdf_manager/src/endpoints/secrets/google_web_client.test.json`.
+5. **Set up the rest.** `picker-key` is only needed to try "Add existing score from Drive":
+   ```powershell
+   .venv\Scripts\python deploy\deploy.py setup --env test
+   .venv\Scripts\python deploy\deploy.py picker-key --env test
+   .venv\Scripts\python deploy\deploy.py setup-ci --env test
+   ```
+6. **Tell GitHub.** Add three repository [variables](https://github.com/angrygorrilla/Band_PDF_Manager/settings/variables/actions) (none is secret):
+   - `TEST_FIREBASE_API_KEY`: the `apiKey` from step 2
+   - `TEST_GOOGLE_CLIENT_ID`: the client ID from step 4
+   - `TEST_WORKLOAD_IDENTITY_PROVIDER`: what `setup-ci` printed
+7. **Deploy it:** **Actions → Test and deploy → Run workflow**, on `dev`.
+
+Good to know:
+
+- The admins are the live app's (`BPM_ADMIN_EMAILS`). They add other testers on the test site's own **Users** page.
+- Drive has to be connected again every 7 days, because Google ends a "Testing" client's connections. Use a spare Google account: files really go to its Drive, and sharing a concert really sends emails.
+- Vision's answers are kept in the bucket `band-pdf-manager-test-jobs`, under `vision/`, with the text of each page. Delete that folder to have pages read again. Set `BPM_VISION_MODE=cached` to work the same way on your own machine, where they are kept in `band_pdf_manager/src/endpoints/data/vision_answers`.
+- To put a branch on the test site without merging it, run `deploy.py deploy --env test` with the settings from step 6 in your terminal, as `VITE_FIREBASE_API_KEY` and `VITE_GOOGLE_CLIENT_ID`, and `BPM_ADMIN_EMAILS`.
+
 ### Deploying by hand
 
-You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys whatever is checked out, so deploy only from `main`. Set `VITE_FIREBASE_API_KEY` and `BPM_ADMIN_EMAILS` in your terminal first: the deploy stops without them.
+You can still deploy by hand from your own machine (see [GCP_SERVERLESS_PLAN.md](GCP_SERVERLESS_PLAN.md)). It deploys to the live app only from `main`, with nothing uncommitted. Set `VITE_FIREBASE_API_KEY` and `BPM_ADMIN_EMAILS` in your terminal first: the deploy stops without them.

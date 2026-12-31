@@ -28,6 +28,9 @@ class FakeBlob:
         with open(path, "rb") as f:
             self.upload_from_file(f, content_type)
 
+    def upload_from_string(self, data, content_type=None):
+        self.bucket.objects[self.name] = (data.encode() if isinstance(data, str) else data, content_type)
+
     def download_as_bytes(self, start=None, end=None):
         if self.name not in self.bucket.objects:
             raise NotFound(self.name)
