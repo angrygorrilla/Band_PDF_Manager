@@ -81,7 +81,7 @@ jobs:
   # project exists ("The dev and test sites" in README.md): the variable is one of the last steps.
   # vars[...] picks one name, so a missing value stays missing and is never the other site's
   deploy-dev-or-test:
-    name: Deploy to ${{ github.ref_name }}
+    name: Deploy to dev or test
     needs: [backend, firestore, frontend, terraform]
     if: >-
       github.event_name != 'pull_request' && (
