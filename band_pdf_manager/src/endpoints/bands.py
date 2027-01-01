@@ -16,7 +16,7 @@ import db
 import my_parts
 import splits
 from auth import (MANAGE_MEMBERS, USE_APP, ensure_first_band, requires_auth, requires_band, requires_permission)
-from concerts import EMAIL
+from concerts import EMAIL, canonical_instrument
 
 log = logging.getLogger(__name__)
 bands_bp = Blueprint("bands", __name__)
@@ -109,6 +109,19 @@ def _member_json(member):
 @requires_band(MANAGE_MEMBERS)
 def list_members(band_id):
     return jsonify({"members": [_member_json(m) for m in db.list_band_members(band_id)], "roles": db.list_band_roles()})
+
+
+#who plays a concert section's instruments (?instrument=Trumpet&instrument=Cornet), for filling in the section. It
+#only answers: the section form adds them, and nothing is saved or shared until an admin does that
+@bands_bp.route("/bands/<string:band_id>/players", methods=["GET"])
+@requires_band(MANAGE_MEMBERS)
+def list_players(band_id):
+    names = [splits.clean_name(i) for i in request.args.getlist("instrument")]
+    instruments = list(dict.fromkeys(canonical_instrument(n) for n in names if n))
+    members = db.list_band_members(band_id)
+    found = [(m, my_parts.in_section(m["plays"], instruments)) for m in members]
+    return jsonify({"players": [{"email": m["email"], "parts": parts} for m, parts in found if parts is not None],
+                    "no_instrument": sum(m["role"] == db.BAND_MEMBER and not m["plays"] for m in members)})
 
 
 def _unknown_role(role):

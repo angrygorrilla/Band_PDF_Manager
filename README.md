@@ -160,6 +160,12 @@ Band PDF Manager/
 
 People in a section get all its parts, unless you say which they play. Someone who plays "Trumpet 2" gets a folder of their own beside the section's, `Trumpet 2 Christmas 2026`, shared with everyone who plays it. In a score with a single trumpet part, they get that. If a score has trumpets but no Trumpet 2, the concert page says so.
 
+**Fill from the band list**, in the section's form, adds everyone in the [band](#bands) who plays its instruments, and what each plays: someone down for "Trumpet 2" gets only that, and someone down for "Trumpet" gets every trumpet part. It only adds people to the form, for the admin to check and save, so:
+
+- addresses and parts already there are never changed or removed, even if the band list says something else;
+- someone added to the band later, or taken out of it, is not followed: fill again to add people, and take out by hand those who left;
+- nothing is shared until **Update Drive**.
+
 Sections and concerts are kept in the app's database, along with a record of what was made in Drive. Everything made is also tagged in Drive, so the two can be compared each time a concert is opened:
 
 | What happened | What the app does |

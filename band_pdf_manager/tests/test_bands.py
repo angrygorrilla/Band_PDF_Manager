@@ -120,7 +120,8 @@ class RoleTests(BandTestCase):
                     ("delete", f"/concerts/{concert}"), ("get", "/concert-folders"), ("post", f"/concert-folders/{concert}")]
         members = [("get", f"/bands/{self.band}/members"), ("post", f"/bands/{self.band}/members"),
                    ("patch", f"/bands/{self.band}/members/x"), ("delete", f"/bands/{self.band}/members/x"),
-                   ("post", f"/bands/{self.band}/members/csv"), ("patch", f"/bands/{self.band}")]
+                   ("post", f"/bands/{self.band}/members/csv"), ("patch", f"/bands/{self.band}"),
+                   ("get", f"/bands/{self.band}/players")]
         # every route there is must be in one of these lists, or known to be for anyone logged in
         listed = {path.split("?")[0] for _, path in scores + concerts + members}
         self.assertEqual(len(listed), len({self.rule(p) for p in listed}))
@@ -249,6 +250,60 @@ class ScoreFileTests(BandTestCase):
             yield
         with mock.patch.object(drive_client, "read_pieces", broken):
             self.assertEqual(self.open(LIB, "full")[0], 502)
+
+
+class SectionPlayersTests(BandTestCase):
+    """Filling a concert's section from what the band list says people play."""
+
+    def players(self, *instruments, who=ALICE, band=None):
+        return self.call(who, "get", f"/bands/{band or self.band}/players", query_string={"instrument": list(instruments)})
+
+    def found(self, *instruments):
+        return {p["email"]: p["parts"] for p in self.players(*instruments)[1]["players"]}
+
+    def test_who_plays_a_sections_instruments(self):
+        for email, plays in (("one@x.org", "Trumpet 1"), ("any@x.org", "Trumpet"), ("both@x.org", "Cornet/Trumpet"),
+                             ("two@x.org", "Trumpet 1, 2"), ("covered@x.org", "Trumpet, Trumpet 2"),
+                             ("flute@x.org", "Flute/Trumpet 3"), ("kazoo@x.org", "Kazoo")):
+            self.add(email, plays=plays)
+        self.assertEqual(self.found("Trumpet"), {
+            "one@x.org": ["Trumpet 1"], "any@x.org": [], "both@x.org": [], "two@x.org": ["Trumpet 1", "Trumpet 2"],
+            "covered@x.org": [], "flute@x.org": ["Trumpet 3"]})
+        # in a section with more than they play, people get only what is theirs
+        self.assertEqual(self.found("trumpets", "Cornet"), {
+            "one@x.org": ["Trumpet 1"], "any@x.org": ["Trumpet"], "both@x.org": [], "two@x.org": ["Trumpet 1", "Trumpet 2"],
+            "covered@x.org": ["Trumpet"], "flute@x.org": ["Trumpet 3"]})
+        self.assertEqual(self.found("Tuba"), {})
+        self.assertEqual(self.found(), {})
+
+    def test_names_that_stand_for_several_instruments(self):
+        self.add("drums@x.org", plays="Percussion")
+        self.add("sax@x.org", plays="Saxophone")
+        self.assertEqual(self.found("Snare Drum", "Timpani"), {"drums@x.org": []})
+        self.assertEqual(self.found("Timpani", "Alto Saxophone"), {"drums@x.org": ["Timpani"], "sax@x.org": ["Alto Saxophone"]})
+
+    def test_what_it_gives_can_be_saved_as_a_section(self):
+        self.add("Ann@X.org", plays="Trumpet 2")
+        self.add("dan@x.org", plays="Horn in Eb 1")
+        instruments = ["Trumpet", "Horn"]
+        found = self.found(*instruments)
+        code, section = self.call(ALICE, "post", "/sections", {
+            "name": "Brass", "instruments": instruments, "emails": list(found), "players": found}, band=self.band)
+        self.assertEqual((code, section["players"]), (201, {"ann@x.org": ["Trumpet 2"], "dan@x.org": ["Horn in E♭ 1"]}))
+
+    def test_it_counts_members_without_an_instrument_and_saves_nothing(self):
+        self.add("ann@x.org", plays="Trumpet")
+        # MEM has none. Nor do ALICE and LIB, but they are not there to play
+        self.assertEqual(self.players("Trumpet"), (200, {"players": [{"email": "ann@x.org", "parts": []}], "no_instrument": 1}))
+        self.assertEqual(self.call(ALICE, "get", "/sections", band=self.band)[1], [])
+
+    def test_only_the_bands_admins_see_the_addresses(self):
+        for who in (LIB, MEM, BOB):
+            self.assertEqual(self.players("Trumpet", who=who)[0], 403)
+
+    def test_a_band_of_one_has_nobody_to_add(self):
+        own = self.call(BOB, "get", "/bands")[1][0]["id"]
+        self.assertEqual(self.players("Trumpet", who=BOB, band=own), (200, {"players": [], "no_instrument": 0}))
 
 
 class MyPartsTests(BandTestCase):
