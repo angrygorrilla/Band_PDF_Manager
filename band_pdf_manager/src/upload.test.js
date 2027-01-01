@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { reportError } from "./errorReports";
 import { putFile } from "./upload";
+
+vi.mock("./errorReports", () => ({ reportError: vi.fn() }));
 
 // a stand-in XMLHttpRequest that records the request and answers with `status`
 function fakeXhr(status, { fail = false } = {}) {
@@ -42,7 +45,10 @@ describe("putFile", () => {
 
   it("fails when the server refuses the file", async () => {
     fakeXhr(403);
-    await expect(putFile("https://storage.example/x", new Blob())).rejects.toThrow("HTTP 403");
+    await expect(putFile("https://storage.example/x?signature=abc", new Blob())).rejects.toThrow("HTTP 403");
+    // reported, without the signed address
+    expect(reportError).toHaveBeenCalledWith(
+      { kind: "upload", message: "the file was not accepted (HTTP 403)", status: 403 }, expect.any(Error));
   });
 
   it("fails when the connection is lost", async () => {
