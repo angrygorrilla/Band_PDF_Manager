@@ -15,7 +15,9 @@ const row = (line, action, email, more) => ({ line, action, email, name: "", rol
 let listed;
 let answer;
 const onRenamed = vi.fn();
-const show = () => render(<BandContext.Provider value={band}><Band onRenamed={onRenamed} /></BandContext.Provider>);
+const onDeleted = vi.fn();
+const show = (shown = band) => render(
+  <BandContext.Provider value={shown}><Band onRenamed={onRenamed} onDeleted={onDeleted} /></BandContext.Provider>);
 const emails = () => screen.getAllByLabelText(/^Role of/).map((s) => s.getAttribute("aria-label").slice(8));
 const upload = async () => {
   fireEvent.change(await screen.findByLabelText(/Choose a band list/), {
@@ -62,6 +64,20 @@ describe("Band", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove bob@example.com" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await vi.waitFor(() => expect(emails()).toEqual(["al@example.com", "ann@example.com"]));
+  });
+
+  it("deletes the band only once you agree to what happens, and only for the person whose Drive it is", async () => {
+    show({ ...band, drive: { yours: false, email: "ann@example.com" } });
+    await screen.findByText("2 in the band");
+    expect(screen.queryByRole("button", { name: /Delete band/ })).toBeNull();
+    cleanup();
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Delete band…" }));
+    expect(screen.getByText(/In a week, the scores and concert folders/)).toBeTruthy();
+    expect(api.json).not.toHaveBeenCalledWith("/bands/b1", { method: "DELETE" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete band" }));
+    await vi.waitFor(() => expect(onDeleted).toHaveBeenCalledWith("b1"));
+    expect(api.json).toHaveBeenCalledWith("/bands/b1", { method: "DELETE" });
   });
 
   it("says what someone plays, and warns about a member with nothing", async () => {

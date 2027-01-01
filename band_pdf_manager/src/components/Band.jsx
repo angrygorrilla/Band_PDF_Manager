@@ -43,8 +43,8 @@ const Plays = ({ member, onSave }) => {
 };
 
 // The Band tab, for the band's admins: its name, who is in it and what they may do. onRenamed gets the band with its
-// new name.
-const Band = ({ onRenamed }) => {
+// new name; onDeleted gets its id, once it is deleted.
+const Band = ({ onRenamed, onDeleted }) => {
   const api = useApi();
   const band = useBand();
   const path = `/bands/${band.id}`;
@@ -107,6 +107,10 @@ const Band = ({ onRenamed }) => {
     await api.json(`${path}/members/${member.id}`, { method: "DELETE" });
     setMembers((prev) => prev.filter((m) => m.id !== member.id));
   }, `${member.email} wasn't removed: `);
+  const deleteBand = () => attempt(async () => {
+    await api.json(path, { method: "DELETE" });
+    onDeleted(band.id);
+  }, "The band wasn't deleted: ");
   const typed = (field) => (e) => setPerson({ ...person, [field]: e.target.value });
 
   return (
@@ -201,6 +205,18 @@ const Band = ({ onRenamed }) => {
             </tbody>
           </table>
         </>
+      )}
+      {band.drive.yours && (
+        <div className="delete-band">
+          <h3>Delete this band</h3>
+          <Confirm
+            label="Delete band…"
+            question={<>Delete <strong>{band.name}</strong>? Nobody will be able to open it from now on. In a week, the
+              scores and concert folders the app made for it move to your Drive&apos;s trash, and its members and sections are
+              forgotten. Until then you can bring it all back. Files that were in your Drive before you added them stay there.</>}
+            choices={[{ label: "Delete band", danger: true, onChoose: deleteBand }]}
+          />
+        </div>
       )}
     </section>
   );

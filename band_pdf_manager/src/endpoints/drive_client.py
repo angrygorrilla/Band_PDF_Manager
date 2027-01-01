@@ -56,6 +56,12 @@ def list_job_files(service):
     return _list_all(service, query, "id, name, webViewLink, appProperties")
 
 
+#the folder of every score the app has saved that is not in the trash
+def list_job_folders(service):
+    return _list_all(service, "trashed=false and appProperties has { key='bpm_kind' and value='job' }",
+                     "id, name, appProperties")
+
+
 #every file matching the query, however many pages of results it takes
 def _list_all(service, query, fields, page_size=1000):
     files, page_token = [], None

@@ -120,11 +120,11 @@ class RoleTests(BandTestCase):
                     ("delete", f"/concerts/{concert}"), ("get", "/concert-folders"), ("post", f"/concert-folders/{concert}")]
         members = [("get", f"/bands/{self.band}/members"), ("post", f"/bands/{self.band}/members"),
                    ("patch", f"/bands/{self.band}/members/x"), ("delete", f"/bands/{self.band}/members/x"),
-                   ("post", f"/bands/{self.band}/members/csv"), ("patch", f"/bands/{self.band}")]
+                   ("post", f"/bands/{self.band}/members/csv"), ("patch", f"/bands/{self.band}"), ("delete", f"/bands/{self.band}")]
         # every route there is must be in one of these lists, or known to be for anyone logged in
         listed = {path.split("?")[0] for _, path in scores + concerts + members}
         self.assertEqual(len(listed), len({self.rule(p) for p in listed}))
-        others = {"/me", "/bands", "/my-parts", "/scores/<job_id>/files/<file_id>", "/users", "/users/<id>", "/google/status",
+        others = {"/me", "/bands", "/bands/deleted", "/bands/<band_id>/restore", "/my-parts", "/scores/<job_id>/files/<file_id>", "/users", "/users/<id>", "/google/status",
                   "/google/connect", "/google/disconnect", "/reports", "/tasks/<kind>", "/internal/cleanup"}
         every = {str(r).replace("string:", "").replace("int:", "") for r in pdf_endpoint.app.url_map.iter_rules()
                  if r.endpoint != "static" and not str(r).startswith("/reports")}

@@ -5,11 +5,10 @@ import "./Band.css";
 
 const ROLES = { admin: "Admin", librarian: "Librarian", member: "Member" };
 
-// Which band this is, and your role in it; a choice if you are in several. canCreate: whether you may start another.
-// onChoose(id) opens one; onCreated(band) is called with a new one.
-const BandBar = ({ bands, band, canCreate, onChoose, onCreated }) => {
+// A button to start another band, kept in your Drive. onCreated(band) is called with it.
+export const NewBand = ({ onCreated }) => {
   const api = useApi();
-  const [name, setName] = useState(null); // of a new band, while it is being typed
+  const [name, setName] = useState(null); // while it is being typed
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -30,18 +29,8 @@ const BandBar = ({ bands, band, canCreate, onChoose, onCreated }) => {
   };
 
   return (
-    <div className="band-bar">
-      {bands.length > 1 ? (
-        <label>
-          Band{" "}
-          <select value={band.id} onChange={(e) => { rememberBand(e.target.value); onChoose(e.target.value); }}>
-            {bands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
-        </label>
-      ) : <strong className="band-name">{band.name}</strong>}
-      <span className="hint">You are {band.role === "admin" ? "an" : "a"} {(ROLES[band.role] ?? band.role).toLowerCase()}</span>
-      {canCreate && name === null && <button type="button" className="small" onClick={() => setName("")}>New band</button>}
-      {name !== null && (
+    <>
+      {name === null ? <button type="button" className="small" onClick={() => setName("")}>New band</button> : (
         <form className="row" onSubmit={create}>
           <input autoFocus aria-label="New band's name" placeholder="Town Concert Band" maxLength={80} value={name}
                  onChange={(e) => setName(e.target.value)} />
@@ -51,8 +40,25 @@ const BandBar = ({ bands, band, canCreate, onChoose, onCreated }) => {
         </form>
       )}
       {error && <p role="alert">{error}</p>}
-    </div>
+    </>
   );
 };
+
+// Which band this is, and your role in it; a choice if you are in several. canCreate: whether you may start another.
+// onChoose(id) opens one; onCreated(band) is called with a new one.
+const BandBar = ({ bands, band, canCreate, onChoose, onCreated }) => (
+  <div className="band-bar">
+    {bands.length > 1 ? (
+      <label>
+        Band{" "}
+        <select value={band.id} onChange={(e) => { rememberBand(e.target.value); onChoose(e.target.value); }}>
+          {bands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+        </select>
+      </label>
+    ) : <strong className="band-name">{band.name}</strong>}
+    <span className="hint">You are {band.role === "admin" ? "an" : "a"} {(ROLES[band.role] ?? band.role).toLowerCase()}</span>
+    {canCreate && <NewBand onCreated={onCreated} />}
+  </div>
+);
 
 export default BandBar;
