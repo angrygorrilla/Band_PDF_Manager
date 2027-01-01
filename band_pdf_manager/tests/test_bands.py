@@ -127,7 +127,7 @@ class RoleTests(BandTestCase):
         listed = {path.split("?")[0] for _, path in scores + concerts + members}
         self.assertEqual(len(listed), len({self.rule(p) for p in listed}))
         others = {"/me", "/bands", "/bands/deleted", "/bands/<band_id>/restore", "/my-parts", "/scores/<job_id>/files/<file_id>", "/users", "/users/<id>", "/google/status",
-                  "/google/connect", "/google/disconnect", "/reports", "/tasks/<kind>", "/internal/cleanup"}
+                  "/google/connect", "/google/disconnect", "/reports", "/client-errors", "/tasks/<kind>", "/internal/cleanup"}
         every = {str(r).replace("string:", "").replace("int:", "") for r in pdf_endpoint.app.url_map.iter_rules()
                  if r.endpoint != "static" and not str(r).startswith("/reports")}
         self.assertEqual(every - {self.rule(p) for p in listed} - others, set())

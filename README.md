@@ -103,7 +103,24 @@ $env:BPM_ADMIN_EMAILS = "you@example.com"
 
 It is only read while there is no admin yet. After that, use the **Users** page, beside **Bug reports**.
 
-To run the tests:
+### When something fails
+
+Two kinds of failure are logged under a name that doesn't change. On Cloud Run the logs are JSON, so each can be searched for, or alerted on, by its fields. On this machine they are ordinary lines in the API's terminal.
+
+| `jsonPayload.event` | What happened | Other fields |
+|---|---|---|
+| `job_failed` | A score couldn't be uploaded, read or saved | `job`, `step` (`upload`, `read` or `save`), `reason`, `error` (the kind of exception) |
+| `browser_error` | Something broke in a logged-in person's browser | `kind` (`error`, `api` or `upload`), `reason`, `source`, `method`, `path`, `status` (0: no answer), `code`, `browser` |
+
+To see them in the Cloud console's Logs Explorer:
+
+```
+resource.type="cloud_run_revision" AND resource.labels.service_name="api" AND jsonPayload.event="job_failed"
+```
+
+The browser's reports leave out who sent them, and the API takes email addresses, links and login tokens out before logging them (`client_errors.py`). Anyone logged in can send one, so treat what they say as a hint.
+
+### Running the tests
 
 ```powershell
 .venv\Scripts\python -m unittest discover -s band_pdf_manager\tests
