@@ -11,7 +11,7 @@ export const INSTRUMENT_NAMES = [...new Set(INSTRUMENTS.map((i) => i.name))];
 
 // folders bands often group parts in. Each is a name in its own right ("Brass" is not a slip for "Bass"),
 // and a name close to one is asked about like one close to an instrument
-export const SECTION_NAMES = ["Woodwinds", "Brass", "Saxophones", "Reeds", "Strings", "Rhythm Section", "Mallets"];
+export const SECTION_NAMES = [...new Set(["Woodwinds", "Brass", "Reeds", ...INSTRUMENTS.map((i) => i.section)])];
 const COMMON_NAMES = [...SECTION_NAMES, ...INSTRUMENT_NAMES];
 
 // how many letters must be added, removed, changed or swapped to turn a into b (optimal string alignment)

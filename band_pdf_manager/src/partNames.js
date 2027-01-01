@@ -15,11 +15,12 @@ export const DEFAULT_CLEF = catalog.clefs.default;
 export const INSTRUMENTS = catalog.families.flatMap((family) => {
   const clefs = !!family.clefs;
   return [
-    { name: family.name, key: family.key ?? null, clefs, phrases: family.words },
+    { name: family.name, key: family.key ?? null, clefs, section: family.section, phrases: family.words },
     ...(family.types ?? []).map((type) => ({
       name: type.name,
       key: type.key ?? null,
       clefs,
+      section: type.section ?? family.section,
       phrases: [...(type.words ?? []).flatMap((t) => family.words.map((w) => `${t} ${w}`)), ...(type.aliases ?? [])],
     })),
   ];

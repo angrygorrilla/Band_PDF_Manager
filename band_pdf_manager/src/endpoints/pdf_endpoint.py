@@ -154,7 +154,7 @@ def split_pdf(pdf_path, files, parts_dir):
 #pdf_path is None for a score that came without one (zip_scores.py); parts may be made as they are asked for
 #put the original score and its parts in a new folder under the user's "Band PDF Manager" folder;
 #a part goes in a folder there if folders says so (splits.drive_folders: the folder the librarian chose,
-#or "Trumpet" for Trumpet 1 and 2, an instrument with several parts; none if the split is flat)
+#or its section's, "Trumpets" for Trumpet 1 and 2; none if the split is flat)
 def upload_to_drive(job, pdf_path, parts, folders):
     creds = google_auth.get_credentials(job["auth0_sub"])
     if creds is None:
@@ -321,7 +321,7 @@ def save_job(job):
         return save_zip(job)
     segments = job["final_split"]["segments"]
     files = splits.split_to_files(segments)
-    folders = splits.drive_folders(segments, job["final_split"].get("flat", False))
+    folders = splits.split_folders(job["final_split"])
     with job_files.current().workspace(job["id"]) as work:
         pdf_path = os.path.join(work, SCORE_NAME)
         try:
@@ -671,6 +671,14 @@ def get_job(job_id):
     return jsonify(job_json(job))
 
 
+#whether the parts go in a folder per section, unless the librarian wants them flat. A score saved with a folder per
+#instrument, before there were sections, keeps that layout when it is opened again: otherwise its files would all move
+def uses_sections(job):
+    saved = db.get_job(job["replaces"]) if job.get("replaces") else None
+    final = (saved and saved["final_split"]) or {}
+    return not final or bool(final.get("sections") or final.get("flat"))
+
+
 #the split OCR proposed, for the librarian to check
 @app.route("/jobs/<string:job_id>/split", methods=["GET"])
 @requires_band(MANAGE_SCORES)
@@ -687,7 +695,8 @@ def get_split(job_id):
         "page_count": job["page_count"],
         "proposed_split": {"page_count": proposal["page_count"], "segments": proposal["segments"],
                            "source": proposal.get("source", "scan"), "listed": proposal.get("listed"),
-                           "flat": bool(saved and (saved["final_split"] or {}).get("flat"))},
+                           "flat": bool(saved and (saved["final_split"] or {}).get("flat")),
+                           "sections": uses_sections(job)},
         "ocr_text_per_page": proposal["ocr_text_per_page"],
     })
 
@@ -796,7 +805,8 @@ def save_split(job_id):
     if problems:
         return jsonify({"code": "invalid_split", "description": "The split has problems. Fix them and save again.",
                         "problems": problems}), 400
-    final = {"page_count": job["page_count"], "segments": segments, "flat": body.get("flat") is True}
+    final = {"page_count": job["page_count"], "segments": segments, "flat": body.get("flat") is True,
+             "sections": uses_sections(job)}
     # only the first save wins if the same job is saved twice at once
     if not db.update_job(job_id, "splitting", from_status="review", final_split=final, reviewed_at=utc_now(),
                          parts_count=len(splits.split_to_files(segments)), **renamed):

@@ -8,6 +8,7 @@ import {
   fromProposal,
   guessPartName,
   instrumentFolders,
+  sectionFolders,
   instrumentOf,
   isChanged,
   joinWithNext,
@@ -306,6 +307,18 @@ describe("numberParts and instrumentFolders", () => {
   });
   it("keeps bass clarinet out of the clarinet folder", () => {
     expect(instrumentFolders(["Clarinet 1", "Clarinet 2", "Bass Clarinet"])).toEqual(["Clarinet", "Clarinet", null]);
+  });
+  // the same as test_a_folder_for_each_section in tests/test_splits.py
+  it("puts parts in their section's folder", () => {
+    const names = ["Conductor", "Piccolo", "Flute 1", "Oboe", "Bass Clarinet", "Alto Saxophone 1", "Cornet", "Trumpet 2",
+      "Horn in E♭", "Trombone 1 & 2", "Euphonium T.C.", "Tuba", "Electric Bass", "Snare Drum", "Mallets",
+      "Kazoo 1", "Kazoo 2"];
+    expect(sectionFolders(names)).toEqual([
+      null, "Flutes", "Flutes", "Double Reeds", "Clarinets", "Saxophones", "Trumpets", "Trumpets", "Horns",
+      "Low Brass", "Low Brass", "Low Brass", "Rhythm Section", "Percussion", "Mallets", "Kazoo", "Kazoo"]);
+    const segments = [seg("Flute", 1, 1, false, "low brass"), seg("Trumpet 1", 2, 2), seg("Tuba", 3, 3)];
+    expect(previewFiles(segments, false, true).map((f) => f.folder)).toEqual(["low brass", "Trumpets", "low brass"]);
+    expect(previewFiles(segments, true, true).map((f) => f.folder)).toEqual([null, null, null]);
   });
   it("numbers parts in another key or clef on their own", () => {
     expect(numberParts(["Horn in F", "Horn in F 2", "Horn in E♭"])).toEqual(["Horn in F 1", "Horn in F 2", "Horn in E♭"]);

@@ -6,7 +6,7 @@
 // copy of the part with that name: its pages are not saved again, only counted.
 // Each segment after the first starts at a boundary the librarian can move (a dot in the UI).
 // The rules for names match the server's (src/endpoints/splits.py and part_names.py).
-import { parseName } from "./partNames";
+import { instrumentNamed, parseName } from "./partNames";
 
 export const NAME_MAX = 80;
 export const TITLE_MAX = 120; // of a piece, which names its folder and every file in it
@@ -208,14 +208,22 @@ export function instrumentFolders(names) {
   return bases.map((base) => (counts.get(nameKey(base)) > 1 ? spelling.get(nameKey(base)) : null));
 }
 
+// the Drive folder each file goes in: the section of the band that plays it, as instruments.json says.
+// ["Trumpet 1", "Cornet", "Tuba"] -> ["Trumpets", "Trumpets", "Low Brass"]. A part that isn't an instrument the app
+// knows ("Conductor") has no section: it goes where instrumentFolders says. Same as the server.
+export function sectionFolders(names) {
+  const other = instrumentFolders(names);
+  return names.map((name, i) => instrumentNamed(folderInstrument(name))?.section ?? other[i]);
+}
+
 // the files that will be saved: [{ name, folder, pages: [1-based], copies }], in the order their name first
 // appears. copies is how many the score has; one is saved. Skipped parts are left out, parts with the same name are joined, and the parts of an instrument
 // with several are all numbered. folder is the Drive folder the file goes in, or null: the one the librarian
-// chose for its part (the first chosen, for a file of several parts), else its instrument's folder (see
-// instrumentFolders). Folders whose names match ignoring case are one, with the first spelling.
+// chose for its part (the first chosen, for a file of several parts), else its section's folder (see sectionFolders),
+// or without sections, for a score saved before there were any, its instrument's (see instrumentFolders). Folders whose names match ignoring case are one, with the first spelling.
 // flat is for a split saved with no folders: folder is null for every file, whatever was chosen.
 // As on the server (splits.drive_folders).
-export function previewFiles(segments, flat = false) {
+export function previewFiles(segments, flat = false, sections = false) {
   const files = new Map();
   const extra = new Map(); // how many segments are copies, by name
   for (const s of settleCopies(segments)) {
@@ -235,7 +243,8 @@ export function previewFiles(segments, flat = false) {
   }
   const list = [...files.values()];
   const names = numberParts(list.map((f) => f.name));
-  const folders = instrumentFolders(names).map((auto, i) => (flat ? null : list[i].chosen || auto));
+  const usual = sections ? sectionFolders(names) : instrumentFolders(names);
+  const folders = usual.map((auto, i) => (flat ? null : list[i].chosen || auto));
   const spelling = new Map();
   for (const folder of folders) if (folder && !spelling.has(nameKey(folder))) spelling.set(nameKey(folder), folder);
   return list.map((f, i) => ({

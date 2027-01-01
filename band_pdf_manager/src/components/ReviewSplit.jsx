@@ -136,7 +136,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   const ocr = data?.ocr_text_per_page ?? [];
   const pageCount = data?.page_count ?? 0;
   const colours = useMemo(() => segmentColours(segments), [segments]);
-  const files = useMemo(() => previewFiles(segments, flat), [segments, flat]);
+  const sections = !!data?.proposed_split.sections; // false only for a score saved before there were section folders
+  const files = useMemo(() => previewFiles(segments, flat, sections), [segments, flat, sections]);
   const folders = useMemo(() => folderNames(files), [files]);
   const copies = useMemo(() => copyNumbers(segments), [segments]);
   const missing = useMemo(() => missingParts(files.map((f) => f.name)), [files]);
@@ -364,7 +365,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
             <p className="hint">
               In Google Drive › Band PDF Manager › {shownTitle}. Parts with the same name are joined into one file.{" "}
               {flat ? "Every part of an instrument with several is numbered."
-                : `An instrument with several parts gets a folder of its own, and every part is numbered. To choose a
+                : `${sections ? "Each section of the band gets a folder, such as Clarinets or Low Brass."
+                  : "An instrument with several parts gets a folder of its own, and every part is numbered."} To choose a
                   part's folder yourself, use Add to a folder on the part.`}
               {replaces && flat && !wasFlat && " A folder this empties stays in your Drive: delete it there."}
             </p>
