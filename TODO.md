@@ -12,7 +12,7 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
 
 ## Bands
 
-- [ ] **Use the band list for concerts.** Players' addresses are typed into each section by hand. Read a Section (or Instrument) and a Part column from the band list, and fill the sections from it.
+- [ ] **Use the band list for concerts.** Players' addresses are typed into each section by hand. The band list now says what each person plays, so fill the sections from that.
 - [ ] **Move a band to another person's Drive**, for when its owner leaves.
 - [ ] **Delete a band**, and say what happens to its scores.
 

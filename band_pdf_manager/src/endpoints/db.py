@@ -118,7 +118,8 @@ CREATE TABLE IF NOT EXISTS band_members (
     role     TEXT NOT NULL REFERENCES band_roles (name),
     added_by TEXT NOT NULL, -- an email
     added_at TEXT NOT NULL,
-    parts    TEXT NOT NULL DEFAULT '[]', -- JSON: the parts they play, which they choose themselves (my_parts.py)
+    plays    TEXT NOT NULL DEFAULT '[]', -- JSON: what the band's admins say they play: ["Trumpet"] (my_parts.py)
+    ticked   TEXT NOT NULL DEFAULT '[]', -- JSON: which parts of that are theirs, which they say: ["Trumpet 2"]
     PRIMARY KEY (band_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS band_members_by_user ON band_members (user_id);
@@ -153,7 +154,7 @@ DEFAULT_BAND_ROLES = {
                  ("view_own_parts", "view_parts", "manage_scores", "manage_concerts", "manage_members")),
     BAND_LIBRARIAN: ("Add, change and remove scores, and open every part",
                      ("view_own_parts", "view_parts", "manage_scores")),
-    BAND_MEMBER: ("See, print and download only the parts they say they play", ("view_own_parts",)),
+    BAND_MEMBER: ("See, print and download only the parts an admin says they play", ("view_own_parts",)),
 }
 # columns added after the first release; added to older databases when they are opened
 ADDED_JOB_COLUMNS = {"page_count": "INTEGER", "proposed_split": "TEXT", "final_split": "TEXT",
@@ -703,16 +704,21 @@ def delete_user(id):
 
 # ---- bands and who is in them (bands.py) ----
 
+MEMBER_JSON = ("plays", "ticked")
+
+
 def _new_band(name, drive_sub, drive_email):
     return {"name": name, "drive_sub": drive_sub, "drive_email": drive_email.strip().lower(), "created_at": _now()}
 
 
-def _new_member(band_id, email, name, role, added_by):
+#plays is a list here; SQLite keeps it as JSON
+def _new_member(band_id, email, name, role, added_by, plays=()):
     return {"band_id": band_id, "user_id": user_id(email), "email": email.strip().lower(), "name": name, "role": role,
-            "added_by": added_by, "added_at": _now()}
+            "plays": list(plays), "ticked": [], "added_by": added_by, "added_at": _now()}
 
 
 def _insert_row(conn, table, values, on_conflict=""):
+    values = {k: json.dumps(v) if isinstance(v, list) else v for k, v in values.items()}
     return conn.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)}) "
                         f"{on_conflict}", tuple(values.values())).rowcount == 1
 
@@ -760,29 +766,30 @@ def has_records(auth0_sub):
 def get_band_member(band_id, user_id):
     with closing(_connect()) as conn:
         row = conn.execute("SELECT * FROM band_members WHERE band_id = ? AND user_id = ?", (band_id, user_id)).fetchone()
-        return _from_store(row, ("parts",))
+        return _from_store(row, MEMBER_JSON)
 
 
 def list_band_members(band_id):
     with closing(_connect()) as conn:
         rows = conn.execute("SELECT * FROM band_members WHERE band_id = ? ORDER BY email", (band_id,))
-        return [_from_store(r, ("parts",)) for r in rows]
+        return [_from_store(r, MEMBER_JSON) for r in rows]
 
 
-def set_member_parts(band_id, user_id, parts):
+def set_ticked_parts(band_id, user_id, parts):
     with closing(_connect()) as conn, conn:
-        conn.execute("UPDATE band_members SET parts = ? WHERE band_id = ? AND user_id = ?",
+        conn.execute("UPDATE band_members SET ticked = ? WHERE band_id = ? AND user_id = ?",
                      (json.dumps(parts), band_id, user_id))
 
 
-#add people to a band, or change the name and role of those in it: [{"email", "name", "role"}]. Anyone new to the
+#add people to a band, or change the name, role and plays of those in it: [{"email", "name", "role", "plays"}]. Anyone new to the
 #app gets in with MEMBER_ROLE; what others may do outside the band stays as it is
 def save_band_members(band_id, people, added_by):
     with closing(_connect()) as conn, conn:
         for p in people:
             conn.execute(_INSERT_USER + " ON CONFLICT(id) DO NOTHING", _new_user(p["email"], MEMBER_ROLE, added_by))
-            _insert_row(conn, "band_members", _new_member(band_id, p["email"], p["name"], p["role"], added_by),
-                        "ON CONFLICT(band_id, user_id) DO UPDATE SET name = excluded.name, role = excluded.role")
+            _insert_row(conn, "band_members", _new_member(band_id, p["email"], p["name"], p["role"], added_by, p["plays"]),
+                        "ON CONFLICT(band_id, user_id) DO UPDATE SET name = excluded.name, role = excluded.role, "
+                        "plays = excluded.plays")
 
 
 #take someone out of a band, and out of the app if only a band let them in and this was their last
@@ -794,7 +801,7 @@ def delete_band_member(band_id, user_id):
 
 
 BAND_FUNCTIONS = ("create_band", "get_band", "rename_band", "list_band_roles", "list_bands", "has_records",
-                  "get_band_member", "list_band_members", "save_band_members", "set_member_parts",
+                  "get_band_member", "list_band_members", "save_band_members", "set_ticked_parts",
                   "delete_band_member")
 
 

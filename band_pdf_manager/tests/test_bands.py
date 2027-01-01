@@ -216,13 +216,19 @@ class ScoreFileTests(BandTestCase):
         resp = self.client.get(f"/scores/{self.job}/files/{file_id}", headers={**bearer(**who), "X-Band": self.band})
         return resp.status_code, resp.data if resp.status_code == 200 else None
 
-    def test_a_member_opens_only_the_parts_they_play(self):
+    def test_a_member_opens_only_what_an_admin_says_they_play(self):
         self.assertEqual(self.call(MEM, "get", "/files", band=self.band)[0], 403)
         self.assertEqual([self.open(MEM, f)[0] for f in ("full", "tuba")], [404, 404])
-        code, answer = self.call(MEM, "put", "/my-parts", {"parts": ["Tuba"]}, band=self.band)
-        self.assertEqual((code, [p["id"] for p in answer["parts"]]), (200, ["tuba"]))
+        # not by asking for it
+        self.assertEqual(self.call(MEM, "put", "/my-parts", {"parts": ["Tuba"]}, band=self.band)[1]["code"], "bad_part")
+        mem = f"/bands/{self.band}/members/{db.user_id(MEM['email'])}"
+        self.assertEqual(self.call(MEM, "patch", mem, {"plays": "Tuba"})[0], 403)
+        self.assertEqual(self.open(MEM, "tuba")[0], 404)
+        self.assertEqual(self.call(ALICE, "patch", mem, {"plays": "tubas"})[1]["plays"], ["Tuba"])
         self.assertEqual(self.open(MEM, "tuba"), (200, b"%PDF-tuba"))
         self.assertEqual(self.open(MEM, "full")[0], 404)
+        self.call(ALICE, "patch", mem, {"plays": "Flute"})  # and it ends at once
+        self.assertEqual(self.open(MEM, "tuba")[0], 404)
         self.assertEqual(self.open(LIB, "full"), (200, b"%PDF-full"))
         self.assertEqual(self.open(LIB, "tuba"), (200, b"%PDF-tuba"))
         self.assertEqual({c.args[0] for c in self.credentials.call_args_list}, {ALICE["sub"]})  # always the band's Drive
@@ -260,48 +266,88 @@ class MyPartsTests(BandTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def mine(self, *parts, who=MEM):
-        code, answer = self.call(who, "put", "/my-parts", {"parts": list(parts)}, band=self.band)
-        self.assertEqual(code, 200, answer)
+    def says(self, plays, who=MEM):
+        """An admin says what someone plays."""
+        path = f"/bands/{self.band}/members/{db.user_id(who['email'])}"
+        self.assertEqual(self.call(ALICE, "patch", path, {"plays": plays})[0], 200)
+        return self.seen(who)
+
+    def seen(self, who=MEM):
+        return self.call(who, "get", "/my-parts", band=self.band)[1]
+
+    def tick(self, *parts, who=MEM):
+        return self.call(who, "put", "/my-parts", {"parts": list(parts)}, band=self.band)[1]
+
+    def parts(self, answer):
         return sorted((p["title"], p["part"]) for p in answer["parts"])
 
-    def test_it_starts_by_asking_from_all_the_parts(self):
-        answer = self.call(MEM, "get", "/my-parts", band=self.band)[1]
-        self.assertEqual((answer["mine"], answer["parts"], answer["without"]), ([], [], 2))
+    def test_a_member_nobody_has_said_anything_about_sees_nothing(self):
+        answer = self.seen()
+        self.assertEqual((answer["said"], answer["options"], answer["parts"], answer["ask"]), ([], [], [], False))
+
+    def test_one_part_needs_no_question(self):
+        answer = self.says("Trumpet 2")
+        self.assertEqual((answer["ask"], answer["options"], self.parts(answer)),
+                         (False, [], [("Carol", "Trumpet"), ("March", "Trumpet 2")]))
+        self.assertEqual(self.parts(self.says("Trombone 2")), [("Carol", "Trombone 2"), ("March", "Trombone 1 & 2")])
+
+    def test_several_parts_are_ticked_from_what_the_admin_said_and_no_others(self):
+        for plays, options in (("Trumpet", ["Trumpet 1", "Trumpet 2", "Trumpet 3"]),
+                               ("Percussion", ["Percussion 1", "Snare Drum"]), ("Baritone/Euphonium", ["Baritone", "Euphonium"])):
+            answer = self.says(plays)
+            self.assertEqual((answer["ask"], answer["options"], answer["parts"]), (True, options, []), plays)
+        self.assertEqual(self.tick("Trumpet 1")["code"], "bad_part")
+        self.assertEqual(self.parts(self.tick("Baritone", "Euphonium")), [("Carol", "Euphonium"), ("March", "Baritone")])
+        self.assertEqual(self.parts(self.tick("Euphonium")), [("Carol", "Euphonium")])
+        self.assertEqual(self.seen()["without"], 1)
+        # what they ticked before no longer counts once the admin says something else
+        answer = self.says("Trumpet")
+        self.assertEqual((answer["ask"], answer["mine"]), (True, ["Trumpet"]))
+        self.tick("Trumpet 3")
+        self.assertEqual(self.parts(self.seen()), [("Carol", "Trumpet"), ("March", "Trumpet 3")])
+
+    def test_librarians_tick_from_all_the_parts(self):
+        answer = self.seen(LIB)
         # not "Trumpet", "Percussion" or "Trombone 1 & 2", which would each be several of the others
-        self.assertEqual(answer["options"], ["Baritone", "Euphonium", "Percussion 1", "Snare Drum", "Trombone 1",
-                                             "Trombone 2", "Trumpet 1", "Trumpet 2", "Trumpet 3"])
-
-    def test_each_player_gets_theirs_however_the_score_names_it(self):
-        self.assertEqual(self.mine("Trumpet 2"), [("Carol", "Trumpet"), ("March", "Trumpet 2")])
-        self.assertEqual(self.mine("Trombone 2"), [("Carol", "Trombone 2"), ("March", "Trombone 1 & 2")])
-        self.assertEqual(self.mine("Baritone", "Euphonium"), [("Carol", "Euphonium"), ("March", "Baritone")])
-        self.assertEqual(self.mine("Snare Drum"), [("March", "Snare Drum")])
-        self.assertEqual(self.call(MEM, "get", "/my-parts", band=self.band)[1]["without"], 1)
-        self.assertEqual(self.mine(), [])
-
-    def test_the_choice_is_each_persons_own_and_outlasts_a_role_change(self):
-        self.mine("Trumpet 1")
-        self.mine("Snare Drum", who=LIB)
-        mem = db.user_id(MEM["email"])
-        self.call(ALICE, "patch", f"/bands/{self.band}/members/{mem}", {"role": "librarian", "name": "Mo"})
-        self.assertEqual({e: m["parts"] for e, m in self.people().items()},
-                         {"alice@example.com": [], "lib@example.com": ["Snare Drum"], "mem@example.com": ["Trumpet 1"]})
+        self.assertEqual((answer["ask"], answer["options"]), (True, [
+            "Baritone", "Euphonium", "Percussion 1", "Snare Drum", "Trombone 1", "Trombone 2", "Trumpet 1", "Trumpet 2", "Trumpet 3"]))
+        self.assertEqual(self.parts(self.tick("Snare Drum", who=LIB)), [("March", "Snare Drum")])
+        self.assertEqual(self.says("Trombone 1", who=LIB)["mine"], ["Snare Drum"])  # their own choice still counts
+        # as a member they get what the admin said, and not what they once ticked
+        self.call(ALICE, "patch", f"/bands/{self.band}/members/{db.user_id(LIB['email'])}", {"role": "member"})
+        self.assertEqual(self.parts(self.seen(LIB)), [("Carol", "Trombone 1"), ("March", "Trombone 1 & 2")])
 
     def test_it_asks_again_when_a_part_turns_out_to_be_several(self):
         every, self.files = self.files, [f for f in self.files if f["appProperties"]["bpm_job_id"] == self.carol]
-        self.mine("Trumpet", "Euphonium")
-        self.assertEqual(self.call(MEM, "get", "/my-parts", band=self.band)[1]["unclear"], [])
+        self.assertFalse(self.says("Trumpet")["ask"])
+        self.tick("Trumpet", who=LIB)
         self.files = every
-        self.assertEqual(self.call(MEM, "get", "/my-parts", band=self.band)[1]["unclear"], ["Trumpet"])
+        self.assertTrue(self.seen()["ask"])
+        self.assertEqual((self.seen(LIB)["ask"], self.seen(LIB)["unclear"]), (True, ["Trumpet"]))
 
-    def test_a_part_that_has_gone_can_stay_but_not_be_made_up(self):
-        self.mine("Snare Drum")
-        self.files = [f for f in self.files if "Snare" not in f["id"]]
-        self.assertEqual(self.mine("Snare Drum", "Baritone"), [("March", "Baritone")])
-        for parts, code in ((["Full score"], "bad_part"), (["Trumpet"], "bad_part"), ("Tuba", "bad_request"),
+    def test_bad_choices_are_refused(self):
+        self.says("Trumpet")
+        for parts, code in ((["Full score"], "bad_part"), (["Trumpet"], "bad_part"), ("Trumpet 1", "bad_request"),
                             ([1], "bad_request"), ([str(i) for i in range(31)], "too_many_parts")):
             self.assertEqual(self.call(MEM, "put", "/my-parts", {"parts": parts}, band=self.band)[1]["code"], code)
+        many = ",".join(f"Trumpet {i}" for i in range(1, 32))
+        self.assertEqual(self.add("new@example.com", plays=many)[1]["code"], "too_many_parts")
+
+    def test_what_people_type_is_understood(self):
+        for typed, plays in (("Baritone/Euphonium", ["Baritone", "Euphonium"]), ("trumpets", ["Trumpet"]),
+                             ("Trumpet 1, 2", ["Trumpet 1", "Trumpet 2"]), ("2nd Clarinet", ["Clarinet 2"]),
+                             ("Baritone TC", ["Baritone T.C."]), ("F Horn 2", ["Horn in F 2"]),
+                             ("Trombone 1 & 2", ["Trombone 1 & 2"]), ("Flute and Piccolo", ["Flute", "Piccolo"]),
+                             (["Tuba", "Tuba", 3], ["Tuba"]), ("", []), (None, [])):
+            self.assertEqual(my_parts.read_plays(typed), plays, typed)
+        self.assertEqual([my_parts.known(p) for p in ("Trumpet 2", "Drum Set", "Trumpit")], [True, True, False])
+
+    def test_percussion_is_every_percussion_instrument(self):
+        for part in ("Timpani", "Bass Drum & Cymbals", "Drum Set", "Auxiliary Percussion", "Bells"):
+            self.assertTrue(my_parts.is_mine(part, ["Percussion"]), part)
+        self.assertFalse(my_parts.is_mine("Timpani", ["Percussion 1"]))
+        self.assertFalse(my_parts.is_mine("Tuba", ["Percussion"]))
+        self.assertTrue(my_parts.is_mine("Alto Saxophone 1", ["Saxophone"]))
 
     def test_keys_and_clefs_are_told_apart(self):
         names = ("Horn in F 1", "Horn in E♭ 1", "Horn 1", "Baritone T.C.", "Baritone B.C.", "Baritone")
@@ -391,20 +437,20 @@ class BandListTests(BandTestCase):
             data["save"] = "yes"
         return self.call(who, "post", f"/bands/{self.band}/members/csv", data=data, content_type="multipart/form-data")
 
-    LIST = ("Name,Email,Role,Instrument\n"
-            "Ann Lee,Ann@example.com,,Flute\n"
-            "Lib,lib@example.com,Admin,\n"
-            ",mem@example.com,,Tuba\n"
-            "Cy,not-an-address,,\n"
-            "Ann again,ann@example.com,,\n"
-            "Di,di@example.com,Conductor,\n"
-            "Alice,alice@example.com,member,\n"
+    LIST = ("Name,Email,Role,Phone,Instrument,Part\n"
+            "Ann Lee,Ann@example.com,,1,Trumpet,2nd\n"
+            "Lib,lib@example.com,Admin,2,,\n"
+            ",mem@example.com,,,,\n"
+            "Cy,not-an-address,,,,\n"
+            "Ann again,ann@example.com,,,,\n"
+            "Di,di@example.com,Conductor,,,\n"
+            "Alice,alice@example.com,member,,,\n"
             "\n"
-            "Ed,ed@example.com,Librarians,\n")
+            "Ed,ed@example.com,Librarians,,Trumpit,\n")
 
     def test_it_says_what_it_would_do_then_does_it(self):
         code, seen = self.upload(self.LIST)
-        self.assertEqual((code, seen["saved"], seen["ignored"]), (200, False, ["Instrument"]))
+        self.assertEqual((code, seen["saved"], seen["ignored"]), (200, False, ["Phone"]))
         self.assertEqual([(r["line"], r["action"], r["email"], r["role"]) for r in seen["rows"]], [
             (2, "add", "ann@example.com", "member"), (3, "change", "lib@example.com", "admin"),
             (4, "same", "mem@example.com", "member"), (5, "skip", "not-an-address", "member"),
@@ -413,6 +459,8 @@ class BandListTests(BandTestCase):
         notes = {r["line"]: r["note"] for r in seen["rows"]}
         self.assertEqual(notes[6], "Also on line 2.")
         self.assertIn("“Conductor” is not a role", notes[7])
+        self.assertIn("doesn't know “Trumpit”", notes[10])
+        self.assertEqual({r["line"]: r["changes"] for r in seen["rows"] if r["changes"]}, {3: ["role", "name"], 8: ["name"]})
         self.assertIn("Google Drive", notes[8])  # she gets her name, and stays admin
         self.assertEqual(set(self.people()), {"alice@example.com", "lib@example.com", "mem@example.com"})
 
@@ -421,8 +469,17 @@ class BandListTests(BandTestCase):
             "alice@example.com": ("Alice", "admin"), "ann@example.com": ("Ann Lee", "member"),
             "ed@example.com": ("Ed", "librarian"), "lib@example.com": ("Lib", "admin"), "mem@example.com": ("", "member")})
         self.assertEqual(self.call({"sub": "google-oauth2|ann", "email": "ann@example.com"}, "get", "/bands")[1][0]["role"], "member")
+        self.assertEqual({e: m["plays"] for e, m in self.people().items() if m["plays"]},
+                         {"ann@example.com": ["Trumpet 2"], "ed@example.com": ["Trumpit"]})
         again = self.upload(self.LIST)[1]["rows"]
         self.assertEqual({r["action"] for r in again}, {"same", "skip"})
+
+    def test_a_later_list_changes_what_someone_plays_only_if_it_says(self):
+        self.upload("Email,Instrument\nmem@example.com,Baritone/Euphonium\n", save=True)
+        self.assertEqual(self.upload("Email,Instrument\nmem@example.com,\n")[1]["rows"][0]["action"], "same")
+        row = self.upload("Email,Instrument\nmem@example.com,Tuba\n", save=True)[1]["rows"][0]
+        self.assertEqual((row["action"], row["changes"]), ("change", ["plays"]))
+        self.assertEqual(self.people()["mem@example.com"]["plays"], ["Tuba"])
 
     def test_only_admins_upload_one(self):
         for who in (LIB, MEM, BOB):

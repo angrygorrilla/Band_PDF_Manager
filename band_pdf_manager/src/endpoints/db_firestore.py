@@ -443,15 +443,15 @@ def has_records(auth0_sub):
 
 
 def _member(snap):
-    return {"parts": [], **snap.to_dict()} if snap.exists else None
+    return {"plays": [], "ticked": [], **snap.to_dict()} if snap.exists else None
 
 
 def get_band_member(band_id, user_id):
     return _member(_member_ref(band_id, user_id).get())
 
 
-def set_member_parts(band_id, user_id, parts):
-    _member_ref(band_id, user_id).update({"parts": parts})
+def set_ticked_parts(band_id, user_id, parts):
+    _member_ref(band_id, user_id).update({"ticked": parts})
 
 
 def list_band_members(band_id):
@@ -469,9 +469,9 @@ def save_band_members(band_id, people, added_by):
             if user.path not in there:
                 transaction.set(user, _user_values(p["email"], db.MEMBER_ROLE, added_by))
             if member.path in there:
-                transaction.update(member, {"name": p["name"], "role": p["role"]})
+                transaction.update(member, {"name": p["name"], "role": p["role"], "plays": p["plays"]})
             else:
-                transaction.set(member, db._new_member(band_id, p["email"], p["name"], p["role"], added_by))
+                transaction.set(member, db._new_member(band_id, p["email"], p["name"], p["role"], added_by, p["plays"]))
 
     # a transaction holds up to 500 writes. Saving the same people again is safe, if one of several fails
     for start in range(0, len(people), 200):

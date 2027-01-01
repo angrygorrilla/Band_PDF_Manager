@@ -8,10 +8,10 @@ const api = vi.hoisted(() => ({ json: vi.fn() }));
 vi.mock("../useApi", () => ({ useApi: () => api }));
 
 const band = { id: "b1", name: "Town band", role: "admin", permissions: [], drive: { yours: true, email: "ann@example.com" } };
-const member = (email, role, more) => ({ id: `id-${email}`, email, name: "", role, is_you: false, fixed: null, parts: [], ...more });
+const member = (email, role, more) => ({ id: `id-${email}`, email, name: "", role, is_you: false, fixed: null, plays: [], ticked: [], ...more });
 const roles = [{ name: "admin", description: "Everything" }, { name: "librarian", description: "Scores" },
   { name: "member", description: "Look" }];
-const row = (line, action, email, more) => ({ line, action, email, name: "", role: "member", was: null, note: null, ...more });
+const row = (line, action, email, more) => ({ line, action, email, name: "", role: "member", was: null, note: null, plays: [], changes: [], ...more });
 let listed;
 let answer;
 const onRenamed = vi.fn();
@@ -26,13 +26,13 @@ const upload = async () => {
 describe("Band", () => {
   beforeEach(() => {
     listed = [member("ann@example.com", "admin", { name: "Ann Lee", is_you: true, fixed: "The scores are in Ann's Drive." }),
-      member("bob@example.com", "member", { parts: ["Trumpet 1", "Cornet"] })];
+      member("bob@example.com", "member", { plays: ["Trumpet"], ticked: ["Trumpet 1"] })];
     answer = { rows: [], ignored: [], saved: false };
     api.json.mockReset().mockImplementation(async (path, { method, body } = {}) => {
       if (path.endsWith("/csv")) return { ...answer, saved: body.get("save") === "yes" };
       if (!method) return { members: listed, roles };
       if (method === "POST") return member(body.email, body.role, { name: body.name });
-      if (method === "PATCH") return path === "/bands/b1" ? { ...band, name: body.name } : member("bob@example.com", body.role);
+      if (method === "PATCH") return path === "/bands/b1" ? { ...band, name: body.name } : member("bob@example.com", body.role ?? "member", { plays: body.plays ? [body.plays] : [] });
       return { deleted: true };
     });
   });
@@ -44,7 +44,7 @@ describe("Band", () => {
     expect(screen.getByLabelText("Role of ann@example.com").disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "Remove ann@example.com" })).toBeNull();
     expect(screen.getByText("2 in the band")).toBeTruthy();
-    expect(screen.getByText("Plays Trumpet 1, Cornet")).toBeTruthy();
+    expect(screen.getByText(/Plays Trumpet · ticked Trumpet 1/)).toBeTruthy();
   });
 
   it("adds, changes and removes people", async () => {
@@ -55,13 +55,26 @@ describe("Band", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect((await screen.findByRole("status")).textContent).toMatch(/al@example.com is in the band/);
     expect(api.json).toHaveBeenCalledWith("/bands/b1/members",
-      { method: "POST", body: { email: "al@example.com", name: "Al", role: "librarian" } });
+      { method: "POST", body: { email: "al@example.com", name: "Al", role: "librarian", plays: "" } });
     expect(emails()).toEqual(["al@example.com", "ann@example.com", "bob@example.com"]);
     fireEvent.change(screen.getByLabelText("Role of bob@example.com"), { target: { value: "librarian" } });
     await vi.waitFor(() => expect(screen.getByLabelText("Role of bob@example.com").value).toBe("librarian"));
     fireEvent.click(screen.getByRole("button", { name: "Remove bob@example.com" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await vi.waitFor(() => expect(emails()).toEqual(["al@example.com", "ann@example.com"]));
+  });
+
+  it("says what someone plays, and warns about a member with nothing", async () => {
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Change what bob@example.com plays" }));
+    fireEvent.change(screen.getByLabelText("What bob@example.com plays"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/No instrument, so they see no parts/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change what bob@example.com plays" }));
+    fireEvent.change(screen.getByLabelText("What bob@example.com plays"), { target: { value: "Tuba" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/Plays Tuba/)).toBeTruthy();
+    expect(api.json).toHaveBeenCalledWith("/bands/b1/members/id-bob@example.com", { method: "PATCH", body: { plays: "Tuba" } });
   });
 
   it("renames the band", async () => {
@@ -74,16 +87,17 @@ describe("Band", () => {
 
   it("shows what a band list would do, and saves it only when told to", async () => {
     answer.ignored = ["Instrument"];
-    answer.rows = [row(2, "add", "cy@example.com", { name: "Cy" }), row(3, "same", "bob@example.com", { was: "member" }),
-      row(4, "change", "di@example.com", { role: "admin", was: "librarian" }), row(5, "skip", "nope", { note: "Not an email address." })];
+    answer.rows = [row(2, "add", "cy@example.com", { name: "Cy", plays: ["Tuba"] }), row(3, "same", "bob@example.com", { was: "member" }),
+      row(4, "change", "di@example.com", { role: "admin", was: "librarian", plays: ["Flute"], changes: ["role", "plays"] }), row(5, "skip", "nope", { note: "Not an email address." })];
     show();
     await upload();
     const save = await screen.findByRole("button", { name: "Save 2 people" });
     expect(screen.getByText(/1 to add, 1 to change, 1 already up to date, 1 left out/).textContent).toMatch(/Columns not used: Instrument/);
+    expect(screen.getByText(/1 person has no instrument, so that member will see no parts/)).toBeTruthy();
     expect(screen.getByText(/1 person will be able to change everything in the band: di@example.com/)).toBeTruthy();
     const rows = within(screen.getByRole("region", { name: "Upload a band list" })).getAllByRole("row").slice(1);
     expect(rows.map((r) => within(r).getAllByRole("cell")[2].textContent))
-      .toEqual(["Left outNot an email address.", "Add as member", "Change from librarian to admin", "No change"]);
+      .toEqual(["Left outNot an email address.", "Add as member, plays Tuba", "Change: from librarian to admin, now plays Flute", "No change"]);
     expect(api.json.mock.calls.filter(([, o]) => o?.body?.get?.("save"))).toHaveLength(0);
 
     listed = [...listed, member("cy@example.com", "member")];

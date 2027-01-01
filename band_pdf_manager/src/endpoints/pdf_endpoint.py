@@ -583,31 +583,39 @@ def list_files():
     return jsonify(scores)
 
 
-def my_parts_json(mine, scores):
-    options = my_parts.choices([f for _, _, parts in scores for f in parts])
+def my_parts_json(ticked, scores):
+    """What GET and PUT /my-parts answer."""
+    files = [f for _, _, parts in scores for f in parts]
+    who = my_parts.for_person(files, g.member["plays"], ticked, VIEW_PARTS in g.band_permissions)
     found = [{"id": f["id"], "job_id": job["id"], "title": score_title(job["filename"]), "part": concerts.file_part(f)}
-             for job, _, parts in scores for f in parts if my_parts.is_mine(concerts.file_part(f), mine)]
-    return {"mine": mine, "options": options, "unclear": my_parts.unclear(mine, options), "parts": found,
+             for job, _, parts in scores for f in parts
+             if not who["ask"] and may_open_part(f) and my_parts.is_mine(concerts.file_part(f), who["mine"])]
+    return {**who, "said": g.member["plays"], "parts": found, "scores": len(scores),
             # how many scores have nothing for them, so that one they expected isn't missed without a word
             "without": len(scores) - len({f["job_id"] for f in found})}
 
 
-#the parts the caller plays, all the parts there are to choose from, and theirs in every score
+#whether the caller may open this part: any, or only what the band's admins say they play
+def may_open_part(f):
+    return VIEW_PARTS in g.band_permissions or my_parts.is_mine(concerts.file_part(f), g.member["plays"])
+
+
+#the caller's part of every score, and the parts to tick from if what they play means several
 @app.route("/my-parts", methods=["GET"])
 @requires_band(VIEW_OWN_PARTS)
 def get_my_parts():
     files, problem = with_band_drive(drive_client.list_job_files)
-    return problem or jsonify(my_parts_json(g.member["parts"], saved_scores(files)))
+    return problem or jsonify(my_parts_json(g.member["ticked"], saved_scores(files)))
 
 
-#say which parts the caller plays. Body: {"parts": [name, ...]}, from the choices GET gives
+#say which of those parts are the caller's. Body: {"parts": [name, ...]}, from the options GET gives
 @app.route("/my-parts", methods=["PUT"])
 @requires_band(VIEW_OWN_PARTS)
-def choose_my_parts():
+def tick_my_parts():
     body = request.get_json(silent=True)
     chosen = body.get("parts") if isinstance(body, dict) else None
     if not isinstance(chosen, list) or not all(isinstance(p, str) for p in chosen):
-        return jsonify({"code": "bad_request", "description": "Say which parts you play."}), 400
+        return jsonify({"code": "bad_request", "description": "Say which parts are yours."}), 400
     chosen = list(dict.fromkeys(chosen))
     if len(chosen) > my_parts.MAX_PARTS:
         return jsonify({"code": "too_many_parts", "description": f"You can choose up to {my_parts.MAX_PARTS} parts."}), 400
@@ -616,16 +624,15 @@ def choose_my_parts():
         return problem
     scores = saved_scores(files)
     # one they have already stays, even if the last score with it has gone
-    known = {*my_parts.choices([f for _, _, parts in scores for f in parts]), *g.member["parts"]}
-    if not known.issuperset(chosen):
-        return jsonify({"code": "bad_part", "description": "One of these parts isn't in the band's scores any more. "
+    if not {*my_parts_json([], scores)["options"], *g.member["ticked"]}.issuperset(chosen):
+        return jsonify({"code": "bad_part", "description": "One of these isn't one of your parts any more. "
                                                            "Reload the page and choose again."}), 400
-    db.set_member_parts(g.band["id"], g.member["user_id"], chosen)
+    db.set_ticked_parts(g.band["id"], g.member["user_id"], chosen)
     return jsonify(my_parts_json(chosen, scores))
 
 
 #the full score or a part, as a PDF, fetched from the band's Drive for someone who can't open it there. Those who may
-#not see every part get only the ones they play
+#not see every part get only what the band's admins say they play
 @app.route("/scores/<string:job_id>/files/<string:file_id>", methods=["GET"])
 @requires_band(VIEW_OWN_PARTS)
 def get_score_file(job_id, file_id):
@@ -639,8 +646,7 @@ def get_score_file(job_id, file_id):
         if tags.get("bpm_job_id") != job_id or tags.get("bpm_kind") not in ("score", "part") \
                 or file.get("mimeType") != drive_client.PDF_MIME:
             return None
-        if VIEW_PARTS not in g.band_permissions and not (
-                tags["bpm_kind"] == "part" and my_parts.is_mine(concerts.file_part(file), g.member["parts"])):
+        if VIEW_PARTS not in g.band_permissions and not (tags["bpm_kind"] == "part" and may_open_part(file)):
             return None  # as if it weren't there
         pieces = drive_client.read_pieces(service, file_id)
         # the first one now, so that a failure to open it can still be reported

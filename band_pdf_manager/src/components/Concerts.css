@@ -1,12 +1,19 @@
 /* The Concerts tab, the tabs themselves, and "Add to a concert" under each score. Colours come from App.css. */
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin-bottom: 1rem;
 }
 
 .tabs button {
   background: none;
+}
+
+@media (max-width: 480px) {
+  .tabs button {
+    padding: 0.6em 0.8em;
+  }
 }
 
 .tabs button[aria-current="page"] {

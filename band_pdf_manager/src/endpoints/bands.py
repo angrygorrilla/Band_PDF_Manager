@@ -13,6 +13,7 @@ from flask import Blueprint, g, jsonify, request
 
 import band_csv
 import db
+import my_parts
 import splits
 from auth import (MANAGE_MEMBERS, USE_APP, ensure_first_band, requires_auth, requires_band, requires_permission)
 from concerts import EMAIL
@@ -100,7 +101,7 @@ def _fixed(email):
 
 
 def _member_json(member):
-    return {"id": member["user_id"], **{k: member[k] for k in ("email", "name", "role", "parts", "added_by", "added_at")},
+    return {"id": member["user_id"], **{k: member[k] for k in ("email", "name", "role", "plays", "ticked", "added_by", "added_at")},
             "is_you": member["user_id"] == db.user_id(g.current_user), "fixed": _fixed(member["email"])}
 
 
@@ -119,7 +120,15 @@ def _person_name(value):
     return " ".join(value.split())[:band_csv.MAX_NAME] if isinstance(value, str) else ""
 
 
-#add one person. Body: {email, name, role}
+def _plays(value):
+    """(what someone plays, error). value: a list of parts, or text like "Baritone/Euphonium"."""
+    plays = my_parts.read_plays(value)
+    if len(plays) > my_parts.MAX_PARTS:
+        return None, _error("too_many_parts", f"One person can play up to {my_parts.MAX_PARTS} parts.")
+    return plays, None
+
+
+#add one person. Body: {email, name, role, plays}
 @bands_bp.route("/bands/<string:band_id>/members", methods=["POST"])
 @requires_band(MANAGE_MEMBERS)
 def add_member(band_id):
@@ -134,8 +143,11 @@ def add_member(band_id):
         return _error("already_added", f"{email} is in this band already.", 409)
     if len(members) >= MAX_MEMBERS:
         return _error("too_many_members", f"A band can have up to {MAX_MEMBERS} people.", 409)
-    db.save_band_members(band_id, [{"email": email, "name": _person_name(body.get("name")), "role": body["role"]}],
-                         g.current_user)
+    plays, error = _plays(body.get("plays"))
+    if error:
+        return error
+    db.save_band_members(band_id, [{"email": email, "name": _person_name(body.get("name")), "role": body["role"],
+                                    "plays": plays}], g.current_user)
     member = db.get_band_member(band_id, db.user_id(email))
     log.info("band %s: %s added as %s", band_id, member["user_id"], member["role"])
     return jsonify(_member_json(member)), 201
@@ -145,7 +157,7 @@ def _not_a_member():
     return _error("not_found", "This person isn't in the band any more.", 404)
 
 
-#change a member's name or role. Body: any of {name, role}
+#change a member. Body: any of {name, role, plays}
 @bands_bp.route("/bands/<string:band_id>/members/<string:id>", methods=["PATCH"])
 @requires_band(MANAGE_MEMBERS)
 def change_member(band_id, id):
@@ -158,8 +170,12 @@ def change_member(band_id, id):
     if role != member["role"] and _fixed(member["email"]):
         return _error("fixed_role", _fixed(member["email"]), 409)
     name = _person_name(body["name"]) if "name" in body else member["name"]
-    db.save_band_members(band_id, [{"email": member["email"], "name": name, "role": role}], g.current_user)
-    return jsonify(_member_json({**member, "name": name, "role": role}))
+    plays, error = _plays(body["plays"]) if "plays" in body else (member["plays"], None)
+    if error:
+        return error
+    changed = {"name": name, "role": role, "plays": plays}
+    db.save_band_members(band_id, [{"email": member["email"], **changed}], g.current_user)
+    return jsonify(_member_json({**member, **changed}))
 
 
 @bands_bp.route("/bands/<string:band_id>/members/<string:id>", methods=["DELETE"])
@@ -175,25 +191,35 @@ def remove_member(band_id, id):
     return jsonify({"deleted": True})
 
 
+def _unknown_note(names):
+    if not names:
+        return None
+    return f"The app doesn't know {' or '.join(f'“{n}”' for n in names)}, so they only get parts with exactly that name."
+
+
 def _compare(rows, members):
     """What the band list would do to each row's person: "add", "change", "same", or "skip" with a note of why.
-    Nothing the file leaves out is changed: a blank name or role keeps the one there is, and nobody is removed."""
+    Nothing the file leaves out is changed: a blank keeps what there is, and nobody is removed."""
     there = {m["email"]: m for m in members}
     result = []
     for row in rows:
         member = there.get(row["email"])
         answer = {"line": row["line"], "email": row["email"], "was": member and member["role"], "note": row["problem"],
                   "name": row["name"] or (member["name"] if member else ""),
-                  "role": row["role"] or (member["role"] if member else db.BAND_MEMBER)}
+                  "role": row["role"] or (member["role"] if member else db.BAND_MEMBER),
+                  "plays": row["plays"] or (member["plays"] if member else []), "changes": []}
+        unknown = [p for p in row["plays"] if not my_parts.known(p)]
         if row["problem"]:
             action = "skip"
         elif member is None:
             action = "add"
+            answer["note"] = _unknown_note(unknown)
         else:
+            answer["note"] = _unknown_note(unknown)
             if answer["role"] != member["role"] and _fixed(member["email"]):
                 answer.update(role=member["role"], note=_fixed(member["email"]))
-            same = (answer["name"], answer["role"]) == (member["name"], member["role"])
-            action = "same" if same else "change"
+            answer["changes"] = [what for what in ("role", "name", "plays") if answer[what] != member[what]]
+            action = "change" if answer["changes"] else "same"
         result.append({**answer, "action": action})
     return result
 

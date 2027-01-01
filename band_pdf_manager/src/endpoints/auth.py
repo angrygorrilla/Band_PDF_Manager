@@ -33,7 +33,7 @@ TRIAGE_REPORTS = "triage_reports"  # see and work through everyone's bug reports
 MANAGE_USERS = "manage_users"  # add and remove people, and change their roles
 
 # What someone may do in a band. Their role in that band says which (db.py: band_members, band_roles)
-VIEW_OWN_PARTS = "view_own_parts"  # open and download the parts they play (my_parts.py)
+VIEW_OWN_PARTS = "view_own_parts"  # open and download the parts the admins say they play (my_parts.py)
 VIEW_PARTS = "view_parts"  # see every score, and open the full score and every part
 MANAGE_SCORES = "manage_scores"  # upload, check, change and remove scores
 MANAGE_CONCERTS = "manage_concerts"  # sections and concerts, which share music with players

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useBand } from "../band";
+import { may, useBand } from "../band";
 import { fileName, getAll, joinPdfs, saveAs } from "../printSet";
 import { compareParts } from "../scoreOrder";
 import { useApi } from "../useApi";
@@ -9,11 +9,13 @@ import "./MyParts.css";
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const list = (names) => names.join(", ");
 
-// Asks which parts someone plays, from all the parts in the band's scores. found: what /my-parts gave.
+// Asks which parts are someone's own: for a member, out of those that what they play can mean ("Trumpet": 1, 2 or 3);
+// for a librarian or admin, out of all the band's parts. found: what /my-parts gave.
 // onSave(parts) saves the choice; onCancel is missing the first time, when there is nothing to go back to.
 const ChooseParts = ({ found, onSave, onCancel }) => {
+  const any = may(useBand(), "view_parts") ? "Tick every part you play." : null;
   // what they had stays ticked, except a name that now means several parts
-  const had = found.mine.filter((p) => !found.unclear.includes(p));
+  const had = found.ask && !found.unclear.length ? [] : found.mine.filter((p) => !found.unclear.includes(p));
   const [ticked, setTicked] = useState(had);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -34,12 +36,12 @@ const ChooseParts = ({ found, onSave, onCancel }) => {
   return (
     <form className="card choose-parts" onSubmit={save}>
       <fieldset>
-        <legend>Which parts do you play?</legend>
+        <legend>Which parts are yours?</legend>
         {found.unclear.length > 0 && (
           <p role="status">The band now has more than one part for {list(found.unclear)}. Tick the ones that are yours.</p>
         )}
         <p className="hint">
-          Tick every part you play. For more than one, such as Baritone and Euphonium or several percussion parts, tick them all.
+          {any ?? `You play ${list(found.said)}, and the band has more than one part for that. Tick all of yours.`}
         </p>
         <div className="checks">
           {options.map((part) => (
@@ -65,7 +67,7 @@ const ChooseParts = ({ found, onSave, onCancel }) => {
 const MyParts = () => {
   const api = useApi();
   const band = useBand();
-  const [found, setFound] = useState(null); // what the server gave: {mine, options, unclear, parts, without}
+  const [found, setFound] = useState(null); // what the server gave: {said, options, mine, ask, unclear, parts, scores, without}
   const [choosing, setChoosing] = useState(false);
   const [left, setLeft] = useState([]); // ids of the parts unticked, to leave out of the one PDF
   const [newSheet, setNewSheet] = useState(false);
@@ -122,10 +124,18 @@ const MyParts = () => {
     setChoosing(false);
   };
 
-  if (found.options.length === 0 && found.mine.length === 0) {
-    return <p className="hint">The band has no parts yet. Once a librarian adds a score, you can find yours here.</p>;
+  if (found.scores === 0) {
+    return <p className="hint">The band has no scores yet. Once a librarian adds one, you can find your part here.</p>;
   }
-  if (choosing || found.mine.length === 0 || found.unclear.length > 0) {
+  if (!found.said.length && !may(band, "view_parts")) {
+    return (
+      <section className="card">
+        <h2>Nobody has said what you play yet</h2>
+        <p>Ask one of the band&apos;s admins to set it on their Band tab. Your parts will then be here.</p>
+      </section>
+    );
+  }
+  if (choosing || found.ask) {
     return <ChooseParts found={found} onSave={choose} onCancel={choosing ? () => setChoosing(false) : undefined} />;
   }
   return (
@@ -133,7 +143,9 @@ const MyParts = () => {
       <h2 id="my-parts-title">My parts</h2>
       <p>
         You play <strong>{list(found.mine)}</strong>{" "}
-        <button type="button" className="small" disabled={!!working} onClick={() => setChoosing(true)}>Change</button>
+        {found.options.length > 0 && (
+          <button type="button" className="small" disabled={!!working} onClick={() => setChoosing(true)}>Change</button>
+        )}
       </p>
       {found.parts.length === 0 ? <p className="hint">None of the band&apos;s scores has a part for you yet.</p> : (
         <>

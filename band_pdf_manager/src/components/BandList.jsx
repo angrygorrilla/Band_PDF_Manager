@@ -3,11 +3,15 @@ import { useApi } from "../useApi";
 
 const people = (n) => `${n} ${n === 1 ? "person" : "people"}`;
 const TEMPLATE = `data:text/csv;charset=utf-8,${encodeURIComponent(
-  "Name,Email,Role\r\nAnn Lee,ann@example.com,member\r\nBob Cole,bob@example.com,librarian\r\n")}`;
+  "Name,Email,Instrument,Role\r\nAnn Lee,ann@example.com,Trumpet 2,member\r\nBob Cole,bob@example.com,Baritone/Euphonium,librarian\r\n")}`;
 
+const playing = (row) => (row.plays.length ? `plays ${row.plays.join(", ")}` : "no instrument");
+const CHANGED = {
+  role: (row) => `from ${row.was} to ${row.role}`, name: () => "name", plays: (row) => `now ${playing(row)}`,
+};
 const WHAT = {
-  add: (row) => `Add as ${row.role}`,
-  change: (row) => (row.was !== row.role ? `Change from ${row.was} to ${row.role}` : "Change name"),
+  add: (row) => `Add as ${row.role}, ${playing(row)}`,
+  change: (row) => `Change: ${row.changes.map((what) => CHANGED[what](row)).join(", ")}`,
   same: () => "No change",
   skip: () => "Left out",
 };
@@ -62,16 +66,18 @@ const BandList = ({ bandId, onSaved }) => {
     onSaved();
   };
 
-  const rows = found && [...found.rows].sort((a, b) => ORDER.indexOf(a.action) - ORDER.indexOf(b.action) || a.line - b.line);
+  const rows = found && [...found.rows].sort((a, b) => ORDER.indexOf(a.action) - ORDER.indexOf(b.action)
+    || !!b.note - !!a.note || a.line - b.line);
   const changes = found ? count(found.rows, "add") + count(found.rows, "change") : 0;
+  const silent = found ? found.rows.filter((r) => r.action !== "skip" && r.role === "member" && !r.plays.length).length : 0;
   const admins = found ? found.rows.filter((r) => r.role === "admin" && (r.action === "add" || (r.action === "change" && r.was !== "admin"))) : [];
 
   return (
     <section className="band-list" aria-labelledby="band-list-title">
       <h3 id="band-list-title">Upload a band list</h3>
       <p className="hint">
-        A CSV file, which Excel and Google Sheets can save, with a column called Email. Name and Role columns are used too;
-        a role is member, librarian or admin, and blank means member.{" "}
+        A CSV file, which Excel and Google Sheets can save, with a column called Email. Name, Instrument, Part and Role
+        columns are used too. A role is member, librarian or admin, and blank means member.{" "}
         <a href={TEMPLATE} download="band-list.csv">Download an example</a>
       </p>
       <input type="file" accept=".csv,text/csv" aria-label="Choose a band list, as a CSV file"
@@ -93,6 +99,9 @@ const BandList = ({ bandId, onSaved }) => {
             <p className="problem">
               {people(admins.length)} will be able to change everything in the band: {admins.map((r) => r.name || r.email).join(", ")}.
             </p>
+          )}
+          {silent > 0 && (
+            <p className="problem">{people(silent)} {silent === 1 ? "has" : "have"} no instrument, so {silent === 1 ? "that member" : "those members"} will see no parts.</p>
           )}
           <div className="row">
             <button type="button" className="primary" disabled={busy || !changes} onClick={save}>

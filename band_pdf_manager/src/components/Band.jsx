@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useApi } from "../useApi";
 import { useBand } from "../band";
+import { INSTRUMENT_NAMES } from "../folderMatch";
 import BandList from "./BandList";
 import Confirm from "./Confirm";
 import "./Admin.css";
@@ -8,9 +9,38 @@ import "./Users.css";
 import "./Band.css";
 
 const label = (role) => role.charAt(0).toUpperCase() + role.slice(1);
+const NOBODY = { email: "", name: "", role: "member", plays: "" };
 const byEmail = (a, b) => a.email.localeCompare(b.email);
 // most people are members, so that comes first
 const RoleOptions = ({ roles }) => [...roles].reverse().map((r) => <option key={r.name} value={r.name}>{label(r.name)}</option>);
+
+// What a person plays, and a box to change it. onSave(text) returns a promise of whether it was saved.
+const Plays = ({ member, onSave }) => {
+  const [text, setText] = useState(null); // while it is being changed
+  const save = async (event) => {
+    event.preventDefault();
+    if (await onSave(text)) setText(null);
+  };
+  if (text !== null) {
+    return (
+      <form className="row plays" onSubmit={save}>
+        <input autoFocus aria-label={`What ${member.email} plays`} list="instruments" placeholder="Trumpet" maxLength={300}
+               value={text} onChange={(e) => setText(e.target.value)} />
+        <button type="submit" className="primary">Save</button>
+        <button type="button" onClick={() => setText(null)}>Cancel</button>
+      </form>
+    );
+  }
+  const ticked = member.ticked.filter((p) => !member.plays.includes(p));
+  return (
+    <span className={member.plays.length || member.role !== "member" ? "plays hint" : "plays problem"}>
+      {member.plays.length ? `Plays ${member.plays.join(", ")}` : member.role === "member" ? "No instrument, so they see no parts" : "No instrument"}
+      {ticked.length > 0 && ` · ticked ${ticked.join(", ")}`}{" "}
+      <button type="button" className="link" aria-label={`Change what ${member.email} plays`}
+              onClick={() => setText(member.plays.join(", "))}>{member.plays.length ? "Change" : "Set"}</button>
+    </span>
+  );
+};
 
 // The Band tab, for the band's admins: its name, who is in it and what they may do. onRenamed gets the band with its
 // new name.
@@ -21,7 +51,7 @@ const Band = ({ onRenamed }) => {
   const [members, setMembers] = useState(null);
   const [roles, setRoles] = useState([]);
   const [bandName, setBandName] = useState(null); // while it is being changed
-  const [person, setPerson] = useState({ email: "", name: "", role: "member" });
+  const [person, setPerson] = useState(NOBODY);
   const [adding, setAdding] = useState(false);
   const [added, setAdded] = useState(null); // the address just added
   const [error, setError] = useState(null);
@@ -43,8 +73,10 @@ const Band = ({ onRenamed }) => {
     setError(null);
     try {
       await action();
+      return true;
     } catch (e) {
       setError(what + e.message);
+      return false;
     }
   };
   const rename = (event) => {
@@ -62,14 +94,14 @@ const Band = ({ onRenamed }) => {
       const member = await api.json(`${path}/members`, { method: "POST", body: person });
       setMembers((prev) => [...prev, member].sort(byEmail));
       setAdded(member.email);
-      setPerson({ email: "", name: "", role: "member" });
+      setPerson(NOBODY);
     });
     setAdding(false);
   };
-  const changeRole = (member, role) => attempt(async () => {
-    const updated = await api.json(`${path}/members/${member.id}`, { method: "PATCH", body: { role } });
+  const change = (member, body, what) => attempt(async () => {
+    const updated = await api.json(`${path}/members/${member.id}`, { method: "PATCH", body });
     setMembers((prev) => prev.map((m) => (m.id === member.id ? updated : m)));
-  }, "The role wasn't changed: ");
+  }, `The ${what} wasn't changed: `);
   const remove = (member) => attempt(async () => {
     setAdded(null);
     await api.json(`${path}/members/${member.id}`, { method: "DELETE" });
@@ -114,11 +146,21 @@ const Band = ({ onRenamed }) => {
               <input maxLength={80} autoComplete="off" placeholder="Optional" value={person.name} onChange={typed("name")} />
             </label>
             <label>
+              Plays
+              <input maxLength={300} autoComplete="off" list="instruments" placeholder="Trumpet" value={person.plays}
+                     onChange={typed("plays")} />
+            </label>
+            <label>
               Role
               <select value={person.role} onChange={typed("role")}><RoleOptions roles={roles} /></select>
             </label>
             <button type="submit" className="primary" disabled={adding}>{adding ? "Adding…" : "Add"}</button>
           </form>
+          <datalist id="instruments">{INSTRUMENT_NAMES.map((i) => <option key={i} value={i} />)}</datalist>
+          <p className="hint">
+            Members see only the parts for what they play. Give an instrument (Trumpet, Percussion) and they tick which
+            parts are theirs, or give the part itself (Trumpet 2). Put a comma between two.
+          </p>
           {added && <p role="status" className="ok">✓ {added} is in the band.</p>}
           <BandList bandId={band.id} onSaved={load} />
           <h3>{members.length} in the band</h3>
@@ -136,11 +178,11 @@ const Band = ({ onRenamed }) => {
                   <td className="person">
                     {member.name || member.email}{member.is_you && " (you)"}
                     {member.name && <span className="hint">{member.email}</span>}
-                    {member.parts.length > 0 && <span className="hint">Plays {member.parts.join(", ")}</span>}
+                    <Plays member={member} onSave={(plays) => change(member, { plays }, "instrument")} />
                   </td>
                   <td>
                     <select aria-label={`Role of ${member.email}`} value={member.role} disabled={!!member.fixed}
-                            title={member.fixed ?? undefined} onChange={(e) => changeRole(member, e.target.value)}>
+                            title={member.fixed ?? undefined} onChange={(e) => change(member, { role: e.target.value }, "role")}>
                       <RoleOptions roles={roles} />
                     </select>
                   </td>

@@ -1,12 +1,13 @@
 """Reads a band list: a CSV file with a row for each person, as saved from Excel, Google Sheets or Google Contacts.
 
-Its first row names the columns. Only the email address is needed; a name and a role are used if they are there, and
-any other column is passed over (and named, so nobody thinks it was saved).
+Its first row names the columns. Only the email address is needed; a name, a role and what they play are used if they are
+there, and any other column is passed over (and named, so nobody thinks it was saved).
 """
 import csv
 import io
 import re
 
+import my_parts
 from concerts import EMAIL
 
 MAX_BYTES = 1024 * 1024
@@ -21,6 +22,8 @@ COLUMNS = {
     "first": {"first", "firstname", "givenname"},
     "last": {"last", "lastname", "surname", "familyname"},
     "role": {"role", "bandrole"},
+    "instrument": {"instrument", "instruments", "plays"},
+    "part": {"part", "parts", "chair", "partname"},
 }
 ROLES = {"member": {"member", "user", "player", "musician"}, "librarian": {"librarian"},
          "admin": {"admin", "administrator"}}
@@ -68,10 +71,18 @@ def _role(text):
     return None, f"“{text[:40]}” is not a role. Use member, librarian or admin."
 
 
-def read(data):
-    """{"rows": [{"line", "email", "name", "role", "problem"}], "ignored": [column, ...]}
+def _plays(instrument, part):
+    """What they play. The part says it best ("Trumpet 2"), but may be only a number, or a clef, to go with the
+    instrument."""
+    if re.fullmatch(r"\d{1,2}(st|nd|rd|th)?|solo|[tb]\.?\s?c\.?", part, re.IGNORECASE) and instrument:
+        part = f"{instrument} {re.sub(r'(?<=[0-9])(st|nd|rd|th)$', '', part, flags=re.IGNORECASE)}"
+    return my_parts.read_plays(part or instrument)
 
-    name and role are None where the file doesn't give one. Raises BandListError."""
+
+def read(data):
+    """{"rows": [{"line", "email", "name", "role", "plays", "problem"}], "ignored": [column, ...]}
+
+    name and role are None, and plays is [], where the file doesn't give one. Raises BandListError."""
     rows = _rows(data)
     if not rows:
         raise BandListError("This file is empty.")
@@ -96,13 +107,17 @@ def read(data):
         email = cell("email").lower()
         name = " ".join((cell("name") or f"{cell('first')} {cell('last')}").split())[:MAX_NAME]
         role, problem = _role(cell("role"))
+        plays = _plays(cell("instrument"), cell("part"))
         if not email:
             problem = "No email address."
         elif len(email) > 254 or not EMAIL.fullmatch(email):
             problem = "Not an email address."
         elif email in lines:
             problem = f"Also on line {lines[email]}."
+        elif len(plays) > my_parts.MAX_PARTS:
+            problem = f"More than {my_parts.MAX_PARTS} parts."
         else:
             lines[email] = line
-        people.append({"line": line, "email": email[:254], "name": name or None, "role": role, "problem": problem})
+        people.append({"line": line, "email": email[:254], "name": name or None, "role": role, "plays": plays,
+                       "problem": problem})
     return {"rows": people, "ignored": ignored}
