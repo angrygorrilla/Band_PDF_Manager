@@ -8,15 +8,18 @@ Members are people who use the app (the users table). Adding someone who doesn't
 their bands allow (db.MEMBER_ROLE). auth.requires_band checks a member's role on every request.
 """
 import logging
+import uuid
 
 from flask import Blueprint, g, jsonify, request
 
 import band_csv
+import band_move
 import band_removal
 import db
 import my_parts
+import google_auth
 import splits
-from auth import (MANAGE_MEMBERS, USE_APP, drive_is_yours, ensure_first_band, requires_auth, requires_band, requires_permission)
+from auth import (MANAGE_MEMBERS, USE_APP, band_frozen, drive_is_yours, ensure_first_band, requires_auth, requires_band, requires_permission)
 from concerts import EMAIL, canonical_instrument
 
 log = logging.getLogger(__name__)
@@ -99,6 +102,8 @@ def delete_band(band_id):
     if not drive_is_yours():
         return _error("not_your_drive", f"Only {g.band['drive_email']} can delete this band, because its scores are in "
                                         "their Google Drive.", 403)
+    if band_frozen(g.band):
+        return _error("band_moving", f"This band is being moved to {g.band['move']['to_email']}'s Google Drive.", 409)
     db.mark_band_deleted(band_id)
     log.info("band %s deleted; its scores go in %d days", band_id, band_removal.KEPT_FOR.days)
     return jsonify(_deleted_json(db.get_band(band_id)))
@@ -128,6 +133,73 @@ def restore_band(band_id):
                                   "trash.", 409)
     log.info("band %s brought back", band_id)
     return jsonify(_band_json({**db.get_band(band_id), "role": db.BAND_ADMIN}, _permissions()))
+
+
+def _move_json(band):
+    move = band["move"]
+    mine = drive_is_yours()
+    return {"band": _band_json({**band, "role": g.band_role}, _permissions()), "move": move and {
+        "status": band["move_status"], "to": move["to_email"], "yours": move["to_sub"] == g.auth0_sub,
+        "done": move.get("done"), "total": move.get("total"), "error": move.get("error"),
+        "can_cancel": band["move_status"] == "error" and not move.get("switching")
+        and (mine or move["to_sub"] == g.auth0_sub)}}
+
+
+#how far moving the band to another Drive has got: move is null if it isn't being moved
+@bands_bp.route("/bands/<string:band_id>/move", methods=["GET"])
+@requires_band(MANAGE_MEMBERS)
+def get_move(band_id):
+    return jsonify(_move_json(g.band))
+
+
+#copy the band's scores to the caller's own Drive in the background, and keep it there from then on (band_move.py).
+#Doing this again after an error carries on
+@bands_bp.route("/bands/<string:band_id>/move", methods=["POST"])
+@requires_band(MANAGE_MEMBERS)
+def start_move(band_id):
+    band, move = g.band, g.band["move"]
+    if drive_is_yours():
+        return _error("already_yours", "This band is in your Google Drive already.", 409)
+    if band["move_status"] in db.BUSY_MOVE or (move and move.get("switching") and move["to_sub"] != g.auth0_sub):
+        return _error("band_moving", f"This band is being moved to {move['to_email']}'s Google Drive.", 409)
+    yours, theirs = db.get_google_account(g.auth0_sub), db.get_google_account(g.owner)
+    if yours is None:
+        return _error("drive_not_connected", "Connect your own Google Drive first.", 409)
+    if theirs is None:
+        return _error("old_drive_not_connected", f"{band['drive_email']}'s Google Drive isn't connected, so the scores "
+                                                 "can't be copied from it. Ask them to log in and connect it.", 409)
+    if band_move.same_drive(yours, theirs):
+        return _error("same_drive", f"You and {band['drive_email']} have connected the same Google Drive. Connect "
+                                    "another one first.", 409)
+    if reason := band_move.busy_reason(g.owner, band_id):
+        return _error("busy", reason, 409)
+    resume = move if move and move["to_sub"] == g.auth0_sub else {"id": uuid.uuid4().hex}
+    started = {**resume, "to_sub": g.auth0_sub, "to_email": g.current_user, "done": None, "total": None, "error": None}
+    if not db.update_band_move(band_id, (None, "error"), "queued", started):
+        return _error("band_moving", "This band is being moved already.", 409)
+    try:
+        band_move.enqueue(band_id)
+    except Exception:
+        log.exception("could not queue moving band %s", band_id)
+        db.update_band_move(band_id, ("queued",), "error", {**started, "error": "Could not start. Try again."})
+        return _error("not_started", "Could not start. Try again.", 502)
+    log.info("band %s: a move to another Drive was started", band_id)
+    return jsonify(_move_json(db.get_band(band_id))), 202
+
+
+#call off a move that failed: what was copied goes to the trash, and the band stays where it is
+@bands_bp.route("/bands/<string:band_id>/move", methods=["DELETE"])
+@requires_band(MANAGE_MEMBERS)
+def cancel_move(band_id):
+    move = g.band["move"]
+    if not (move and _move_json(g.band)["move"]["can_cancel"]) or not db.update_band_move(band_id, ("error",), None, None):
+        return _error("cannot_cancel", "This move can't be called off now.", 409)
+    try:
+        band_move.trash_copies(move)
+    except Exception as e:
+        google_auth.disconnect_if_revoked(e, move["to_sub"])
+        log.exception("band %s: could not trash what had been copied", band_id)
+    return jsonify(_move_json(db.get_band(band_id)))
 
 
 def _fixed(email):

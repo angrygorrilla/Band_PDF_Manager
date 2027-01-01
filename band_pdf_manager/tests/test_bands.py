@@ -121,7 +121,8 @@ class RoleTests(BandTestCase):
         members = [("get", f"/bands/{self.band}/members"), ("post", f"/bands/{self.band}/members"),
                    ("patch", f"/bands/{self.band}/members/x"), ("delete", f"/bands/{self.band}/members/x"),
                    ("post", f"/bands/{self.band}/members/csv"), ("patch", f"/bands/{self.band}"), ("delete", f"/bands/{self.band}"),
-                   ("get", f"/bands/{self.band}/players")]
+                   ("get", f"/bands/{self.band}/players"),
+                   ("get", f"/bands/{self.band}/move"), ("post", f"/bands/{self.band}/move"), ("delete", f"/bands/{self.band}/move")]
         # every route there is must be in one of these lists, or known to be for anyone logged in
         listed = {path.split("?")[0] for _, path in scores + concerts + members}
         self.assertEqual(len(listed), len({self.rule(p) for p in listed}))

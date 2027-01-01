@@ -10,7 +10,7 @@ the ones here. Documents mirror db.py's tables:
 - vision_usage/<"2026-12">
 - bug_reports/<report id>: actions is JSON text, as in SQLite
 - users/<db.user_id(email)>, and roles/<name>, which holds its permissions as a list instead of a second table
-- bands/<band id>, band_roles/<name>, and band_members/<band id>_<user id>
+- bands/<band id> (move is a map), band_roles/<name>, and band_members/<band id>_<user id>
 
 Times are ISO-8601 text in UTC, as in SQLite, so they sort the same way. The queries need two composite
 indexes (firestore.indexes.json): jobs by auth0_sub + created_at, and jobs by status + updated_at. Bug reports
@@ -419,8 +419,9 @@ def create_band(name, drive_sub, drive_email):
 
 
 def _band(snap):
-    # deleting came after the first bands were made
-    return {"id": snap.id, "deleted_at": None, "removal_started_at": None, **snap.to_dict()} if snap.exists else None
+    # deleting and moving came after the first bands were made
+    later = {"deleted_at": None, "removal_started_at": None, "move_status": None, "move": None}
+    return {"id": snap.id, **later, **snap.to_dict()} if snap.exists else None
 
 
 def get_band(band_id):
@@ -477,6 +478,25 @@ def start_band_removal(band_id, cutoff):
 def list_deleted_bands(drive_sub=None):
     query = _col(BANDS).where(filter=FieldFilter("deleted_at", ">", ""))  # not those with null, or without it
     return db._by_name([b for b in map(_band, query.stream()) if drive_sub in (None, b["drive_sub"])])
+
+
+def update_band_move(band_id, from_statuses, status, move):
+    return _if_band(band_id, lambda b: b["move_status"] in from_statuses,
+                    lambda b: {"move_status": status, "move": move and {**move, "updated_at": db._now()}})
+
+
+def busy_band_moves():
+    return [_band(snap) for snap in
+            _col(BANDS).where(filter=FieldFilter("move_status", "in", list(db.BUSY_MOVE))).stream()]
+
+
+def finish_band_move(band_id, drive_sub, drive_email):
+    _col(BANDS).document(band_id).update({"drive_sub": drive_sub, "drive_email": drive_email.strip().lower(),
+                                          "move_status": None, "move": None})
+
+
+def hand_over(table, id, auth0_sub, band_id, **fields):
+    _col(table).document(id).update(db._handed_over(table, auth0_sub, band_id, fields))
 
 
 def delete_band(band_id):

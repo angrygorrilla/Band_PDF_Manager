@@ -14,6 +14,7 @@ from flask_cors import CORS
 from google.auth.exceptions import RefreshError
 from werkzeug.exceptions import RequestEntityTooLarge
 
+import band_move
 import band_removal
 import bands
 import concerts
@@ -45,6 +46,7 @@ READ = "read"  # OCR the score and propose a split, then wait for the librarian
 SAVE = "save"  # split the score as the librarian approved and upload it to Drive
 SCAN = {"scan": True}  # in place of a proposed split: read the pages, whatever bookmarks the score has
 CONCERT = "concert"  # bring a concert's folders in Drive up to date (concerts.py); its id is the concert's
+MOVE = "move"  # copy a band's files to another Drive (band_move.py); its id is the band's
 
 # a job still being worked on after this was stopped part way (a lost task, or a stopped server): it fails
 STUCK_AFTER = timedelta(hours=1)
@@ -75,7 +77,7 @@ app.register_blueprint(bands.bands_bp)
 app.register_blueprint(import_scores.import_bp)
 
 #setup queue for simple multithreading - could eventually be switched to celery
-#items are (READ, SAVE or CONCERT, id)
+#items are (READ, SAVE, CONCERT or MOVE, id)
 data_queue = Queue()
 cleanup_stop = threading.Event()
 
@@ -355,6 +357,9 @@ def run_task(kind, job_id):
     if kind == CONCERT:
         concerts.run_task(job_id)
         return
+    if kind == MOVE:
+        band_move.run_task(job_id)
+        return
     job = db.get_job(job_id)
     if job is None:
         log.warning("job %s vanished before it ran", job_id)
@@ -391,6 +396,7 @@ def enqueue(kind, job_id):
 
 app.register_blueprint(concerts.concerts_bp)
 concerts.enqueue = lambda concert_id: enqueue(CONCERT, concert_id)
+band_move.enqueue = lambda band_id: enqueue(MOVE, band_id)
 
 
 #simple queue for now; each item is (kind, job_id)
@@ -437,6 +443,7 @@ def clean_up_work():
             log.info("job %s: the PDF never arrived", job_id)
 
     concerts.fail_stuck(stuck_cutoff)
+    band_move.fail_stuck(stuck_cutoff)
     band_removal.remove_deleted()
 
     # list the files before asking which jobs need them: an upload creates its job before its files,
@@ -471,6 +478,7 @@ def recover_jobs():
     if failed:
         log.warning("marked %d unfinished job(s) as failed after restart", failed)
     concerts.fail_stuck()
+    band_move.fail_stuck()
     clean_up_work()
 
 
@@ -977,7 +985,7 @@ def run_cloud_task(kind):
     if not task_queue.caller_allowed(request.headers.get("Authorization")):
         return jsonify({"code": "forbidden", "description": "Only Cloud Tasks may run tasks"}), 403
     job_id = (request.get_json(silent=True) or {}).get("job_id")
-    if kind not in (*TASKS, CONCERT) or not isinstance(job_id, str):
+    if kind not in (*TASKS, CONCERT, MOVE) or not isinstance(job_id, str):
         return jsonify({"code": "bad_task", "description": "Unknown task"}), 400
     run_task(kind, job_id)
     return jsonify({"kind": kind, "job_id": job_id})

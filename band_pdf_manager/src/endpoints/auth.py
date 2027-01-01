@@ -187,6 +187,11 @@ def ensure_first_band():
     return band_id
 
 
+def band_frozen(band):
+    """Whether its scores and concerts can't be changed, because it is being moved to another Drive (band_move.py)."""
+    return band["move_status"] in db.BUSY_MOVE or bool((band["move"] or {}).get("switching"))
+
+
 def _forbidden():
     return AuthError({"code": "forbidden", "description": "Your role in this band doesn't allow this."}, 403)
 
@@ -220,6 +225,9 @@ def requires_band(permission):
             enter_band(band_id)
             if permission not in g.band_permissions:
                 raise _forbidden()
+            if permission in (MANAGE_SCORES, MANAGE_CONCERTS) and request.method != "GET" and band_frozen(g.band):
+                raise AuthError({"code": "band_moving", "description": "This band is being moved to another Google Drive. "
+                                 "Its scores and concerts can't be changed until that is finished."}, 409)
             return f(*args, **kwargs)
         return decorated
     return decorator
