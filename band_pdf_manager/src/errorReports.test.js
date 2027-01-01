@@ -89,7 +89,10 @@ describe("errorReports", () => {
     await reportError({ kind: "error", message: "b" });
     stop();
     await reportError({ kind: "error", message: "c" });
+    const noop = () => {}; // with no listener at all, vitest takes the error for a real one
+    window.addEventListener("error", noop);
     uncaught("d");
+    window.removeEventListener("error", noop);
     await settle();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(unhandled).not.toHaveBeenCalled();
