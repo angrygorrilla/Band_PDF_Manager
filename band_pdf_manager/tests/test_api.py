@@ -736,6 +736,15 @@ class ReviewEndpointTests(WorkerTestCase):
         self.assertEqual(body["job"]["title"], "Hands of Mercy")
         self.assertIsNotNone(body["job"]["expires_at"])
 
+    def test_get_split_says_which_pages_are_the_full_score(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        get = lambda: self.client.get(f"/jobs/{job_id}/split", headers=bearer()).get_json()["conductor_pages"]
+        self.assertEqual(get(), [])  # none, as for a score read before this was kept
+        proposal = db.get_job(job_id)["proposed_split"]
+        db.update_job(job_id, "review", proposed_split={**proposal, "conductor_pages": [1]})
+        self.assertEqual(get(), [1])
+
     def test_get_split_before_review_is_409(self):
         job_id = self.make_job()
         resp = self.client.get(f"/jobs/{job_id}/split", headers=bearer())

@@ -590,6 +590,7 @@ def get_split(job_id):
                            "source": proposal.get("source", "scan"), "listed": proposal.get("listed"),
                            "flat": bool(saved and (saved["final_split"] or {}).get("flat"))},
         "ocr_text_per_page": proposal["ocr_text_per_page"],
+        "conductor_pages": proposal.get("conductor_pages", []),
     })
 
 

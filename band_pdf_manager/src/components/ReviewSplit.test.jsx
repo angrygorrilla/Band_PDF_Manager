@@ -131,6 +131,15 @@ describe("ReviewSplit", () => {
     ]);
   });
 
+  it("calls a new part Conductor at a page the scan read as a full score", async () => {
+    api.json.mockImplementation(async () => ({ ...structuredClone(SPLIT), conductor_pages: [6] }));
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Start a new part here" })[2]); // page 6
+    expect(screen.getByLabelText("Name of part 4").value).toBe("Conductor");
+    expect(screen.getByLabelText("Name of part 3").value).toBe("Trumpet"); // not numbered: it is the only trumpet part
+  });
+
   it("splits a part in two from its card", async () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });
