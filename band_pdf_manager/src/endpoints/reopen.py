@@ -49,6 +49,7 @@ def saved_split(saved, pdf_path):
         "ocr_text_per_page": text if len(text) == count else [[] for _ in range(count)],
         "source": "saved",
         "listed": scan.get("listed"),
+        "conductor_pages": scan.get("conductor_pages", []) if len(text) == count else [],
     }
 
 

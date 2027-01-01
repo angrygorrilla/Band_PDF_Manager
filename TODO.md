@@ -4,11 +4,9 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
 
 ## Reading scores
 
-- [ ] **Pages naming many instruments are probably the conductor score.**
-  - Today `is_conductor_page` (`band_pdf_manager/src/endpoints/pdf_page_titles.py`) only catches the word "Conductor", "Full Score" or "Condensed Score", or 4 or more *abbreviated* staff labels ("Fl.", "Cl. 1-2", "Tpt. 1-2").
-  - A full-score page with staff labels written out in full ("Flute", "Clarinet 1", "Trumpet") names many instruments, so it isn't taken for anyone's part. But it isn't proposed as Conductor either: it carries on the part before it.
-  - Fix: count the distinct instruments a page names, as `text_to_instrument` finds them, together with the abbreviations. When there are several (try the same 4 as `STAFF_LABELS_FOR_A_SCORE`), propose the page as Conductor.
-  - Keep the review screen's guess in step (`splitModel.js`), and test with a recorded score that has a full score at the front.
+- [x] **Pages naming many instruments are probably the conductor score.**
+  - A page is proposed as Conductor when it says so, or has 4 or more staff labels: abbreviated ("Fl.", "Cl. 1-2"), written out in full ("Flute", "Clarinet 1"), or a mix with at least 2 in full (`is_conductor_page` and `is_full_score_page` in `band_pdf_manager/src/endpoints/pdf_page_titles.py`).
+  - The review screen calls a part started at such a page Conductor too. The recorded Randy Standy score, which has a full score at the front, tests the names in full.
 
 ## Running the app
 

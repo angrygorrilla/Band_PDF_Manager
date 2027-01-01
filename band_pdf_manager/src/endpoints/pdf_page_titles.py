@@ -107,7 +107,7 @@ UNLABELLED_NAME = "Unlabelled pages"
 CONDUCTOR_NAME = "Conductor"
 
 #turn the OCR text of each page into a proposed split for the librarian to check
-#returns {"page_count", "segments", "ocr_text_per_page"}:
+#returns {"page_count", "segments", "ocr_text_per_page"}, and "conductor_pages" if there are any:
 #  segments cover every page once, in order; pages are numbered from 1
 #  each run of pages with the same part is one segment: the same instrument (family and type, eg. "Bass
 #  Clarinet"), key, clef and part number, eg. "Trumpet 2", "Horn in E♭", "Euphonium T.C." (see part_names.py);
@@ -119,15 +119,20 @@ CONDUCTOR_NAME = "Conductor"
 #  when an instrument has several parts, all are numbered ("Trumpet 1", "Trumpet 2", never "Trumpet")
 #  leading pages with no instrument become "Unlabelled pages", not saved unless the librarian says so
 #  ocr_text_per_page holds the lines on each page that named an instrument, to show why
+#  conductor_pages are the pages that say they are a conductor or full-score page, so the review screen can name a
+#  part started at one
 #with pdf_file, the extra copies of a part each get a segment of their own, with "copy": True (see copies.py), and
 #"listed" is how many copies the publisher's list gives: {"page": where it is, "counts": {part name: number}}, if it has one
 def propose_split(page_texts, pdf_file=None):
     pages = [part_names.Page(lines) for lines in page_texts]
     segments = []
+    conductor_pages = []
     for index, page in enumerate(pages):
         before = segments[-1] if segments else None
         instrument, starts = page_instrument(page, page_texts[index], before["instrument"] if before else None)
         reading = {"key": None, "clef": None, "number": None}
+        if starts and instrument is CONDUCTOR:
+            conductor_pages.append(index + 1)
         if starts and instrument is not CONDUCTOR:
             #only a page naming just this instrument can start a new numbered part
             parts_before = len({s["number"] for s in segments if s["instrument"] is instrument and s["number"]})
@@ -172,7 +177,7 @@ def propose_split(page_texts, pdf_file=None):
                 shown.append(str(text))
         ocr_text_per_page.append(shown)
     return {"page_count": len(page_texts), "segments": proposal, "ocr_text_per_page": ocr_text_per_page,
-            **({"listed": listed} if listed else {})}
+            **({"conductor_pages": conductor_pages} if conductor_pages else {}), **({"listed": listed} if listed else {})}
 
 
 #the proposal with the copies of each part marked, and the publisher's list as propose_split returns it
@@ -207,7 +212,7 @@ def _differs(instrument, reading, before):
 #instrument. A page naming none, or several, carries on with the part before it, and so does a page naming
 #another instrument only in its footer
 def page_instrument(page, lines, previous):
-    if is_conductor_page(lines) or is_full_score_page(page):
+    if is_conductor_page(lines) or is_full_score_page(page, lines):
         return CONDUCTOR, True
     top, weight = page.top_instruments()
     if len(top) == 1 and (weight > part_names.FOOTER or previous in (None, top[0])):
@@ -231,31 +236,52 @@ def part_number(instrument, page, parts_before=0):
 CONDUCTOR_ID = "conductor"
 CONDUCTOR = part_names.Instrument(CONDUCTOR_NAME, CONDUCTOR_NAME, None, False, [])
 _conductor_words = re.compile(r"(?<![a-z])(conductor|full score|condensed score)(?![a-z])")
+#the short staff labels, and the instrument each stands for
 _staff_abbreviations = {
-    "fl", "fi", "picc", "pic", "ob", "bsn", "bn", "cl", "bcl", "acl", "sx", "sax", "asx", "tsx", "bsx",
-    "asax", "tsax", "bsax", "barsx", "lr", "tpt", "tp", "cor", "cnt", "hn", "hrn", "mell", "tbn", "trb",
-    "btbn", "euph", "bar", "tba", "tu", "lb", "eb", "perc", "timp", "tmp", "mal", "mall", "glk", "xyl",
-    "sdr", "bdr", "tdr", "cym", "sd", "bd", "pno", "gtr", "vln", "vla", "vc", "db",
+    label: instrument for instrument, labels in {
+        "flute": "fl fi", "piccolo": "picc pic", "oboe": "ob", "bassoon": "bsn bn", "clarinet": "cl",
+        "bass clarinet": "bcl", "alto clarinet": "acl", "saxophone": "sx sax", "alto saxophone": "asx asax",
+        "tenor saxophone": "tsx tsax", "baritone saxophone": "bsx bsax barsx", "trumpet": "lr tpt tp",
+        "cornet": "cor cnt", "horn": "hn hrn", "mellophone": "mell", "trombone": "tbn trb", "bass trombone": "btbn",
+        "euphonium": "euph", "baritone": "bar", "tuba": "tba tu", "low brass": "lb", "electric bass": "eb",
+        "percussion": "perc", "timpani": "timp tmp", "mallets": "mal mall", "glockenspiel": "glk",
+        "xylophone": "xyl", "snare drum": "sdr sd", "bass drum": "bdr bd", "tenor drums": "tdr", "cymbals": "cym",
+        "piano": "pno", "guitar": "gtr", "violin": "vln", "viola": "vla", "cello": "vc", "double bass": "db",
+    }.items() for label in labels.split()
 }
 STAFF_LABELS_FOR_A_SCORE = 4
 
+#the short staff label a line of text is ("Cl. 1-2" -> "cl"), or None
+def _staff_label(text):
+    text = text.strip().lower()
+    if "." not in text or len(text) > 14:
+        return None
+    label = re.sub(r"[\s.\d\-&]", "", text)
+    return label if label in _staff_abbreviations else None
+
+
 def is_conductor_page(page):
-    labels = set()
-    for text in page:
-        text = text.strip().lower()
-        if _conductor_words.search(text):
-            return True
-        if "." in text and len(text) <= 14:
-            label = re.sub(r"[\s.\d\-&]", "", text)
-            if label in _staff_abbreviations:
-                labels.add(label)
+    if any(_conductor_words.search(text.lower()) for text in page):
+        return True
+    labels = {_staff_label(text) for text in page} - {None}
     return len(labels) >= STAFF_LABELS_FOR_A_SCORE
 
 
 #a full-score page with the instruments' names in full down the side ("Flute", "B> Clarinet 1-2", "Tuba", ...):
 #each is a line of its own, as a part's name is, so the first of them could otherwise be taken for the part
-def is_full_score_page(page):
-    named = {m.instrument for m in page.mentions if m.heading and not m.aside}
+#some scores mix them with short labels ("Flute", "Cl. 1-2", "Trumpet", "Tbn."): those count too, once at least two
+#names are given in full, so that a part with cues in it ("Fl.", "Ob.", "Cl.") stays a part
+NAMES_IN_A_MIXED_SCORE = 2
+STAFF_LABEL_EDGE = 0.2   # staff labels start in the left fifth of the page; cues can be anywhere
+
+def is_full_score_page(page, lines):
+    named = {m.instrument.id for m in page.mentions if m.heading and not m.aside}
+    if len(named) >= NAMES_IN_A_MIXED_SCORE:
+        for line in lines:
+            box = getattr(line, "box", None)
+            label = _staff_label(line) if box is None or box[0] < STAFF_LABEL_EDGE else None
+            if label:
+                named.add(_staff_abbreviations[label])   # "Fl." beside "Flute" is one instrument, not two
     return len(named) >= STAFF_LABELS_FOR_A_SCORE
 
 

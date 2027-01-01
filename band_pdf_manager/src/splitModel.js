@@ -9,6 +9,7 @@
 import { parseName } from "./partNames";
 
 export const NAME_MAX = 80;
+export const CONDUCTOR_NAME = "Conductor"; // the server's name for conductor and full-score pages
 export const TITLE_MAX = 120; // of a piece, which names its folder and every file in it
 
 let nextId = 1;

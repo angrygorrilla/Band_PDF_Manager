@@ -517,6 +517,29 @@ class RecordedScoresTest(unittest.TestCase):
             ("Score", 0.1), ("Flute", 0.19), ("B> Clarinet 1-2", 0.24), ("E- Alto", 0.28), ("Tuba", 0.58)]]
         self.assertEqual(names([page]), [("Conductor", 1, 1)])
 
+    def test_a_full_score_page_mixing_full_names_and_short_labels(self):
+        for page in [["Flute", "Cl. 1-2", "A. Sx.", "Tuba"], ["Oboe", "Cl. 1-2", "Trumpet", "Tbn."]]:
+            proposal = ppt.propose_split([["Flute"], page, ["mf"], ["Tuba"]])
+            self.assertEqual([(s["name"], s["first"], s["last"]) for s in proposal["segments"]],
+                             [("Flute", 1, 1), ("Conductor", 2, 3), ("Tuba", 4, 4)])
+            self.assertEqual(proposal["conductor_pages"], [2])
+
+    def test_a_part_with_short_cues_is_not_a_score(self):
+        # one name in full, and cues for three others
+        self.assertEqual(names([["Bb Trumpet 2", "Fl.", "Cl.", "Tbn."]]), [("Trumpet 2", 1, 1)])
+        # a part for two instruments, with a cue at each change: "Fl." and "Flute" are one instrument
+        self.assertNotIn("conductor_pages", ppt.propose_split([["Flute", "Piccolo", "Fl.", "Picc."]]))
+        # cues in the middle of the page are not staff labels
+        def line(text, left, top):
+            return part_names.OcrLine(text, (left, top, left + 0.1, top + 0.01))
+        page = [line("Flute", 0.06, 0.05), line("Piccolo", 0.06, 0.08), line("Ob.", 0.4, 0.4), line("Cl.", 0.6, 0.6)]
+        self.assertNotIn("conductor_pages", ppt.propose_split([page]))
+
+    def test_every_short_label_stands_for_one_instrument(self):
+        for label, instrument in ppt._staff_abbreviations.items():
+            if instrument != "guitar":  # not in instruments.json yet
+                self.assertIn(instrument, part_names.BY_ID, label)
+
     def test_humoreske(self):
         split = recorded_split("Humoreske_hildreth")
         self.assertEqual(recorded_split("Humoreske_hildreth", positions=False), split)
