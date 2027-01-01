@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS band_members (
     role     TEXT NOT NULL REFERENCES band_roles (name),
     added_by TEXT NOT NULL, -- an email
     added_at TEXT NOT NULL,
+    parts    TEXT NOT NULL DEFAULT '[]', -- JSON: the parts they play, which they choose themselves (my_parts.py)
     PRIMARY KEY (band_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS band_members_by_user ON band_members (user_id);
@@ -149,10 +150,10 @@ DEFAULT_ROLES = {
 BAND_ADMIN, BAND_LIBRARIAN, BAND_MEMBER = "admin", "librarian", "member"
 DEFAULT_BAND_ROLES = {
     BAND_ADMIN: ("Everything a librarian can do, plus concerts, sections and the band's members",
-                 ("view_scores", "view_parts", "manage_scores", "manage_concerts", "manage_members")),
-    BAND_LIBRARIAN: ("Add, change and remove scores, and open their parts",
-                     ("view_scores", "view_parts", "manage_scores")),
-    BAND_MEMBER: ("See the band's scores, and open the full score", ("view_scores",)),
+                 ("view_own_parts", "view_parts", "manage_scores", "manage_concerts", "manage_members")),
+    BAND_LIBRARIAN: ("Add, change and remove scores, and open every part",
+                     ("view_own_parts", "view_parts", "manage_scores")),
+    BAND_MEMBER: ("See, print and download only the parts they say they play", ("view_own_parts",)),
 }
 # columns added after the first release; added to older databases when they are opened
 ADDED_JOB_COLUMNS = {"page_count": "INTEGER", "proposed_split": "TEXT", "final_split": "TEXT",
@@ -759,12 +760,19 @@ def has_records(auth0_sub):
 def get_band_member(band_id, user_id):
     with closing(_connect()) as conn:
         row = conn.execute("SELECT * FROM band_members WHERE band_id = ? AND user_id = ?", (band_id, user_id)).fetchone()
-        return dict(row) if row else None
+        return _from_store(row, ("parts",))
 
 
 def list_band_members(band_id):
     with closing(_connect()) as conn:
-        return [dict(r) for r in conn.execute("SELECT * FROM band_members WHERE band_id = ? ORDER BY email", (band_id,))]
+        rows = conn.execute("SELECT * FROM band_members WHERE band_id = ? ORDER BY email", (band_id,))
+        return [_from_store(r, ("parts",)) for r in rows]
+
+
+def set_member_parts(band_id, user_id, parts):
+    with closing(_connect()) as conn, conn:
+        conn.execute("UPDATE band_members SET parts = ? WHERE band_id = ? AND user_id = ?",
+                     (json.dumps(parts), band_id, user_id))
 
 
 #add people to a band, or change the name and role of those in it: [{"email", "name", "role"}]. Anyone new to the
@@ -786,7 +794,8 @@ def delete_band_member(band_id, user_id):
 
 
 BAND_FUNCTIONS = ("create_band", "get_band", "rename_band", "list_band_roles", "list_bands", "has_records",
-                  "get_band_member", "list_band_members", "save_band_members", "delete_band_member")
+                  "get_band_member", "list_band_members", "save_band_members", "set_member_parts",
+                  "delete_band_member")
 
 
 # Which store: "sqlite" (the default; this file) or "firestore" (db_firestore.py, for the hosted app).

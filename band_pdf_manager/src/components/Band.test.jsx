@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({ json: vi.fn() }));
 vi.mock("../useApi", () => ({ useApi: () => api }));
 
 const band = { id: "b1", name: "Town band", role: "admin", permissions: [], drive: { yours: true, email: "ann@example.com" } };
-const member = (email, role, more) => ({ id: `id-${email}`, email, name: "", role, is_you: false, fixed: null, ...more });
+const member = (email, role, more) => ({ id: `id-${email}`, email, name: "", role, is_you: false, fixed: null, parts: [], ...more });
 const roles = [{ name: "admin", description: "Everything" }, { name: "librarian", description: "Scores" },
   { name: "member", description: "Look" }];
 const row = (line, action, email, more) => ({ line, action, email, name: "", role: "member", was: null, note: null, ...more });
@@ -26,7 +26,7 @@ const upload = async () => {
 describe("Band", () => {
   beforeEach(() => {
     listed = [member("ann@example.com", "admin", { name: "Ann Lee", is_you: true, fixed: "The scores are in Ann's Drive." }),
-      member("bob@example.com", "member")];
+      member("bob@example.com", "member", { parts: ["Trumpet 1", "Cornet"] })];
     answer = { rows: [], ignored: [], saved: false };
     api.json.mockReset().mockImplementation(async (path, { method, body } = {}) => {
       if (path.endsWith("/csv")) return { ...answer, saved: body.get("save") === "yes" };
@@ -44,6 +44,7 @@ describe("Band", () => {
     expect(screen.getByLabelText("Role of ann@example.com").disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "Remove ann@example.com" })).toBeNull();
     expect(screen.getByText("2 in the band")).toBeTruthy();
+    expect(screen.getByText("Plays Trumpet 1, Cornet")).toBeTruthy();
   });
 
   it("adds, changes and removes people", async () => {

@@ -442,14 +442,21 @@ def has_records(auth0_sub):
                for name in (JOBS, "sections", "concerts"))
 
 
+def _member(snap):
+    return {"parts": [], **snap.to_dict()} if snap.exists else None
+
+
 def get_band_member(band_id, user_id):
-    snap = _member_ref(band_id, user_id).get()
-    return snap.to_dict() if snap.exists else None
+    return _member(_member_ref(band_id, user_id).get())
+
+
+def set_member_parts(band_id, user_id, parts):
+    _member_ref(band_id, user_id).update({"parts": parts})
 
 
 def list_band_members(band_id):
     query = _col(MEMBERS).where(filter=FieldFilter("band_id", "==", band_id))
-    return sorted((snap.to_dict() for snap in query.stream()), key=lambda m: m["email"])
+    return sorted(map(_member, query.stream()), key=lambda m: m["email"])
 
 
 def save_band_members(band_id, people, added_by):

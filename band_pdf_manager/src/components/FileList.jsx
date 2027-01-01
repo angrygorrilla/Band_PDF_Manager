@@ -22,15 +22,13 @@ const inScoreOrder = (score) => {
 // Uploads waiting for the librarian to check their parts, then the user's split scores from Google Drive.
 // refreshKey changes when it should reload; onReview(jobId, kind) opens the review screen. onReopened(job) follows a
 // saved score that is being opened again; busy says a job is already being followed.
-// What the person's role in the band doesn't allow is left out: a member sees only the list, and the full scores.
+// For librarians and admins; a member has MyParts instead. Concerts are left out for a librarian, who can't change them.
 // added is a score just saved from a zipped folder, to offer to concerts; onAddedDone() is called after that.
 const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }) => {
   const { isAuthenticated } = useAuth();
   const api = useApi();
   const band = useBand();
-  const manages = may(band, "manage_scores");
   const managesConcerts = may(band, "manage_concerts");
-  const seesParts = may(band, "view_parts");
   const [scores, setScores] = useState(null); // null until the first load finishes
   const [waiting, setWaiting] = useState([]); // jobs in review
   const [concerts, setConcerts] = useState([]);
@@ -42,7 +40,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }
     setLoading(true);
     setMessage(null);
     const [jobs, files, allConcerts] = await Promise.allSettled([
-      manages ? api.json("/jobs") : [], api.json("/files"), managesConcerts ? api.json("/concerts") : [],
+      api.json("/jobs"), api.json("/files"), managesConcerts ? api.json("/concerts") : [],
     ]);
     if (allConcerts.status === "fulfilled") setConcerts(allConcerts.value);
     else console.error("Could not load concerts", allConcerts.reason);
@@ -61,7 +59,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }
       setMessage(`❌ ${files.reason.message || "Could not load your files."}`);
     }
     setLoading(false);
-  }, [api, manages, managesConcerts]);
+  }, [api, managesConcerts]);
 
   useEffect(() => {
     if (isAuthenticated) load();
@@ -97,15 +95,15 @@ const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }
       <h2>
         {band.drive.yours ? "Your scores" : "Scores"}{" "}
         <button onClick={load} disabled={loading}>{loading ? "Loading…" : "Refresh"}</button>{" "}
-        {manages && band.drive.yours && <ImportScore concerts={concerts} onConcerts={setConcerts} onAdded={load} />}
+        {band.drive.yours && <ImportScore concerts={concerts} onConcerts={setConcerts} onAdded={load} />}
       </h2>
       {message && <p className="hint">{message}</p>}
       {scores?.length === 0 && !message && (
         <p className="hint">
-          No scores yet.{manages && ` Upload one above${band.drive.yours ? ", or add one that is in your Drive already" : ""}.`}
+          No scores yet. Upload one above{band.drive.yours && ", or add one that is in your Drive already"}.
         </p>
       )}
-      {scores?.length > 0 && seesParts && (
+      {scores?.length > 0 && (
         <p className="view-choice" role="group" aria-label="Show scores">
           {[["score", "By score"], ["instrument", "By instrument"]].map(([id, label]) => (
             <button key={id} type="button" className="small" aria-pressed={view === id} onClick={() => setView(id)}>
@@ -114,7 +112,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }
           ))}
         </p>
       )}
-      {scores?.length > 0 && seesParts && view === "instrument" && <InstrumentLibrary scores={scores} />}
+      {scores?.length > 0 && view === "instrument" && <InstrumentLibrary scores={scores} />}
       {scores?.length > 0 && view === "score" && (
         <div className="scores">
           {scores.map((score) => (
@@ -123,7 +121,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }
                 {score.folder_url
                   ? <a href={score.folder_url} target="_blank" rel="noreferrer">📁 {score.title}</a>
                   : score.title}{" "}
-                <span className="hint">· {score.parts_count ?? score.parts.length} parts</span>
+                <span className="hint">· {score.parts.length} parts</span>
               </h3>
               <ul>
                 {score.score && (
@@ -131,7 +129,6 @@ const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }
                     <FileLink jobId={score.job_id} file={score.score}><strong>Full score</strong></FileLink>
                   </li>
                 )}
-                {!score.score && !seesParts && <li className="hint">It was saved without a full score.</li>}
                 {inScoreOrder(score).map((part) => (
                   <li key={part.id}>
                     <FileLink jobId={score.job_id} file={part}>{listedAs(part, score)}</FileLink>
@@ -140,7 +137,7 @@ const FileList = ({ refreshKey, onReview, onReopened, busy, added, onAddedDone }
                 ))}
               </ul>
               {managesConcerts && <AddToConcert score={score} concerts={concerts} onChange={setConcerts} />}
-              {manages && <ScoreActions score={score} concerts={concerts} busy={busy} onReopened={reopened} onRemoved={load} />}
+              <ScoreActions score={score} concerts={concerts} busy={busy} onReopened={reopened} onRemoved={load} />
             </article>
           ))}
         </div>

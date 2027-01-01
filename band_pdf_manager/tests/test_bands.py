@@ -12,6 +12,7 @@ import bands
 import db
 import drive_client
 import google_auth
+import my_parts
 import pdf_endpoint
 
 ALICE = {"sub": "google-oauth2|alice", "email": "alice@example.com"}  # makes the band, so it is in her Drive
@@ -106,7 +107,7 @@ class RoleTests(BandTestCase):
         reading = db.create_job(ALICE["sub"], "New.pdf")
         concert = db.create_concert(ALICE["sub"], "Spring")
         section = db.create_section(ALICE["sub"], "Trumpets", ["Trumpet"], [])
-        scores = [("get", "/jobs"), ("post", "/jobs"), ("get", f"/jobs/{reading}"), ("get", f"/jobs/{reading}/split"),
+        scores = [("get", "/files"), ("get", "/jobs"), ("post", "/jobs"), ("get", f"/jobs/{reading}"), ("get", f"/jobs/{reading}/split"),
                   ("put", f"/jobs/{reading}/split"), ("get", f"/jobs/{reading}/pages/1.png"), ("post", f"/jobs/{job}/reopen"),
                   ("delete", f"/jobs/{reading}"), ("post", f"/jobs/{reading}/scan"), ("get", f"/jobs/{reading}/zip"),
                   ("put", f"/jobs/{reading}/zip"), ("put", f"/jobs/{reading}/file"), ("post", f"/jobs/{reading}/uploaded"),
@@ -123,7 +124,7 @@ class RoleTests(BandTestCase):
         # every route there is must be in one of these lists, or known to be for anyone logged in
         listed = {path.split("?")[0] for _, path in scores + concerts + members}
         self.assertEqual(len(listed), len({self.rule(p) for p in listed}))
-        others = {"/me", "/bands", "/files", "/scores/<job_id>/files/<file_id>", "/users", "/users/<id>", "/google/status",
+        others = {"/me", "/bands", "/my-parts", "/scores/<job_id>/files/<file_id>", "/users", "/users/<id>", "/google/status",
                   "/google/connect", "/google/disconnect", "/reports", "/tasks/<kind>", "/internal/cleanup"}
         every = {str(r).replace("string:", "").replace("int:", "") for r in pdf_endpoint.app.url_map.iter_rules()
                  if r.endpoint != "static" and not str(r).startswith("/reports")}
@@ -151,7 +152,7 @@ class RoleTests(BandTestCase):
     def test_people_outside_the_band_reach_nothing(self):
         job = self.saved_score()
         for band_id in (self.band, "no-such-band"):
-            for path in ("/jobs", "/files", "/concerts", f"/jobs/{job}", f"/bands/{band_id}/members"):
+            for path in ("/jobs", "/files", "/my-parts", "/concerts", f"/jobs/{job}", f"/bands/{band_id}/members"):
                 code, body = self.call(BOB, "get", path, band=band_id)
                 self.assertEqual((code, body["code"]), (403, "not_in_band"), path)
         # nor by asking for it as part of their own band
@@ -215,12 +216,14 @@ class ScoreFileTests(BandTestCase):
         resp = self.client.get(f"/scores/{self.job}/files/{file_id}", headers={**bearer(**who), "X-Band": self.band})
         return resp.status_code, resp.data if resp.status_code == 200 else None
 
-    def test_members_see_scores_but_not_their_parts(self):
-        score = self.listed(MEM)
-        self.assertEqual((score["title"], score["parts"], score["parts_count"]), ("Carol", [], 1))
-        self.assertEqual(self.open(MEM, "full"), (200, b"%PDF-full"))
-        self.assertEqual(self.open(MEM, "tuba")[0], 403)
-        self.assertEqual([p["id"] for p in self.listed(LIB)["parts"]], ["tuba"])
+    def test_a_member_opens_only_the_parts_they_play(self):
+        self.assertEqual(self.call(MEM, "get", "/files", band=self.band)[0], 403)
+        self.assertEqual([self.open(MEM, f)[0] for f in ("full", "tuba")], [404, 404])
+        code, answer = self.call(MEM, "put", "/my-parts", {"parts": ["Tuba"]}, band=self.band)
+        self.assertEqual((code, [p["id"] for p in answer["parts"]]), (200, ["tuba"]))
+        self.assertEqual(self.open(MEM, "tuba"), (200, b"%PDF-tuba"))
+        self.assertEqual(self.open(MEM, "full")[0], 404)
+        self.assertEqual(self.open(LIB, "full"), (200, b"%PDF-full"))
         self.assertEqual(self.open(LIB, "tuba"), (200, b"%PDF-tuba"))
         self.assertEqual({c.args[0] for c in self.credentials.call_args_list}, {ALICE["sub"]})  # always the band's Drive
 
@@ -240,6 +243,73 @@ class ScoreFileTests(BandTestCase):
             yield
         with mock.patch.object(drive_client, "read_pieces", broken):
             self.assertEqual(self.open(LIB, "full")[0], 502)
+
+
+class MyPartsTests(BandTestCase):
+    """What each player gets from two scores that name their parts differently."""
+
+    def setUp(self):
+        super().setUp()
+        self.march, self.carol = self.saved_score(name="March.pdf"), self.saved_score(name="Carol.pdf")
+        self.files = [pdf(f"{job}-{part}", job, "part", bpm_instrument=part) for job, parts in (
+            (self.march, ("Trumpet 1", "Trumpet 2", "Trumpet 3", "Trombone 1 & 2", "Baritone", "Percussion 1", "Snare Drum")),
+            (self.carol, ("Trumpet", "Trombone 1", "Trombone 2", "Euphonium", "Percussion"))) for part in parts]
+        for target, name, value in ((drive_client, "list_job_files", lambda service: self.files),
+                                    (google_auth, "get_credentials", lambda sub: "creds")):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def mine(self, *parts, who=MEM):
+        code, answer = self.call(who, "put", "/my-parts", {"parts": list(parts)}, band=self.band)
+        self.assertEqual(code, 200, answer)
+        return sorted((p["title"], p["part"]) for p in answer["parts"])
+
+    def test_it_starts_by_asking_from_all_the_parts(self):
+        answer = self.call(MEM, "get", "/my-parts", band=self.band)[1]
+        self.assertEqual((answer["mine"], answer["parts"], answer["without"]), ([], [], 2))
+        # not "Trumpet", "Percussion" or "Trombone 1 & 2", which would each be several of the others
+        self.assertEqual(answer["options"], ["Baritone", "Euphonium", "Percussion 1", "Snare Drum", "Trombone 1",
+                                             "Trombone 2", "Trumpet 1", "Trumpet 2", "Trumpet 3"])
+
+    def test_each_player_gets_theirs_however_the_score_names_it(self):
+        self.assertEqual(self.mine("Trumpet 2"), [("Carol", "Trumpet"), ("March", "Trumpet 2")])
+        self.assertEqual(self.mine("Trombone 2"), [("Carol", "Trombone 2"), ("March", "Trombone 1 & 2")])
+        self.assertEqual(self.mine("Baritone", "Euphonium"), [("Carol", "Euphonium"), ("March", "Baritone")])
+        self.assertEqual(self.mine("Snare Drum"), [("March", "Snare Drum")])
+        self.assertEqual(self.call(MEM, "get", "/my-parts", band=self.band)[1]["without"], 1)
+        self.assertEqual(self.mine(), [])
+
+    def test_the_choice_is_each_persons_own_and_outlasts_a_role_change(self):
+        self.mine("Trumpet 1")
+        self.mine("Snare Drum", who=LIB)
+        mem = db.user_id(MEM["email"])
+        self.call(ALICE, "patch", f"/bands/{self.band}/members/{mem}", {"role": "librarian", "name": "Mo"})
+        self.assertEqual({e: m["parts"] for e, m in self.people().items()},
+                         {"alice@example.com": [], "lib@example.com": ["Snare Drum"], "mem@example.com": ["Trumpet 1"]})
+
+    def test_it_asks_again_when_a_part_turns_out_to_be_several(self):
+        every, self.files = self.files, [f for f in self.files if f["appProperties"]["bpm_job_id"] == self.carol]
+        self.mine("Trumpet", "Euphonium")
+        self.assertEqual(self.call(MEM, "get", "/my-parts", band=self.band)[1]["unclear"], [])
+        self.files = every
+        self.assertEqual(self.call(MEM, "get", "/my-parts", band=self.band)[1]["unclear"], ["Trumpet"])
+
+    def test_a_part_that_has_gone_can_stay_but_not_be_made_up(self):
+        self.mine("Snare Drum")
+        self.files = [f for f in self.files if "Snare" not in f["id"]]
+        self.assertEqual(self.mine("Snare Drum", "Baritone"), [("March", "Baritone")])
+        for parts, code in ((["Full score"], "bad_part"), (["Trumpet"], "bad_part"), ("Tuba", "bad_request"),
+                            ([1], "bad_request"), ([str(i) for i in range(31)], "too_many_parts")):
+            self.assertEqual(self.call(MEM, "put", "/my-parts", {"parts": parts}, band=self.band)[1]["code"], code)
+
+    def test_keys_and_clefs_are_told_apart(self):
+        names = ("Horn in F 1", "Horn in E♭ 1", "Horn 1", "Baritone T.C.", "Baritone B.C.", "Baritone")
+        files = [pdf(n, "j", "part", bpm_instrument=n) for n in names]
+        options = my_parts.choices(files)
+        self.assertEqual(len(options), 4, options)
+        horn = next(o for o in options if "F" in o and "Horn" in o)
+        self.assertEqual([n for n in names if my_parts.is_mine(n, [horn])], ["Horn in F 1", "Horn 1"])
 
 
 class PiecesTests(unittest.TestCase):

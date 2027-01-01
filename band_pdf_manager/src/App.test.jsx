@@ -20,14 +20,15 @@ vi.mock("./components/SingleFileUploader", () => ({
 vi.mock("./components/FileList", () => ({ default: () => <p>file list</p> }));
 vi.mock("./components/Concerts", () => ({ default: () => <p>concerts</p> }));
 
+vi.mock("./components/MyParts", () => ({ default: () => <p>my parts</p> }));
 vi.mock("./components/Triage", () => ({ default: () => <p>triage table</p> }));
 vi.mock("./components/Users", () => ({ default: ({ onClose }) => <button onClick={onClose}>close users</button> }));
 vi.mock("./components/Band", () => ({ default: ({ onRenamed }) => (
   <button onClick={() => onRenamed({ ...server.bands[0], name: "Town band" })}>rename it</button>
 ) }));
-const ALL = ["view_scores", "view_parts", "manage_scores", "manage_concerts", "manage_members"];
+const ALL = ["view_own_parts", "view_parts", "manage_scores", "manage_concerts", "manage_members"];
 const bandOf = (id, name, more) => ({ id, name, role: "admin", permissions: ALL, drive: { yours: true, email: "a@b.co" }, ...more });
-const MEMBER = { role: "member", permissions: ["view_scores"], drive: { yours: false, email: "ann@example.com" } };
+const MEMBER = { role: "member", permissions: ["view_own_parts"], drive: { yours: false, email: "ann@example.com" } };
 const server = vi.hoisted(() => ({ me: null, bands: [] }));
 const api = vi.hoisted(() => ({ json: vi.fn() }));
 vi.mock("./useApi", () => ({ useApi: () => api }));
@@ -180,19 +181,19 @@ describe("App", () => {
       Object.assign(auth, { isAuthenticated: true, user: { name: "Someone" } });
       return render(<App />);
     };
-    const tabs = () => screen.queryAllByRole("button", { name: /^(Scores|Concerts|Band)$/ }).map((b) => b.textContent);
+    const tabs = () => screen.queryAllByRole("button", { name: /^(Scores|My parts|Concerts|Band)$/ }).map((b) => b.textContent);
 
     it("shows each role only what it may use", async () => {
       logIn();
       await screen.findByText("file list");
-      expect(tabs()).toEqual(["Scores", "Concerts", "Band"]);
+      expect(tabs()).toEqual(["Scores", "My parts", "Concerts", "Band"]);
       cleanup();
 
       server.me = { role: "member", permissions: ["use_bands"] };
       server.bands = [bandOf("b1", "Town band", { ...MEMBER, role: "librarian", permissions: ALL.slice(0, 3) })];
       logIn();
       await screen.findByText("uploader");
-      expect(tabs()).toEqual([]);
+      expect(tabs()).toEqual(["Scores", "My parts"]);
       expect(screen.queryByText("drive button")).toBeNull();
       expect(screen.getByText(/saved in ann@example.com's Drive/)).toBeTruthy();
       expect(screen.queryByRole("button", { name: "New band" })).toBeNull();
@@ -200,7 +201,9 @@ describe("App", () => {
 
       server.bands = [bandOf("b1", "Town band", MEMBER)];
       logIn();
-      await screen.findByText("file list");
+      await screen.findByText("my parts");
+      expect(tabs()).toEqual([]);
+      expect(screen.queryByText("file list")).toBeNull();
       expect(screen.getByText("Town band")).toBeTruthy();
       expect(screen.getByText("You are a member")).toBeTruthy();
       expect(screen.queryByText("uploader")).toBeNull();

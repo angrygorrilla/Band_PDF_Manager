@@ -100,7 +100,7 @@ def _fixed(email):
 
 
 def _member_json(member):
-    return {"id": member["user_id"], **{k: member[k] for k in ("email", "name", "role", "added_by", "added_at")},
+    return {"id": member["user_id"], **{k: member[k] for k in ("email", "name", "role", "parts", "added_by", "added_at")},
             "is_you": member["user_id"] == db.user_id(g.current_user), "fixed": _fixed(member["email"])}
 
 

@@ -253,10 +253,11 @@ Scores, sections and concerts belong to a band, and its members share them. Each
 
 | Role in the band | May |
 |---|---|
-| **member** | see the list of scores, and open a full score (`view_scores`) |
-| **librarian** | also upload, change and remove scores (`manage_scores`), and see and open the parts (`view_parts`) |
+| **member** | see, open and download only the parts they play (`view_own_parts`) |
+| **librarian** | also upload, change and remove scores (`manage_scores`), and open every full score and part (`view_parts`) |
 | **admin** | also manage sections and concerts (`manage_concerts`), and the band's members and name (`manage_members`) |
 
+- **My parts:** each person ticks the parts they play, from all the parts in the band's scores, and can change them. They then get those parts of every score, to download one at a time or put together as one PDF for printing. "Trumpet 2" also gets "Trumpet" from a score with a single trumpet part, as a concert's sections do. If a part they chose later turns out to be several ("Trumpet", once there is a Trumpet 1), the app asks again. Members choose for themselves, and can't open anything they haven't ticked. Librarians and admins have this on a tab. The rules are in `my_parts.py`; the one PDF is made in the browser (`printSet.js`).
 - **Whose Drive:** a band's scores are saved in the Google Drive of the person who made the band. The others don't connect a Drive or get access to that one: the app opens the files for them. That person always stays an admin of the band.
 - **Who can log in:** adding someone to a band lets them into the app, with only that band. Taking them out of their last band ends that. Anyone with the app role **user** or **admin** can make bands of their own.
 - **Band list:** admins can add many people from a CSV file. Its first row names the columns: **Email** is needed, **Name** (or **First name** and **Last name**) and **Role** are optional, and others are passed over. The app shows what would happen to each person before saving. It never removes anyone, and a blank name or role leaves what is there. The rules are in `band_csv.py`.

@@ -78,27 +78,12 @@ describe("FileList", () => {
       <BandContext.Provider value={theirs(permissions)}><FileList refreshKey={0} onReview={() => {}} /></BandContext.Provider>);
     const shared = (...parts) => {
       const carol = score("j2", "Carol", ...parts);
-      return { ...carol, folder_url: null, score: { ...carol.score, url: null }, parts_count: 12,
-               parts: carol.parts.map((p) => ({ ...p, url: null })) };
+      return { ...carol, folder_url: null, score: { ...carol.score, url: null }, parts: carol.parts.map((p) => ({ ...p, url: null })) };
     };
-
-    it("gives a member the full score and nothing else", async () => {
-      api.json.mockImplementation(async (path) => {
-        if (path !== "/files") throw new Error("not allowed");
-        return [shared()];
-      });
-      show(["view_scores"]);
-      const article = await screen.findByRole("article");
-      expect(article.textContent).toMatch(/Carol · 12 parts/);
-      expect(within(article).getAllByRole("button").map((b) => b.textContent)).toEqual(["Full score"]);
-      expect(screen.queryByRole("button", { name: "By instrument" })).toBeNull();
-      expect(api.json).not.toHaveBeenCalledWith("/jobs");
-      expect(api.json).not.toHaveBeenCalledWith("/concerts");
-    });
 
     it("lets a librarian change scores and open parts, without concerts", async () => {
       api.json.mockImplementation(async (path) => (path === "/files" ? [shared("Flute")] : []));
-      show(["view_scores", "view_parts", "manage_scores"]);
+      show(["view_own_parts", "view_parts", "manage_scores"]);
       const article = await screen.findByRole("article");
       expect(within(article).getAllByRole("button").map((b) => b.textContent))
         .toEqual(["Full score", "Flute", "Change parts", "Remove"]);
@@ -113,7 +98,7 @@ describe("FileList", () => {
       URL.createObjectURL = vi.fn(() => "blob:score");
       api.json.mockImplementation(async (path) => (path === "/files" ? [shared()] : []));
       api.blob.mockResolvedValueOnce(new Blob());
-      show(["view_scores"]);
+      show(["view_own_parts", "view_parts", "manage_scores"]);
       fireEvent.click(await screen.findByRole("button", { name: "Full score" }));
       await vi.waitFor(() => expect(tab.location).toBe("blob:score"));
       expect(api.blob).toHaveBeenCalledWith("/scores/j2/files/j2-full");

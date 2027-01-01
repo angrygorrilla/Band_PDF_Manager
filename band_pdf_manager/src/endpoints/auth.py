@@ -33,8 +33,8 @@ TRIAGE_REPORTS = "triage_reports"  # see and work through everyone's bug reports
 MANAGE_USERS = "manage_users"  # add and remove people, and change their roles
 
 # What someone may do in a band. Their role in that band says which (db.py: band_members, band_roles)
-VIEW_SCORES = "view_scores"  # see the list of scores, and open a full score
-VIEW_PARTS = "view_parts"  # see and open the parts
+VIEW_OWN_PARTS = "view_own_parts"  # open and download the parts they play (my_parts.py)
+VIEW_PARTS = "view_parts"  # see every score, and open the full score and every part
 MANAGE_SCORES = "manage_scores"  # upload, check, change and remove scores
 MANAGE_CONCERTS = "manage_concerts"  # sections and concerts, which share music with players
 MANAGE_MEMBERS = "manage_members"  # who is in the band, their roles, and its name
@@ -192,14 +192,14 @@ def _forbidden():
 
 
 def enter_band(band_id):
-    """Sets g.band, g.band_role, g.band_permissions, and g.owner: the auth0_sub of the person whose Drive holds the
+    """Sets g.band, g.member, g.band_role, g.band_permissions, and g.owner: the auth0_sub of the person whose Drive holds the
     band's scores, which its jobs, sections and concerts are stored under. Refuses anyone not in the band."""
     member = db.get_band_member(band_id, db.user_id(g.current_user))
     band = db.get_band(band_id) if member else None
     if band is None:
         # the same answer whether or not there is such a band
         raise AuthError({"code": "not_in_band", "description": "You aren't in this band."}, 403)
-    g.band, g.band_role, g.owner = band, member["role"], band["drive_sub"]
+    g.band, g.member, g.band_role, g.owner = band, member, member["role"], band["drive_sub"]
     g.band_permissions = next((r["permissions"] for r in db.list_band_roles() if r["name"] == member["role"]), [])
 
 

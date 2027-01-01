@@ -21,10 +21,11 @@ import drive_client
 import google_auth
 import import_scores
 import job_files
+import my_parts
 import splits
 import task_queue
 import zip_scores
-from auth import (BAND_HEADER, MANAGE_SCORES, VIEW_PARTS, VIEW_SCORES, connect_drive_message, drive_is_yours, in_band,
+from auth import (BAND_HEADER, MANAGE_SCORES, VIEW_OWN_PARTS, VIEW_PARTS, connect_drive_message, drive_is_yours, in_band,
                   register_auth_error_handler, requires_band)
 from google_auth import google_bp
 from reports import reports_bp
@@ -527,34 +528,46 @@ def drive_file_json(f):
             "instrument": f.get("appProperties", {}).get("bpm_instrument")}
 
 
-#the band's finished scores, newest first, each with the files still in Drive. Only the number of parts is given to
-#those who may not open them
-@app.route("/files", methods=["GET"])
-@requires_band(VIEW_SCORES)
-def list_files():
+#run f(service) for the band's Drive; returns (result, None), or (None, a response saying why it can't be read)
+def with_band_drive(f):
     creds = google_auth.get_credentials(g.owner)
     if creds is None:
-        return drive_not_connected("Connect Google Drive to see your parts")
+        return None, drive_not_connected("Connect Google Drive to see your parts")
     try:
-        files = drive_client.list_job_files(drive_client.build_service(creds))
+        return f(drive_client.build_service(creds)), None
     except Exception as e:
         if google_auth.disconnect_if_revoked(e, g.owner):
-            return drive_not_connected(google_auth.DRIVE_REVOKED_MESSAGE)
-        log.exception("listing Drive files failed")
-        return jsonify({"code": "drive_error", "description": "Could not read your Google Drive. Try again."}), 502
+            return None, drive_not_connected(google_auth.DRIVE_REVOKED_MESSAGE)
+        log.exception("reading the band's Drive failed")
+        return None, (jsonify({"code": "drive_error", "description": "Could not read Google Drive. Try again."}), 502)
 
+
+#[(job, its full score or None, its parts by name)] for the band's finished scores whose files are still in Drive,
+#newest first
+def saved_scores(files):
     by_job = {}
     for f in files:
         by_job.setdefault(f.get("appProperties", {}).get("bpm_job_id"), []).append(f)
-
-    scores = []
+    found = []
     for job in db.list_jobs(g.owner, 500, g.band["id"]):
-        job_files = by_job.get(job["id"])
-        if job["status"] != "done" or not job_files:
+        of_job = by_job.get(job["id"])
+        if job["status"] != "done" or not of_job:
             continue  # unfinished, or its folder was deleted from Drive
-        score = next((f for f in job_files if f["appProperties"].get("bpm_kind") == "score"), None)
-        parts = sorted((f for f in job_files if f["appProperties"].get("bpm_kind") == "part"),
-                       key=lambda f: f["name"].lower())
+        score = next((f for f in of_job if f["appProperties"].get("bpm_kind") == "score"), None)
+        found.append((job, score, sorted((f for f in of_job if f["appProperties"].get("bpm_kind") == "part"),
+                                         key=lambda f: f["name"].lower())))
+    return found
+
+
+#every score of the band, with the files still in Drive
+@app.route("/files", methods=["GET"])
+@requires_band(VIEW_PARTS)
+def list_files():
+    files, problem = with_band_drive(drive_client.list_job_files)
+    if problem:
+        return problem
+    scores = []
+    for job, score, parts in saved_scores(files):
         copies = splits.copy_counts((job["final_split"] or {}).get("segments", []))
         scores.append({
             "job_id": job["id"],
@@ -564,42 +577,81 @@ def list_files():
             "has_split": not job.get("imported") and not zip_scores.is_zip(job["filename"]),  # one that can be changed
             "imported": bool(job.get("imported")),  # its files were in Drive already: they are the user's own
             "score": drive_file_json(score) if score else None,
-            "parts_count": len(parts),
             "parts": [{**drive_file_json(f), "copies": copies.get(f["appProperties"].get("bpm_instrument"), 1)}
-                      for f in parts] if VIEW_PARTS in g.band_permissions else [],
+                      for f in parts],
         })
     return jsonify(scores)
 
 
-#the full score or a part, as a PDF, fetched from the band's Drive for someone who can't open it there
+def my_parts_json(mine, scores):
+    options = my_parts.choices([f for _, _, parts in scores for f in parts])
+    found = [{"id": f["id"], "job_id": job["id"], "title": score_title(job["filename"]), "part": concerts.file_part(f)}
+             for job, _, parts in scores for f in parts if my_parts.is_mine(concerts.file_part(f), mine)]
+    return {"mine": mine, "options": options, "unclear": my_parts.unclear(mine, options), "parts": found,
+            # how many scores have nothing for them, so that one they expected isn't missed without a word
+            "without": len(scores) - len({f["job_id"] for f in found})}
+
+
+#the parts the caller plays, all the parts there are to choose from, and theirs in every score
+@app.route("/my-parts", methods=["GET"])
+@requires_band(VIEW_OWN_PARTS)
+def get_my_parts():
+    files, problem = with_band_drive(drive_client.list_job_files)
+    return problem or jsonify(my_parts_json(g.member["parts"], saved_scores(files)))
+
+
+#say which parts the caller plays. Body: {"parts": [name, ...]}, from the choices GET gives
+@app.route("/my-parts", methods=["PUT"])
+@requires_band(VIEW_OWN_PARTS)
+def choose_my_parts():
+    body = request.get_json(silent=True)
+    chosen = body.get("parts") if isinstance(body, dict) else None
+    if not isinstance(chosen, list) or not all(isinstance(p, str) for p in chosen):
+        return jsonify({"code": "bad_request", "description": "Say which parts you play."}), 400
+    chosen = list(dict.fromkeys(chosen))
+    if len(chosen) > my_parts.MAX_PARTS:
+        return jsonify({"code": "too_many_parts", "description": f"You can choose up to {my_parts.MAX_PARTS} parts."}), 400
+    files, problem = with_band_drive(drive_client.list_job_files)
+    if problem:
+        return problem
+    scores = saved_scores(files)
+    # one they have already stays, even if the last score with it has gone
+    known = {*my_parts.choices([f for _, _, parts in scores for f in parts]), *g.member["parts"]}
+    if not known.issuperset(chosen):
+        return jsonify({"code": "bad_part", "description": "One of these parts isn't in the band's scores any more. "
+                                                           "Reload the page and choose again."}), 400
+    db.set_member_parts(g.band["id"], g.member["user_id"], chosen)
+    return jsonify(my_parts_json(chosen, scores))
+
+
+#the full score or a part, as a PDF, fetched from the band's Drive for someone who can't open it there. Those who may
+#not see every part get only the ones they play
 @app.route("/scores/<string:job_id>/files/<string:file_id>", methods=["GET"])
-@requires_band(VIEW_SCORES)
+@requires_band(VIEW_OWN_PARTS)
 def get_score_file(job_id, file_id):
     job = own_job(job_id)
     if job is None or job["status"] != "done":
         return not_found()
-    creds = google_auth.get_credentials(g.owner)
-    if creds is None:
-        return drive_not_connected()
-    try:
-        service = drive_client.build_service(creds)
+    # the app can open other files in this Drive, so the file must be tagged as one of this score's
+    def open_file(service):
         file = next(iter(drive_client.get_files(service, [file_id])), None)
         tags = (file or {}).get("appProperties", {})
-        # the app can open other files in this Drive, so the file must be tagged as one of this score's
         if tags.get("bpm_job_id") != job_id or tags.get("bpm_kind") not in ("score", "part") \
                 or file.get("mimeType") != drive_client.PDF_MIME:
-            return not_found()
-        if tags["bpm_kind"] == "part" and VIEW_PARTS not in g.band_permissions:
-            return jsonify({"code": "forbidden", "description": "Your role in this band doesn't allow this."}), 403
+            return None
+        if VIEW_PARTS not in g.band_permissions and not (
+                tags["bpm_kind"] == "part" and my_parts.is_mine(concerts.file_part(file), g.member["parts"])):
+            return None  # as if it weren't there
         pieces = drive_client.read_pieces(service, file_id)
-        first = next(pieces, b"")  # so that a failure to open it can still be reported
-    except Exception as e:
-        if google_auth.disconnect_if_revoked(e, g.owner):
-            return drive_not_connected(google_auth.DRIVE_REVOKED_MESSAGE)
-        log.exception("could not open a file of score %s", job_id)
-        return jsonify({"code": "drive_error", "description": "Could not read Google Drive. Try again."}), 502
+        # the first one now, so that a failure to open it can still be reported
+        return itertools.chain([next(pieces, b"")], pieces)
+    pieces, problem = with_band_drive(open_file)
+    if problem:
+        return problem
+    if pieces is None:
+        return not_found()
     # in pieces: Cloud Run refuses a reply of over 32 MiB sent whole
-    response = Response(itertools.chain([first], pieces), mimetype="application/pdf")
+    response = Response(pieces, mimetype="application/pdf")
     response.headers["Cache-Control"] = "private, no-store"
     return response
 

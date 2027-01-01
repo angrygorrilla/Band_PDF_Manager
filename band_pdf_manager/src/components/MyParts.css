@@ -1,0 +1,72 @@
+/* A player's own parts, and choosing them */
+.choose-parts fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.choose-parts legend {
+  padding: 0;
+  font-size: 1.3em;
+  font-weight: 700;
+}
+
+.choose-parts .checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 0.25rem 1rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.choose-parts .checks label,
+.print-all label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.print-all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
+.print-all p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.my-parts ul {
+  padding: 0;
+  list-style: none;
+}
+
+.my-parts li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.my-parts .piece {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.my-parts input[type="checkbox"],
+.choose-parts input[type="checkbox"] {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+/* fingers need more room than a mouse */
+@media (pointer: coarse) {
+  .choose-parts .checks label,
+  .my-parts li {
+    min-height: 44px;
+  }
+}

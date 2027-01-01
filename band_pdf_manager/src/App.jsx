@@ -11,6 +11,7 @@ import HowItWorks from './components/HowItWorks';
 import SingleFileUploader from './components/SingleFileUploader';
 import FileList from './components/FileList';
 import ConnectDriveButton from './components/ConnectDriveButton';
+import MyParts from './components/MyParts';
 import ReviewSplit from './components/ReviewSplit';
 import ReviewZip from './components/ReviewZip';
 import ReportProblem from './components/ReportProblem';
@@ -56,12 +57,13 @@ const Welcome = () => {
   );
 };
 
-// The app once logged in: the band's scores, and the concerts and members of the band for those who manage them.
+// The app once logged in: for a member, the parts they play. Librarians and admins have the band's scores too, and
+// admins its concerts and members.
 const Home = ({ onRenamed, ...props }) => {
   const band = useBand();
-  const [tab, setTab] = useState("scores");
-  const tabs = [["scores", "Scores"], may(band, "manage_concerts") && ["concerts", "Concerts"],
+  const tabs = [may(band, "manage_scores") && ["scores", "Scores"], ["mine", "My parts"], may(band, "manage_concerts") && ["concerts", "Concerts"],
     may(band, "manage_members") && ["band", "Band"]].filter(Boolean);
+  const [tab, setTab] = useState(tabs[0][0]);
   return (
     <>
       {tabs.length > 1 && (
@@ -74,6 +76,7 @@ const Home = ({ onRenamed, ...props }) => {
         </nav>
       )}
       {tab === "scores" && <Scores {...props} />}
+      {tab === "mine" && <MyParts />}
       {tab === "concerts" && <Concerts />}
       {tab === "band" && <Band onRenamed={onRenamed} />}
     </>
@@ -88,8 +91,6 @@ const Scores = ({ job, setJob, openReview, filesVersion, refreshFiles }) => {
     refreshFiles();
     if (done.kind === "zip") setAdded({ job_id: done.id, title: done.title });
   };
-  // a member only looks at the scores
-  if (!may(band, "manage_scores")) return <FileList refreshKey={filesVersion} />;
   return (
   <>
     <div className="tools">

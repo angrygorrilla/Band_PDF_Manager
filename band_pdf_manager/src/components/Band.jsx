@@ -136,6 +136,7 @@ const Band = ({ onRenamed }) => {
                   <td className="person">
                     {member.name || member.email}{member.is_you && " (you)"}
                     {member.name && <span className="hint">{member.email}</span>}
+                    {member.parts.length > 0 && <span className="hint">Plays {member.parts.join(", ")}</span>}
                   </td>
                   <td>
                     <select aria-label={`Role of ${member.email}`} value={member.role} disabled={!!member.fixed}

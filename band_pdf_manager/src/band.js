@@ -6,7 +6,7 @@ import { createContext, useContext } from "react";
 // without a provider (in a component's own tests) nothing is hidden
 const OWN = {
   id: null, name: "My band", role: "admin", drive: { yours: true, email: "" },
-  permissions: ["view_scores", "view_parts", "manage_scores", "manage_concerts", "manage_members"],
+  permissions: ["view_own_parts", "view_parts", "manage_scores", "manage_concerts", "manage_members"],
 };
 export const BandContext = createContext(OWN);
 export const useBand = () => useContext(BandContext);
