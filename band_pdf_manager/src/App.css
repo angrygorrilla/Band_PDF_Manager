@@ -56,6 +56,16 @@ button.primary:hover:not(:disabled) {
   border-color: #1d4ed8;
 }
 
+/* a button that reads as a link, for what opens like one */
+button.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-size: 1em;
+  text-align: left;
+}
+
 button.large {
   font-size: 1.1em;
   padding: 0.75em 1.5em;

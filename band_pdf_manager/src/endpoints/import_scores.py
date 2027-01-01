@@ -20,7 +20,7 @@ import drive_client
 import file_names
 import google_auth
 import splits
-from auth import requires_auth
+from auth import MANAGE_SCORES, drive_is_yours, requires_band
 
 log = logging.getLogger(__name__)
 import_bp = Blueprint("import_scores", __name__)
@@ -38,6 +38,15 @@ READ_ONLY = "You can’t edit this file, so the app can’t keep track of it. Ma
 
 def _error(code, description, status=400):
     return jsonify({"code": code, "description": description}), status
+
+
+def _not_your_drive():
+    """The error for someone whose own Drive isn't the band's, or None. Google's picker shows them only their own
+    files, which the app couldn't open as the person whose Drive it uses."""
+    if drive_is_yours():
+        return None
+    return _error("not_your_drive", f"Only {g.band['drive_email']} can add files that are in Drive already, because this "
+                                    "band's scores are in their Drive. You can upload the score instead.", 409)
 
 
 def _drive_error(e):
@@ -72,8 +81,10 @@ def _problem(f):
 
 #a key for Google's file picker, which runs in the browser: it lasts an hour and opens only what drive.file does
 @import_bp.route("/google/picker-token", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def picker_token():
+    if problem := _not_your_drive():
+        return problem
     creds = google_auth.get_credentials(g.auth0_sub)
     if creds is None:
         return _error("drive_not_connected", "Connect Google Drive first.", 409)
@@ -125,8 +136,10 @@ def _score_folder(files, folders):
 #read what was chosen, and suggest which part each file is
 #ids: what was chosen; folder_names: {id: name} the librarian typed for folders Google wouldn't name for us
 @import_bp.route("/import/scan", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def scan():
+    if problem := _not_your_drive():
+        return problem
     body = request.get_json(silent=True) or {}
     ids, typed = _ids(body.get("ids")), body.get("folder_names") or {}
     if not ids or not isinstance(typed, dict):
@@ -210,8 +223,10 @@ def read_choices(body):
 
 #add the score (the body is as read_choices says)
 @import_bp.route("/import", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def add():
+    if problem := _not_your_drive():
+        return problem
     title, parts, problem = read_choices(request.get_json(silent=True))
     if problem:
         return problem
@@ -234,7 +249,7 @@ def add():
     except (HttpError, RefreshError) as e:
         return _drive_error(e)
 
-    job_id = db.create_job(g.auth0_sub, f"{title}.pdf", status="awaiting_file")
+    job_id = db.create_job(g.auth0_sub, f"{title}.pdf", status="awaiting_file", band_id=g.band["id"])
     try:
         drive_client.set_tags(service, {i: _tags(job_id, title, *part) for i, part in parts.items()})
     except Exception as e:

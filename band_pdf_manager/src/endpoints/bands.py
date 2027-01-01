@@ -1,0 +1,227 @@
+"""Bands: who is in each one, and what they may do there.
+
+A band's scores, sections and concerts are shared by its members. They are kept in one person's Google Drive: that
+of whoever made the band. The app opens them for the others (pdf_endpoint.get_score_file), using that person's Drive
+connection, so nobody else needs access to the Drive itself.
+
+Members are people who use the app (the users table). Adding someone who doesn't yet lets them in, with only what
+their bands allow (db.MEMBER_ROLE). auth.requires_band checks a member's role on every request.
+"""
+import logging
+
+from flask import Blueprint, g, jsonify, request
+
+import band_csv
+import db
+import splits
+from auth import (MANAGE_MEMBERS, USE_APP, ensure_first_band, requires_auth, requires_band, requires_permission)
+from concerts import EMAIL
+
+log = logging.getLogger(__name__)
+bands_bp = Blueprint("bands", __name__)
+
+MAX_BANDS = 20  # that one person can make
+MAX_MEMBERS = 500
+
+
+def _error(code, description, status=400):
+    return jsonify({"code": code, "description": description}), status
+
+
+def _body():
+    body = request.get_json(silent=True)
+    return body if isinstance(body, dict) else {}
+
+
+def _band_json(band, permissions):
+    return {"id": band["id"], "name": band["name"], "role": band["role"], "permissions": permissions[band["role"]],
+            "drive": {"yours": band["drive_sub"] == g.auth0_sub, "email": band["drive_email"]}}
+
+
+def _permissions():
+    return {r["name"]: r["permissions"] for r in db.list_band_roles()}
+
+
+#the caller's bands. Someone who may have their own gets a first one if they are in none, or if they have scores
+#from before there were bands
+@bands_bp.route("/bands", methods=["GET"])
+@requires_auth
+def list_bands():
+    bands = db.list_bands(db.user_id(g.current_user))
+    if USE_APP in g.permissions and not any(b["drive_sub"] == g.auth0_sub for b in bands) \
+            and (not bands or db.has_records(g.auth0_sub)):
+        ensure_first_band()
+        bands = db.list_bands(db.user_id(g.current_user))
+    permissions = _permissions()
+    return jsonify([_band_json(b, permissions) for b in bands])
+
+
+def _band_name():
+    """(name, error)"""
+    name = splits.clean_name(_body().get("name"))
+    return (name, None) if name else (None, _error("no_name", "Give the band a name."))
+
+
+#make a band, kept in the caller's Drive. Body: {name}
+@bands_bp.route("/bands", methods=["POST"])
+@requires_permission(USE_APP)
+def create_band():
+    name, error = _band_name()
+    if error:
+        return error
+    ensure_first_band()  # so that scores from before there were bands don't end up in the new one
+    me = db.user_id(g.current_user)
+    bands = db.list_bands(me)
+    if sum(b["drive_sub"] == g.auth0_sub for b in bands) >= MAX_BANDS:
+        return _error("too_many_bands", f"You can have up to {MAX_BANDS} bands.", 409)
+    band_id = db.create_band(name, g.auth0_sub, g.current_user)
+    log.info("band %s made", band_id)
+    return jsonify(_band_json({**db.get_band(band_id), "role": db.BAND_ADMIN}, _permissions())), 201
+
+
+@bands_bp.route("/bands/<string:band_id>", methods=["PATCH"])
+@requires_band(MANAGE_MEMBERS)
+def rename_band(band_id):
+    name, error = _band_name()
+    if error:
+        return error
+    db.rename_band(band_id, name)
+    return jsonify(_band_json({**g.band, "name": name, "role": g.band_role}, _permissions()))
+
+
+def _fixed(email):
+    """Why this person's role can't change and they can't be removed, or None. So a band always keeps an
+    admin: the person whose Drive it uses."""
+    if db.user_id(email) == db.user_id(g.band["drive_email"]):
+        return f"The band's scores are in {g.band['drive_email']}'s Google Drive, so they stay its admin."
+    if db.user_id(email) == db.user_id(g.current_user):
+        return "You can't change your own role or remove yourself. Ask another admin of the band."
+    return None
+
+
+def _member_json(member):
+    return {"id": member["user_id"], **{k: member[k] for k in ("email", "name", "role", "added_by", "added_at")},
+            "is_you": member["user_id"] == db.user_id(g.current_user), "fixed": _fixed(member["email"])}
+
+
+@bands_bp.route("/bands/<string:band_id>/members", methods=["GET"])
+@requires_band(MANAGE_MEMBERS)
+def list_members(band_id):
+    return jsonify({"members": [_member_json(m) for m in db.list_band_members(band_id)], "roles": db.list_band_roles()})
+
+
+def _unknown_role(role):
+    names = [r["name"] for r in db.list_band_roles()]
+    return None if role in names else _error("bad_role", f"The role must be one of {', '.join(names)}.")
+
+
+def _person_name(value):
+    return " ".join(value.split())[:band_csv.MAX_NAME] if isinstance(value, str) else ""
+
+
+#add one person. Body: {email, name, role}
+@bands_bp.route("/bands/<string:band_id>/members", methods=["POST"])
+@requires_band(MANAGE_MEMBERS)
+def add_member(band_id):
+    body = _body()
+    email = body["email"].strip().lower() if isinstance(body.get("email"), str) else ""
+    if len(email) > 254 or not EMAIL.fullmatch(email):
+        return _error("bad_email", "Enter one email address, like name@example.com.")
+    if error := _unknown_role(body.get("role")):
+        return error
+    members = db.list_band_members(band_id)
+    if any(m["email"] == email for m in members):
+        return _error("already_added", f"{email} is in this band already.", 409)
+    if len(members) >= MAX_MEMBERS:
+        return _error("too_many_members", f"A band can have up to {MAX_MEMBERS} people.", 409)
+    db.save_band_members(band_id, [{"email": email, "name": _person_name(body.get("name")), "role": body["role"]}],
+                         g.current_user)
+    member = db.get_band_member(band_id, db.user_id(email))
+    log.info("band %s: %s added as %s", band_id, member["user_id"], member["role"])
+    return jsonify(_member_json(member)), 201
+
+
+def _not_a_member():
+    return _error("not_found", "This person isn't in the band any more.", 404)
+
+
+#change a member's name or role. Body: any of {name, role}
+@bands_bp.route("/bands/<string:band_id>/members/<string:id>", methods=["PATCH"])
+@requires_band(MANAGE_MEMBERS)
+def change_member(band_id, id):
+    body, member = _body(), db.get_band_member(band_id, id)
+    if member is None:
+        return _not_a_member()
+    role = body.get("role", member["role"])
+    if error := _unknown_role(role):
+        return error
+    if role != member["role"] and _fixed(member["email"]):
+        return _error("fixed_role", _fixed(member["email"]), 409)
+    name = _person_name(body["name"]) if "name" in body else member["name"]
+    db.save_band_members(band_id, [{"email": member["email"], "name": name, "role": role}], g.current_user)
+    return jsonify(_member_json({**member, "name": name, "role": role}))
+
+
+@bands_bp.route("/bands/<string:band_id>/members/<string:id>", methods=["DELETE"])
+@requires_band(MANAGE_MEMBERS)
+def remove_member(band_id, id):
+    member = db.get_band_member(band_id, id)
+    if member is None:
+        return _not_a_member()
+    if _fixed(member["email"]):
+        return _error("fixed_role", _fixed(member["email"]), 409)
+    db.delete_band_member(band_id, id)
+    log.info("band %s: %s removed", band_id, id)
+    return jsonify({"deleted": True})
+
+
+def _compare(rows, members):
+    """What the band list would do to each row's person: "add", "change", "same", or "skip" with a note of why.
+    Nothing the file leaves out is changed: a blank name or role keeps the one there is, and nobody is removed."""
+    there = {m["email"]: m for m in members}
+    result = []
+    for row in rows:
+        member = there.get(row["email"])
+        answer = {"line": row["line"], "email": row["email"], "was": member and member["role"], "note": row["problem"],
+                  "name": row["name"] or (member["name"] if member else ""),
+                  "role": row["role"] or (member["role"] if member else db.BAND_MEMBER)}
+        if row["problem"]:
+            action = "skip"
+        elif member is None:
+            action = "add"
+        else:
+            if answer["role"] != member["role"] and _fixed(member["email"]):
+                answer.update(role=member["role"], note=_fixed(member["email"]))
+            same = (answer["name"], answer["role"]) == (member["name"], member["role"])
+            action = "same" if same else "change"
+        result.append({**answer, "action": action})
+    return result
+
+
+#a band list as a CSV file, in the form field "file". Answers with what it would do to each person, and does it only
+#if the form also says save=yes. The file is read again then, so what is saved is what is true by that time
+@bands_bp.route("/bands/<string:band_id>/members/csv", methods=["POST"])
+@requires_band(MANAGE_MEMBERS)
+def upload_members(band_id):
+    file = request.files.get("file")
+    if file is None:
+        return _error("no_file", "Choose a CSV file.")
+    data = file.read(band_csv.MAX_BYTES + 1)
+    if len(data) > band_csv.MAX_BYTES:
+        return _error("file_too_large", "This file is larger than 1 MB, which is too big for a band list.", 413)
+    try:
+        found = band_csv.read(data)
+    except band_csv.BandListError as e:
+        return _error("bad_csv", str(e))
+    members = db.list_band_members(band_id)
+    rows = _compare(found["rows"], members)
+    total = len(members) + sum(r["action"] == "add" for r in rows)
+    if total > MAX_MEMBERS:
+        return _error("too_many_members", f"A band can have up to {MAX_MEMBERS} people. With this list it would have "
+                                          f"{total}.", 409)
+    save = request.form.get("save") == "yes"
+    if save:
+        changes = [r for r in rows if r["action"] in ("add", "change")]
+        db.save_band_members(band_id, changes, g.current_user)
+        log.info("band %s: %d people added or changed from a list", band_id, len(changes))
+    return jsonify({"rows": rows, "ignored": found["ignored"], "saved": save})

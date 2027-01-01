@@ -39,7 +39,7 @@ import drive_client
 import google_auth
 import part_names
 import splits
-from auth import requires_auth
+from auth import (MANAGE_CONCERTS, connect_drive_message, drive_is_yours, in_band, requires_band)
 
 log = logging.getLogger(__name__)
 concerts_bp = Blueprint("concerts", __name__)
@@ -128,8 +128,8 @@ def with_chairs(sections):
     return result
 
 
-def list_sections_with_chairs(auth0_sub):
-    return with_chairs(db.list_sections(auth0_sub))
+def list_sections_with_chairs(auth0_sub, band_id):
+    return with_chairs(db.list_sections(auth0_sub, band_id))
 
 
 #{job id: [its files in Drive]}, the full score first and then the parts by name
@@ -360,7 +360,7 @@ class Update:
     def sync(self, notify, message):
         concert, service = self.concert, self.service
         account = db.get_google_account(concert["auth0_sub"])
-        plan = make_plan(concert, list_sections_with_chairs(concert["auth0_sub"]), sources_by_job(service),
+        plan = make_plan(concert, list_sections_with_chairs(concert["auth0_sub"], db.band_of(concert)), sources_by_job(service),
                          drive_client.list_concert_files(service, concert["id"]), account["google_email"])
         if plan["missing"]:
             raise ConcertError("Something was deleted in Google Drive. Choose what to do about it, then update again.")
@@ -508,10 +508,6 @@ def _busy():
     return _error("busy", "This concert is being updated in Drive. Wait for it to finish.", 409)
 
 
-def _own(record):
-    return record if record is not None and record["auth0_sub"] == g.auth0_sub else None
-
-
 def _body():
     body = request.get_json(silent=True)
     return body if isinstance(body, dict) else {}
@@ -520,15 +516,20 @@ def _body():
 #run f(service) for the caller; returns (result, None), or (None, a response saying why Drive can't be used)
 def _with_drive(f):
     try:
-        service = drive_service(g.auth0_sub)
+        service = drive_service(g.owner)
         if service is None:
-            return None, _error("drive_not_connected", NO_DRIVE_MESSAGE, 409)
+            return None, _error("drive_not_connected", connect_drive_message(), 409)
         return f(service), None
     except Exception as e:
-        if google_auth.disconnect_if_revoked(e, g.auth0_sub):
-            return None, _error("drive_not_connected", google_auth.DRIVE_REVOKED_MESSAGE, 409)
+        if google_auth.disconnect_if_revoked(e, g.owner):
+            return None, _error("drive_not_connected", connect_drive_message(google_auth.DRIVE_REVOKED_MESSAGE), 409)
         log.exception("reading Drive for concerts failed")
-        return None, _error("drive_error", "Could not read your Google Drive. Try again.", 502)
+        return None, _error("drive_error", "Could not read Google Drive. Try again.", 502)
+
+
+#a link to a folder in the band's Drive, for the person whose Drive it is: it wouldn't open for anyone else
+def _folder_url(folder_id):
+    return drive_client.folder_url(folder_id) if folder_id and drive_is_yours() else None
 
 
 #the addresses in a list or in pasted text ("Ann <ann@x.org>, bob@x.org"), and what could not be read as one
@@ -560,16 +561,16 @@ def section_json(section):
 
 
 @concerts_bp.route("/sections", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def list_sections():
-    return jsonify([section_json(s) for s in db.list_sections(g.auth0_sub)])
+    return jsonify([section_json(s) for s in db.list_sections(g.owner, g.band["id"])])
 
 
 #the fields of a section from the request, or a response saying what is wrong with them
 def _section_fields(own_id=None):
     body = _body()
     name = splits.clean_name(body.get("name"))
-    problem = _name_problem(name, db.list_sections(g.auth0_sub), own_id, "section")
+    problem = _name_problem(name, db.list_sections(g.owner, g.band["id"]), own_id, "section")
     if problem:
         return None, problem
     instruments = body.get("instruments")
@@ -610,18 +611,18 @@ def _players(value, emails, instruments, section_name):
 
 
 @concerts_bp.route("/sections", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def create_section():
     fields, problem = _section_fields()
     if problem:
         return problem
-    return jsonify(section_json(db.get_section(db.create_section(g.auth0_sub, **fields)))), 201
+    return jsonify(section_json(db.get_section(db.create_section(g.owner, band_id=g.band["id"], **fields)))), 201
 
 
 @concerts_bp.route("/sections/<string:section_id>", methods=["PUT"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def update_section(section_id):
-    if _own(db.get_section(section_id)) is None:
+    if in_band(db.get_section(section_id)) is None:
         return _error("not_found", "Section not found", 404)
     fields, problem = _section_fields(section_id)
     if problem:
@@ -632,9 +633,9 @@ def update_section(section_id):
 
 #its folders stay in Drive, still shared, until each concert is updated
 @concerts_bp.route("/sections/<string:section_id>", methods=["DELETE"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def delete_section(section_id):
-    if _own(db.get_section(section_id)) is None:
+    if in_band(db.get_section(section_id)) is None:
         return _error("not_found", "Section not found", 404)
     db.delete_section(section_id)
     return jsonify({"deleted": True})
@@ -648,7 +649,8 @@ def concert_json(concert):
         "busy": concert["status"] in db.BUSY_CONCERT,
         "action": (concert["task"] or {}).get("action"),
         "dropped_count": len(concert["dropped"]),
-        "folder_url": drive_client.folder_url(folder_id) if folder_id else None,
+        "in_drive": bool(folder_id),
+        "folder_url": _folder_url(folder_id),
     }
 
 
@@ -666,7 +668,8 @@ def plan_json(plan, concert, sources):
         "scores": [{"job_id": j, "title": titles[j], "in_drive": bool(sources.get(j))} for j in concert["score_ids"]],
         "sections": [{
             "id": p["section"]["id"], "name": p["section"]["name"], "empty": p["empty"],
-            "folder_url": drive_client.folder_url(p["folder"]["folder_id"]) if p["exists"] else None,
+            "in_drive": p["exists"],
+            "folder_url": _folder_url(p["folder"]["folder_id"]) if p["exists"] else None,
             "copied": [r["name"] for r in p["present"].values()],
             "to_copy": [f["name"] for f in p["copy"]],
             "to_remove": [r["name"] for r in p["remove"]],
@@ -683,17 +686,17 @@ def plan_json(plan, concert, sources):
 def _read_plan(concert):
     def read(service):
         sources = sources_by_job(service)
-        plan = make_plan(concert, list_sections_with_chairs(g.auth0_sub), sources,
+        plan = make_plan(concert, list_sections_with_chairs(g.owner, g.band["id"]), sources,
                          drive_client.list_concert_files(service, concert["id"]),
-                         (db.get_google_account(g.auth0_sub) or {}).get("google_email"))
+                         (db.get_google_account(g.owner) or {}).get("google_email"))
         return plan, sources
     return _with_drive(read)
 
 
 @concerts_bp.route("/concerts", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def list_concerts():
-    return jsonify([concert_json(c) for c in db.list_concerts(g.auth0_sub)])
+    return jsonify([concert_json(c) for c in db.list_concerts(g.owner, g.band["id"])])
 
 
 #the caller's scores among these job ids, without repeats; None if any is not a saved score of theirs
@@ -702,28 +705,28 @@ def _checked_scores(ids):
         return None
     ids = list(dict.fromkeys(ids))
     for job_id in ids:
-        job = _own(db.get_job(job_id))
+        job = in_band(db.get_job(job_id))
         if job is None or job["status"] != "done":
             return None
     return ids
 
 
 def _bad_scores():
-    return _error("bad_scores", "One of these scores is not saved in your Drive.", 400)
+    return _error("bad_scores", "One of these scores is not saved in this band.", 400)
 
 
 @concerts_bp.route("/concerts", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def create_concert():
     body = _body()
     name = splits.clean_name(body.get("name"))
-    problem = _name_problem(name, db.list_concerts(g.auth0_sub), None, "concert")
+    problem = _name_problem(name, db.list_concerts(g.owner, g.band["id"]), None, "concert")
     if problem:
         return problem
     score_ids = _checked_scores(body.get("score_ids", []))
     if score_ids is None:
         return _bad_scores()
-    return jsonify(concert_json(db.get_concert(db.create_concert(g.auth0_sub, name, score_ids=score_ids)))), 201
+    return jsonify(concert_json(db.get_concert(db.create_concert(g.owner, name, band_id=g.band["id"], score_ids=score_ids)))), 201
 
 
 def _concert_not_found():
@@ -732,9 +735,9 @@ def _concert_not_found():
 
 #a concert, and (unless it is being worked on) how it compares with Drive
 @concerts_bp.route("/concerts/<string:concert_id>", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def get_concert(concert_id):
-    concert = _own(db.get_concert(concert_id))
+    concert = in_band(db.get_concert(concert_id))
     if concert is None:
         return _concert_not_found()
     if concert["status"] in db.BUSY_CONCERT:
@@ -747,15 +750,15 @@ def get_concert(concert_id):
 
 #change any of: name, score_ids, skip_sections; put_back: true forgets which files were left out
 @concerts_bp.route("/concerts/<string:concert_id>", methods=["PUT"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def update_concert(concert_id):
-    concert = _own(db.get_concert(concert_id))
+    concert = in_band(db.get_concert(concert_id))
     if concert is None:
         return _concert_not_found()
     body, fields = _body(), {}
     if "name" in body:
         fields["name"] = splits.clean_name(body["name"])
-        problem = _name_problem(fields["name"], db.list_concerts(g.auth0_sub), concert_id, "concert")
+        problem = _name_problem(fields["name"], db.list_concerts(g.owner, g.band["id"]), concert_id, "concert")
         if problem:
             return problem
     if "score_ids" in body:
@@ -790,9 +793,9 @@ def _start(concert_id, task):
 
 #bring Drive up to date in the background. Body: {"notify": email new people a link, "message": to go with it}
 @concerts_bp.route("/concerts/<string:concert_id>/sync", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def sync_concert(concert_id):
-    concert = _own(db.get_concert(concert_id))
+    concert = in_band(db.get_concert(concert_id))
     if concert is None:
         return _concert_not_found()
     if concert["status"] in db.BUSY_CONCERT:
@@ -812,9 +815,9 @@ def sync_concert(concert_id):
 #answer what to do about things deleted in Drive. Body: {"choices": {key: "recreate" or "drop"}}, a choice for
 #everything the plan lists as missing. Dropping the concert's own folder deletes the concert here
 @concerts_bp.route("/concerts/<string:concert_id>/resolve", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def resolve_concert(concert_id):
-    concert = _own(db.get_concert(concert_id))
+    concert = in_band(db.get_concert(concert_id))
     if concert is None:
         return _concert_not_found()
     if concert["status"] in db.BUSY_CONCERT:
@@ -838,28 +841,28 @@ def resolve_concert(concert_id):
 
 #move the concert's folders in Drive to the trash and end the players' access, but keep the concert here
 @concerts_bp.route("/concerts/<string:concert_id>/clean", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def clean_concert(concert_id):
-    if _own(db.get_concert(concert_id)) is None:
+    if in_band(db.get_concert(concert_id)) is None:
         return _concert_not_found()
-    if db.get_google_account(g.auth0_sub) is None:
-        return _error("drive_not_connected", NO_DRIVE_MESSAGE, 409)
+    if db.get_google_account(g.owner) is None:
+        return _error("drive_not_connected", connect_drive_message(), 409)
     return _start(concert_id, {"action": "clean"})
 
 
 #delete the concert. ?drive=trash also moves its folders in Drive to the trash; ?drive=keep leaves them, shared
 @concerts_bp.route("/concerts/<string:concert_id>", methods=["DELETE"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def delete_concert(concert_id):
-    concert = _own(db.get_concert(concert_id))
+    concert = in_band(db.get_concert(concert_id))
     if concert is None:
         return _concert_not_found()
     drive = request.args.get("drive")
     if drive not in ("trash", "keep"):
         return _error("choice_needed", "Say whether to keep or trash the folders in Drive.", 400)
     if drive == "trash" and concert["made"].get("folder_id"):
-        if db.get_google_account(g.auth0_sub) is None:
-            return _error("drive_not_connected", NO_DRIVE_MESSAGE, 409)
+        if db.get_google_account(g.owner) is None:
+            return _error("drive_not_connected", connect_drive_message(), 409)
         return _start(concert_id, {"action": "delete"})
     if not db.delete_concert(concert_id, db.IDLE_CONCERT):
         return _busy()
@@ -868,7 +871,7 @@ def delete_concert(concert_id):
 
 #concert folders in Drive that no concert here goes with, eg. one that was deleted here and kept in Drive
 @concerts_bp.route("/concert-folders", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def list_leftovers():
     folders, problem = _with_drive(drive_client.list_concert_folders)
     if problem:
@@ -881,7 +884,7 @@ def list_leftovers():
 #bring back a concert from its folder in Drive. Body: {"trash": true} brings it back only to delete it with its
 #folders, which the worker then does as for any concert
 @concerts_bp.route("/concert-folders/<string:concert_id>", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_CONCERTS)
 def restore_concert(concert_id):
     if not re.fullmatch(r"[0-9a-f]{32}", concert_id) or db.get_concert(concert_id) is not None:
         return _concert_not_found()
@@ -895,18 +898,18 @@ def restore_concert(concert_id):
     trash = _body().get("trash") is True
     name = splits.clean_name(folder["name"]) or "Concert"
     if not trash:
-        taken = {splits.name_key(c["name"]) for c in db.list_concerts(g.auth0_sub)}
+        taken = {splits.name_key(c["name"]) for c in db.list_concerts(g.owner, g.band["id"])}
         name = next(n for n in (name, *(f"{name} ({i})" for i in range(2, 1000))) if splits.name_key(n) not in taken)
         # who the app shared each folder with is not tagged in Drive: match the sections' own lists
         permissions = {f["id"]: f.get("permissions", []) for f in tree}
-        emails = {s["id"]: set(s["emails"]) for s in list_sections_with_chairs(g.auth0_sub)}
+        emails = {s["id"]: set(s["emails"]) for s in list_sections_with_chairs(g.owner, g.band["id"])}
         for section_id, section in made["sections"].items():
             section["shared"] = {p["emailAddress"].lower(): p["id"] for p in permissions.get(section["folder_id"], [])
                                  if (p.get("emailAddress") or "").lower() in emails.get(section_id, ())
                                  and p.get("role") != "owner"}
     jobs = dict.fromkeys(r["job"] for s in made["sections"].values() for r in s["files"].values())
-    db.create_concert(g.auth0_sub, name, concert_id=concert_id, made=made, status="done",
-                      score_ids=[j for j in jobs if j and _own(db.get_job(j)) is not None])
+    db.create_concert(g.owner, name, concert_id=concert_id, band_id=g.band["id"], made=made, status="done",
+                      score_ids=[j for j in jobs if j and in_band(db.get_job(j)) is not None])
     if trash:
         return _start(concert_id, {"action": "delete"})
     return jsonify(concert_json(db.get_concert(concert_id))), 201

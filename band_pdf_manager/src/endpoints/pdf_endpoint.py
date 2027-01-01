@@ -1,5 +1,6 @@
 """Flask API: upload a full score, let the librarian check how it splits into parts, then put the parts in their Google Drive."""
 import io
+import itertools
 import logging
 import os
 import re
@@ -8,11 +9,12 @@ import threading
 from datetime import datetime, timedelta, timezone
 from queue import Queue
 
-from flask import Flask, g, jsonify, request, send_file
+from flask import Flask, Response, g, jsonify, request, send_file
 from flask_cors import CORS
 from google.auth.exceptions import RefreshError
 from werkzeug.exceptions import RequestEntityTooLarge
 
+import bands
 import concerts
 import db
 import drive_client
@@ -22,7 +24,8 @@ import job_files
 import splits
 import task_queue
 import zip_scores
-from auth import register_auth_error_handler, requires_auth
+from auth import (BAND_HEADER, MANAGE_SCORES, VIEW_PARTS, VIEW_SCORES, connect_drive_message, drive_is_yours, in_band,
+                  register_auth_error_handler, requires_band)
 from google_auth import google_bp
 from reports import reports_bp
 from users import users_bp
@@ -61,11 +64,12 @@ FRONTEND_ORIGINS = os.environ.get(
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 # flask_cors answers OPTIONS pre-flights and adds the CORS headers to every response.
-CORS(app, origins=FRONTEND_ORIGINS, allow_headers=["Authorization", "Content-Type"])
+CORS(app, origins=FRONTEND_ORIGINS, allow_headers=["Authorization", "Content-Type", BAND_HEADER])
 register_auth_error_handler(app)
 app.register_blueprint(google_bp)
 app.register_blueprint(reports_bp)
 app.register_blueprint(users_bp)
+app.register_blueprint(bands.bands_bp)
 app.register_blueprint(import_scores.import_bp)
 
 #setup queue for simple multithreading - could eventually be switched to celery
@@ -483,7 +487,7 @@ def job_json(job):
         "parts_count": job["parts_count"],
         "page_count": job["page_count"],
         "error": job["error"],
-        "drive_folder_url": drive_client.folder_url(folder) if folder else None,
+        "drive_folder_url": drive_client.folder_url(folder) if folder and drive_is_yours() else None,
         "created_at": job["created_at"],
         "updated_at": job["updated_at"],
         "reviewed_at": job["reviewed_at"],
@@ -497,12 +501,13 @@ def not_found():
     return jsonify({"code": "not_found", "description": "Job not found"}), 404
 
 
-#the caller's own job, or None; another user's job looks the same as a missing one
+#the band's job, or None; another band's job looks the same as a missing one
 def own_job(job_id):
-    job = db.get_job(job_id)
-    if job is None or job["auth0_sub"] != g.auth0_sub:
-        return None
-    return job
+    return in_band(db.get_job(job_id))
+
+
+def drive_not_connected(yours="Connect Google Drive first."):
+    return jsonify({"code": "drive_not_connected", "description": connect_drive_message(yours)}), 409
 
 
 def not_in_review(job):
@@ -511,28 +516,30 @@ def not_in_review(job):
 
 
 @app.route("/jobs", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def list_jobs():
-    return jsonify([job_json(j) for j in db.list_jobs(g.auth0_sub)])
+    return jsonify([job_json(j) for j in db.list_jobs(g.owner, band_id=g.band["id"])])
 
 
 def drive_file_json(f):
-    return {"id": f["id"], "name": f["name"], "url": f.get("webViewLink"),
+    # a link into the Drive opens only for the person whose it is. The app fetches the file for anyone else (get_score_file)
+    return {"id": f["id"], "name": f["name"], "url": f.get("webViewLink") if drive_is_yours() else None,
             "instrument": f.get("appProperties", {}).get("bpm_instrument")}
 
 
-#the user's finished scores, newest first, each with the files still in their Drive
+#the band's finished scores, newest first, each with the files still in Drive. Only the number of parts is given to
+#those who may not open them
 @app.route("/files", methods=["GET"])
-@requires_auth
+@requires_band(VIEW_SCORES)
 def list_files():
-    creds = google_auth.get_credentials(g.auth0_sub)
+    creds = google_auth.get_credentials(g.owner)
     if creds is None:
-        return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive to see your parts"}), 409
+        return drive_not_connected("Connect Google Drive to see your parts")
     try:
         files = drive_client.list_job_files(drive_client.build_service(creds))
     except Exception as e:
-        if google_auth.disconnect_if_revoked(e, g.auth0_sub):
-            return jsonify({"code": "drive_not_connected", "description": google_auth.DRIVE_REVOKED_MESSAGE}), 409
+        if google_auth.disconnect_if_revoked(e, g.owner):
+            return drive_not_connected(google_auth.DRIVE_REVOKED_MESSAGE)
         log.exception("listing Drive files failed")
         return jsonify({"code": "drive_error", "description": "Could not read your Google Drive. Try again."}), 502
 
@@ -541,7 +548,7 @@ def list_files():
         by_job.setdefault(f.get("appProperties", {}).get("bpm_job_id"), []).append(f)
 
     scores = []
-    for job in db.list_jobs(g.auth0_sub, limit=500):
+    for job in db.list_jobs(g.owner, 500, g.band["id"]):
         job_files = by_job.get(job["id"])
         if job["status"] != "done" or not job_files:
             continue  # unfinished, or its folder was deleted from Drive
@@ -553,18 +560,52 @@ def list_files():
             "job_id": job["id"],
             "title": score_title(job["filename"]),
             "created_at": job["created_at"],
-            "folder_url": drive_client.folder_url(job["drive_folder_id"]) if job["drive_folder_id"] else None,
+            "folder_url": drive_client.folder_url(job["drive_folder_id"]) if job["drive_folder_id"] and drive_is_yours() else None,
             "has_split": not job.get("imported") and not zip_scores.is_zip(job["filename"]),  # one that can be changed
             "imported": bool(job.get("imported")),  # its files were in Drive already: they are the user's own
             "score": drive_file_json(score) if score else None,
+            "parts_count": len(parts),
             "parts": [{**drive_file_json(f), "copies": copies.get(f["appProperties"].get("bpm_instrument"), 1)}
-                      for f in parts],
+                      for f in parts] if VIEW_PARTS in g.band_permissions else [],
         })
     return jsonify(scores)
 
 
+#the full score or a part, as a PDF, fetched from the band's Drive for someone who can't open it there
+@app.route("/scores/<string:job_id>/files/<string:file_id>", methods=["GET"])
+@requires_band(VIEW_SCORES)
+def get_score_file(job_id, file_id):
+    job = own_job(job_id)
+    if job is None or job["status"] != "done":
+        return not_found()
+    creds = google_auth.get_credentials(g.owner)
+    if creds is None:
+        return drive_not_connected()
+    try:
+        service = drive_client.build_service(creds)
+        file = next(iter(drive_client.get_files(service, [file_id])), None)
+        tags = (file or {}).get("appProperties", {})
+        # the app can open other files in this Drive, so the file must be tagged as one of this score's
+        if tags.get("bpm_job_id") != job_id or tags.get("bpm_kind") not in ("score", "part") \
+                or file.get("mimeType") != drive_client.PDF_MIME:
+            return not_found()
+        if tags["bpm_kind"] == "part" and VIEW_PARTS not in g.band_permissions:
+            return jsonify({"code": "forbidden", "description": "Your role in this band doesn't allow this."}), 403
+        pieces = drive_client.read_pieces(service, file_id)
+        first = next(pieces, b"")  # so that a failure to open it can still be reported
+    except Exception as e:
+        if google_auth.disconnect_if_revoked(e, g.owner):
+            return drive_not_connected(google_auth.DRIVE_REVOKED_MESSAGE)
+        log.exception("could not open a file of score %s", job_id)
+        return jsonify({"code": "drive_error", "description": "Could not read Google Drive. Try again."}), 502
+    # in pieces: Cloud Run refuses a reply of over 32 MiB sent whole
+    response = Response(itertools.chain([first], pieces), mimetype="application/pdf")
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @app.route("/jobs/<string:job_id>", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def get_job(job_id):
     job = own_job(job_id)
     if job is None:
@@ -574,7 +615,7 @@ def get_job(job_id):
 
 #the split OCR proposed, for the librarian to check
 @app.route("/jobs/<string:job_id>/split", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def get_split(job_id):
     job = own_job(job_id)
     if job is None:
@@ -595,7 +636,7 @@ def get_split(job_id):
 
 #open a saved score again to change its split (see reopen.py). Opening one that is already open gives the same job
 @app.route("/jobs/<string:job_id>/reopen", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def reopen_job(job_id):
     saved = own_job(job_id)
     if saved is None or saved["status"] != "done" or saved.get("replaces"):
@@ -603,13 +644,13 @@ def reopen_job(job_id):
     if saved.get("imported") or zip_scores.is_zip(saved["filename"]):
         return jsonify({"code": "imported", "description": "This score's parts were added as they are, so there is no split "
                                                            "to change. Remove it and add it again to correct its parts."}), 409
-    if db.get_google_account(g.auth0_sub) is None:
-        return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive first."}), 409
-    open_already = next((j for j in db.list_jobs(g.auth0_sub, limit=500) if j.get("replaces") == job_id
+    if db.get_google_account(g.owner) is None:
+        return drive_not_connected()
+    open_already = next((j for j in db.list_jobs(g.owner, 500, g.band["id"]) if j.get("replaces") == job_id
                          and j["status"] in ("review", *db.UNFINISHED_STATUSES)), None)
     if open_already:
         return jsonify(job_json(open_already))
-    new_id = db.create_job(g.auth0_sub, saved["filename"], status="awaiting_file")
+    new_id = db.create_job(g.owner, saved["filename"], status="awaiting_file", band_id=g.band["id"])
     db.update_job(new_id, "queued", replaces=job_id)
     enqueue(READ, new_id)
     return jsonify(job_json(db.get_job(new_id))), 202
@@ -619,14 +660,14 @@ def reopen_job(job_id):
 #(import_scores.py) is only forgotten, since its files are the user's own. The list of scores follows
 #Drive (see list_files), so taking the folder out of the trash brings the score back
 @app.route("/scores/<string:job_id>", methods=["DELETE"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def remove_score(job_id):
     job = own_job(job_id)
     if job is None or job["status"] != "done" or not (job["drive_folder_id"] or job.get("imported")):
         return not_found()
-    creds = google_auth.get_credentials(g.auth0_sub)
+    creds = google_auth.get_credentials(g.owner)
     if creds is None:
-        return jsonify({"code": "drive_not_connected", "description": "Connect Google Drive first."}), 409
+        return drive_not_connected()
     try:
         service = drive_client.build_service(creds)
         if job.get("imported"):
@@ -634,8 +675,8 @@ def remove_score(job_id):
         else:
             drive_client.trash(service, job["drive_folder_id"])
     except Exception as e:
-        if google_auth.disconnect_if_revoked(e, g.auth0_sub):
-            return jsonify({"code": "drive_not_connected", "description": google_auth.DRIVE_REVOKED_MESSAGE}), 409
+        if google_auth.disconnect_if_revoked(e, g.owner):
+            return drive_not_connected(google_auth.DRIVE_REVOKED_MESSAGE)
         log.exception("could not remove score %s", job_id)
         return jsonify({"code": "drive_error", "description": "Could not change your Google Drive. Try again."}), 502
     return jsonify({"removed": True})
@@ -643,7 +684,7 @@ def remove_score(job_id):
 
 #the split came from the score's bookmarks (or, for a score opened again, its last save) and they are no use: read the pages with OCR after all
 @app.route("/jobs/<string:job_id>/scan", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def scan_pages(job_id):
     job = own_job(job_id)
     if job is None:
@@ -658,7 +699,7 @@ def scan_pages(job_id):
 
 #one page of the score as a PNG, numbered from 1
 @app.route("/jobs/<string:job_id>/pages/<int:page>.png", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def get_page_image(job_id, page):
     job = own_job(job_id)
     if job is None:
@@ -677,7 +718,7 @@ def get_page_image(job_id, page):
 #save the librarian's split; the score is then split and uploaded in the background.
 #Body: {"segments": ..., "flat": true to use no folders, "title": the piece's new name, if it was given one}
 @app.route("/jobs/<string:job_id>/split", methods=["PUT"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def save_split(job_id):
     job = own_job(job_id)
     if job is None:
@@ -708,7 +749,7 @@ def save_split(job_id):
 
 #the files in a zipped folder, for the librarian to check
 @app.route("/jobs/<string:job_id>/zip", methods=["GET"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def get_zip(job_id):
     job = own_job(job_id)
     if job is None:
@@ -720,7 +761,7 @@ def get_zip(job_id):
 
 #save the files the librarian chose from a zipped folder (the body is as import_scores.read_choices says)
 @app.route("/jobs/<string:job_id>/zip", methods=["PUT"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def save_zip_choices(job_id):
     job = own_job(job_id)
     if job is None:
@@ -744,7 +785,7 @@ def save_zip_choices(job_id):
 
 #cancel an upload that is waiting to be checked
 @app.route("/jobs/<string:job_id>", methods=["DELETE"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def cancel_job(job_id):
     job = own_job(job_id)
     if job is None:
@@ -762,9 +803,8 @@ def new_upload_problem(filename, zips=False):
     if not allowed_file(filename) and not (zips and zip_scores.is_zip(filename)):
         return jsonify({"code": "bad_file_type", "description": "Choose a PDF, or a .zip of a score's parts" if zips
                         else "Only PDF files are supported"}), 400
-    if db.get_google_account(g.auth0_sub) is None:
-        return jsonify({"code": "drive_not_connected",
-                        "description": "Connect Google Drive before uploading"}), 409
+    if db.get_google_account(g.owner) is None:
+        return drive_not_connected("Connect Google Drive before uploading")
     return None
 
 
@@ -772,7 +812,7 @@ def new_upload_problem(filename, zips=False):
 #that is a signed URL to the bucket; otherwise the API itself (PUT /jobs/<id>/file). Then the browser
 #calls POST /jobs/<id>/uploaded. Body: {"filename": ..., "size": bytes}
 @app.route("/jobs", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def start_upload():
     body = request.get_json(silent=True) or {}
     filename = display_filename(str(body.get("filename") or ""))
@@ -782,7 +822,7 @@ def start_upload():
     size = body.get("size")
     if isinstance(size, int) and size > MAX_UPLOAD_BYTES:
         return too_large()
-    job_id = db.create_job(g.auth0_sub, filename, status="awaiting_file")
+    job_id = db.create_job(g.owner, filename, status="awaiting_file", band_id=g.band["id"])
     content_type = "application/zip" if zip_scores.is_zip(filename) else "application/pdf"
     target = job_files.current().upload_target(job_id, content_type)
     if target is None:
@@ -798,7 +838,7 @@ def not_awaiting_file(job):
 
 #the PDF of an upload, sent to the API (when job files are not in Cloud Storage)
 @app.route("/jobs/<string:job_id>/file", methods=["PUT"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def receive_file(job_id):
     job = own_job(job_id)
     if job is None:
@@ -811,7 +851,7 @@ def receive_file(job_id):
 
 #the browser has sent the PDF: check it arrived, is a PDF and is not too big, then read it in the background
 @app.route("/jobs/<string:job_id>/uploaded", methods=["POST"])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def file_uploaded(job_id):
     job = own_job(job_id)
     if job is None:
@@ -835,7 +875,7 @@ def file_uploaded(job_id):
         db.update_job(job_id, "error", from_status="awaiting_file", error=problem[0].get_json()["description"])
         files.delete(job_id)
         return problem
-    if not db.update_job(job_id, "queued", from_status="awaiting_file"):
+    if not db.update_job(job_id, "queued", from_status="awaiting_file", band_id=g.band["id"]):
         return not_awaiting_file(db.get_job(job_id))
     enqueue(READ, job_id)
     return jsonify(job_json(db.get_job(job_id))), 202
@@ -844,7 +884,7 @@ def file_uploaded(job_id):
 #upload the pdf for an entire song in one request; it is split and put in the user's Drive in the background.
 #Kept for small files and older clients: Cloud Run refuses requests over 32 MiB, so the app uses POST /jobs
 @app.route('/', methods=['POST'])
-@requires_auth
+@requires_band(MANAGE_SCORES)
 def upload_file():
     file = request.files.get('file')
     if file is None:
@@ -854,7 +894,7 @@ def upload_file():
     if problem:
         return problem
 
-    job_id = db.create_job(g.auth0_sub, filename)
+    job_id = db.create_job(g.owner, filename, band_id=g.band["id"])
     job_files.current().save_score(job_id, file)
     enqueue(READ, job_id)
     return jsonify(job_json(db.get_job(job_id))), 202

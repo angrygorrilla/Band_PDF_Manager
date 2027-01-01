@@ -13,14 +13,15 @@
 </head>
 <body>
   <h1>Privacy policy</h1>
-  <p><small>Band PDF Manager · last updated 29 December 2026</small></p>
+  <p><small>Band PDF Manager · last updated 31 December 2026</small></p>
 
   <p>Band PDF Manager splits a band's scanned score into one PDF per part and saves those parts to your Google Drive. This page says what it collects, why, and how long it keeps it.</p>
 
   <h2>What we collect</h2>
   <ul>
-    <li><strong>Your login.</strong> You log in with your Google account, through Firebase Authentication, a Google service. It keeps your name, email address, picture and Google account ID. We store your scores and your Drive connection under that ID, and use your email address to check that you may use the app. An admin adds your address to the list of people who may, and we keep it there with your role, who added you and when. Logging in does not give us access to your Drive.</li>
+    <li><strong>Your login.</strong> You log in with your Google account, through Firebase Authentication, a Google service. It keeps your name, email address, picture and Google account ID. We store your scores and your Drive connection under that ID, and use your email address to check that you may use the app. An admin adds your address to the list of people who may, or your band's admin adds it to the band, and we keep it there with your role, who added you and when. Logging in does not give us access to your Drive.</li>
     <li><strong>Your Google Drive connection.</strong> When you connect Drive, we keep the Google account's email address, a refresh token, and the ID of the folder we create for your scores. The token is encrypted before it is stored.</li>
+    <li><strong>Your band's members.</strong> The email address, name and role of each person a band's admins add, one at a time or from a list they upload, and who added them and when. The band's admins can see these. We do not keep the uploaded list itself. Only add people who are happy to be in it.</li>
     <li><strong>Your band's sections and concerts.</strong> The names you give them, the scores in each concert, the folders made for it in your Drive, the email addresses you enter for each section, and the parts you say each person plays. Only add people who are happy to be sent music this way.</li>
     <li><strong>The scores you upload.</strong> We keep each PDF, or zipped folder of parts, and images of its pages, while it is being read, reviewed and saved.</li>
     <li><strong>Scores you add from your Drive.</strong> When you choose files in Google's file picker, we read their names and the names of their folders, to work out which part each one is. We do not download them.</li>
@@ -30,7 +31,8 @@
 
   <h2>How we use Google user data</h2>
   <p>The app asks only for the <code>drive.file</code> permission. With it, the app can see and change only the files and folders it creates in your Drive, and those you choose in Google's file picker. It cannot see anything else in your Drive.</p>
-  <p>We use that permission to create a folder for each score and save its parts there and, when you update a concert, to copy those parts into the concert's folders and share the folders with the addresses you entered. For a score you add from your Drive, we mark the files you chose with its title and their parts, and leave them where they are; removing the score takes the marks off. Nothing is shared until you press “Update Drive”. We do not read, sell, share or use your Google data for advertising, or for anything other than this.</p>
+  <p>We use that permission to create a folder for each score and save its parts there and, when you update a concert, to copy those parts into the concert's folders and share the folders with the addresses you entered. For a score you add from your Drive, we mark the files you chose with its title and their parts, and leave them where they are; removing the score takes the marks off. No folder is shared until you press “Update Drive”.</p>
+  <p>If you make a band, its scores are saved in your Drive, and the app uses your Drive connection to show them to the people in the band: members can open each full score, librarians and admins can open the parts too, and librarians and admins can add, change and remove scores. The band's admins can also make and share its concert folders. They reach only the scores saved for that band, through the app, and get no other access to your Drive. Librarians and admins can see the email address you log in with, as the owner of that Drive. We do not read, sell, share or use your Google data for advertising, or for anything other than this.</p>
   <p>Band PDF Manager's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 
   <h2>Who processes your data</h2>
@@ -47,6 +49,7 @@
     <li>Sections, their email addresses, and concerts are kept until you delete them in the app. Deleting a section does not end access to folders already shared: update each concert, or remove it from Drive, to do that.</li>
     <li>A score's PDF (or zipped folder) and page images are deleted once its parts are saved to Drive or the job is cancelled, and in any case within 15 days.</li>
     <li>The record of each score is kept so you can see what you uploaded.</li>
+    <li>A band's list of members is kept until its admins remove the person.</li>
     <li>Your place on the list of people who may use the app is kept until an admin removes you.</li>
     <li>Problems you report are kept, with their screenshots, until we delete them. Only the people who run the app can see them. Ask us if you want yours deleted sooner.</li>
     <li>Your Drive connection is kept until you disconnect Drive in the app. Disconnecting revokes the token with Google and deletes it from our records.</li>

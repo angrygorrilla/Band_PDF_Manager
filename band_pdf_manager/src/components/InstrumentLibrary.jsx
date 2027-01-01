@@ -2,6 +2,7 @@ import { useState } from "react";
 import { partLabel } from "../partLabel";
 import { compareParts } from "../scoreOrder";
 import { partInstrument } from "../sectionModel";
+import FileLink from "./FileLink";
 
 const partName = (part, score) => part.instrument ?? partLabel(part.name, score.title);
 
@@ -40,7 +41,7 @@ const InstrumentLibrary = ({ scores }) => {
             <ul>
               {mine.filter((p) => p.score === score).sort((a, b) => compareParts(a.label, b.label)).map((part) => (
                 <li key={part.id}>
-                  <a href={part.url} target="_blank" rel="noreferrer" title={part.name}>{part.label}</a>
+                  <FileLink jobId={score.job_id} file={part}>{part.label}</FileLink>
                   {part.copies > 1 && <span className="hint" title={`The score has ${part.copies} copies of this part`}> ×{part.copies}</span>}
                 </li>
               ))}

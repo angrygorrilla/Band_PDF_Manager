@@ -131,7 +131,7 @@ const JobStatus = ({ job, onReview }) => {
       return (
         <p>
           ✅ {job.filename}: {job.parts_count} parts saved.{" "}
-          <a href={job.drive_folder_url} target="_blank" rel="noreferrer">Open in Google Drive</a>
+          {job.drive_folder_url && <a href={job.drive_folder_url} target="_blank" rel="noreferrer">Open in Google Drive</a>}
         </p>
       )
     case "cancelled":

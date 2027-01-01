@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useState } from "react";
+import { useApi } from "../useApi";
+import { useBand } from "../band";
+import BandList from "./BandList";
+import Confirm from "./Confirm";
+import "./Admin.css";
+import "./Users.css";
+import "./Band.css";
+
+const label = (role) => role.charAt(0).toUpperCase() + role.slice(1);
+const byEmail = (a, b) => a.email.localeCompare(b.email);
+// most people are members, so that comes first
+const RoleOptions = ({ roles }) => [...roles].reverse().map((r) => <option key={r.name} value={r.name}>{label(r.name)}</option>);
+
+// The Band tab, for the band's admins: its name, who is in it and what they may do. onRenamed gets the band with its
+// new name.
+const Band = ({ onRenamed }) => {
+  const api = useApi();
+  const band = useBand();
+  const path = `/bands/${band.id}`;
+  const [members, setMembers] = useState(null);
+  const [roles, setRoles] = useState([]);
+  const [bandName, setBandName] = useState(null); // while it is being changed
+  const [person, setPerson] = useState({ email: "", name: "", role: "member" });
+  const [adding, setAdding] = useState(false);
+  const [added, setAdded] = useState(null); // the address just added
+  const [error, setError] = useState(null);
+
+  const load = useCallback(async () => {
+    try {
+      const found = await api.json(`${path}/members`);
+      setMembers(found.members);
+      setRoles(found.roles);
+    } catch (e) {
+      setError(e.message);
+    }
+  }, [api, path]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const attempt = async (action, what = "") => {
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError(what + e.message);
+    }
+  };
+  const rename = (event) => {
+    event.preventDefault();
+    return attempt(async () => {
+      onRenamed(await api.json(path, { method: "PATCH", body: { name: bandName } }));
+      setBandName(null);
+    });
+  };
+  const add = async (event) => {
+    event.preventDefault();
+    setAdded(null);
+    setAdding(true);
+    await attempt(async () => {
+      const member = await api.json(`${path}/members`, { method: "POST", body: person });
+      setMembers((prev) => [...prev, member].sort(byEmail));
+      setAdded(member.email);
+      setPerson({ email: "", name: "", role: "member" });
+    });
+    setAdding(false);
+  };
+  const changeRole = (member, role) => attempt(async () => {
+    const updated = await api.json(`${path}/members/${member.id}`, { method: "PATCH", body: { role } });
+    setMembers((prev) => prev.map((m) => (m.id === member.id ? updated : m)));
+  }, "The role wasn't changed: ");
+  const remove = (member) => attempt(async () => {
+    setAdded(null);
+    await api.json(`${path}/members/${member.id}`, { method: "DELETE" });
+    setMembers((prev) => prev.filter((m) => m.id !== member.id));
+  }, `${member.email} wasn't removed: `);
+  const typed = (field) => (e) => setPerson({ ...person, [field]: e.target.value });
+
+  return (
+    <section className="admin-page users-page band-page" aria-labelledby="band-title">
+      {bandName === null ? (
+        <h2 id="band-title">
+          {band.name}{" "}
+          <button type="button" className="small" onClick={() => setBandName(band.name)}>Rename</button>
+        </h2>
+      ) : (
+        <form className="row" onSubmit={rename}>
+          <input autoFocus aria-label="Band name" id="band-title" maxLength={80} value={bandName} onChange={(e) => setBandName(e.target.value)} />
+          <button type="submit" className="primary" disabled={!bandName.trim()}>Save</button>
+          <button type="button" onClick={() => setBandName(null)}>Cancel</button>
+        </form>
+      )}
+      <p className="hint">
+        Everyone here can log in and use this band, even if they weren&apos;t in the app before. The app doesn&apos;t email
+        them, so send them the link: {window.location.origin}
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {!members && !error && <p className="hint">Loading…</p>}
+      {members && (
+        <>
+          <ul className="roles hint">
+            {[...roles].reverse().map((r) => <li key={r.name}><strong>{label(r.name)}:</strong> {r.description}</li>)}
+          </ul>
+          <h3>Add one person</h3>
+          <form className="add-user" onSubmit={add}>
+            <label className="email">
+              Google account email
+              <input type="email" required maxLength={254} autoComplete="off" placeholder="name@example.com"
+                     value={person.email} onChange={typed("email")} />
+            </label>
+            <label>
+              Name
+              <input maxLength={80} autoComplete="off" placeholder="Optional" value={person.name} onChange={typed("name")} />
+            </label>
+            <label>
+              Role
+              <select value={person.role} onChange={typed("role")}><RoleOptions roles={roles} /></select>
+            </label>
+            <button type="submit" className="primary" disabled={adding}>{adding ? "Adding…" : "Add"}</button>
+          </form>
+          {added && <p role="status" className="ok">✓ {added} is in the band.</p>}
+          <BandList bandId={band.id} onSaved={load} />
+          <h3>{members.length} in the band</h3>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Person</th>
+                <th scope="col">Role</th>
+                <th scope="col"><span className="visually-hidden">Remove</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {members.map((member) => (
+                <tr key={member.id}>
+                  <td className="person">
+                    {member.name || member.email}{member.is_you && " (you)"}
+                    {member.name && <span className="hint">{member.email}</span>}
+                  </td>
+                  <td>
+                    <select aria-label={`Role of ${member.email}`} value={member.role} disabled={!!member.fixed}
+                            title={member.fixed ?? undefined} onChange={(e) => changeRole(member, e.target.value)}>
+                      <RoleOptions roles={roles} />
+                    </select>
+                  </td>
+                  <td>
+                    {!member.fixed && (
+                      <Confirm
+                        label="Remove"
+                        ariaLabel={`Remove ${member.email}`}
+                        question="They won't be able to open this band. Concert folders already shared with them stay shared."
+                        choices={[{ label: "Remove", danger: true, onChoose: () => remove(member) }]}
+                      />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </section>
+  );
+};
+
+export default Band;
