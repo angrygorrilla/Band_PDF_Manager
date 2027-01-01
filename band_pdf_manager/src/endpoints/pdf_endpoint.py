@@ -14,6 +14,7 @@ from flask_cors import CORS
 from google.auth.exceptions import RefreshError
 from werkzeug.exceptions import RequestEntityTooLarge
 
+import band_removal
 import bands
 import concerts
 import db
@@ -436,6 +437,7 @@ def clean_up_work():
             log.info("job %s: the PDF never arrived", job_id)
 
     concerts.fail_stuck(stuck_cutoff)
+    band_removal.remove_deleted()
 
     # list the files before asking which jobs need them: an upload creates its job before its files,
     # so files saved after the listing are never deleted by mistake

@@ -131,6 +131,10 @@ def update_job(job_id, status, from_status=None, **fields):
     return change(client().transaction())
 
 
+def delete_job(job_id):
+    _col(JOBS).document(job_id).delete()
+
+
 def job_ids_with_status(*statuses):
     return set(_ids(_col(JOBS).where(filter=FieldFilter("status", "in", list(statuses)))))
 
@@ -389,7 +393,7 @@ def set_user_role(id, role):
 
 def delete_user(id):
     _col(USERS).document(id).delete()
-    for band in list_bands(id):
+    for band in _bands_of(id):
         if db.user_id(band["drive_email"]) != id:
             _member_ref(band["id"], id).delete()
 
@@ -415,7 +419,8 @@ def create_band(name, drive_sub, drive_email):
 
 
 def _band(snap):
-    return {"id": snap.id, **snap.to_dict()} if snap.exists else None
+    # deleting came after the first bands were made
+    return {"id": snap.id, "deleted_at": None, "removal_started_at": None, **snap.to_dict()} if snap.exists else None
 
 
 def get_band(band_id):
@@ -430,11 +435,54 @@ def list_band_roles():
     return _list_roles(BAND_ROLES)
 
 
-def list_bands(user_id):
+def _bands_of(user_id):
     members = _col(MEMBERS).where(filter=FieldFilter("user_id", "==", user_id))
     roles = {snap.get("band_id"): snap.get("role") for snap in members.stream()}
     bands = client().get_all([_col(BANDS).document(band_id) for band_id in roles]) if roles else []
     return db._by_name([{**_band(snap), "role": roles[snap.id]} for snap in bands if snap.exists])
+
+
+def list_bands(user_id):
+    return [b for b in _bands_of(user_id) if not b["deleted_at"]]
+
+
+def _if_band(band_id, condition, changes):
+    """Change a band if condition(band) holds, in a transaction; returns whether it did."""
+    ref = _col(BANDS).document(band_id)
+
+    @firestore.transactional
+    def attempt(transaction):
+        band = _band(ref.get(transaction=transaction))
+        if band is None or not condition(band):
+            return False
+        transaction.update(ref, changes(band))
+        return True
+
+    return attempt(client().transaction())
+
+
+def mark_band_deleted(band_id):
+    return _if_band(band_id, lambda b: not b["deleted_at"], lambda b: {"deleted_at": db._now()})
+
+
+def restore_band(band_id):
+    return _if_band(band_id, lambda b: b["deleted_at"] and not b["removal_started_at"], lambda b: {"deleted_at": None})
+
+
+def start_band_removal(band_id, cutoff):
+    return _if_band(band_id, lambda b: b["deleted_at"] and b["deleted_at"] < cutoff,
+                    lambda b: {"removal_started_at": b["removal_started_at"] or db._now()})
+
+
+def list_deleted_bands(drive_sub=None):
+    query = _col(BANDS).where(filter=FieldFilter("deleted_at", ">", ""))  # not those with null, or without it
+    return db._by_name([b for b in map(_band, query.stream()) if drive_sub in (None, b["drive_sub"])])
+
+
+def delete_band(band_id):
+    for member in list_band_members(band_id):
+        delete_band_member(band_id, member["user_id"])
+    _col(BANDS).document(band_id).delete()
 
 
 def has_records(auth0_sub):
