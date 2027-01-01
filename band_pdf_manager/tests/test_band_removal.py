@@ -6,13 +6,13 @@ from unittest import mock
 
 from google.auth.exceptions import RefreshError
 
+import test_api as api_tests  # first: it makes the app's modules importable
 import band_removal
 import db
 import drive_client
 import google_auth
 import job_files
 import pdf_endpoint
-import test_api as api_tests
 import test_bands as band_tests
 import test_concerts as concert_tests
 from test_bands import ALICE, BOB, LIB, MEM
