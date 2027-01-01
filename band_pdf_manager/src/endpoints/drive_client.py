@@ -62,6 +62,13 @@ def list_job_folders(service):
                      "id, name, appProperties")
 
 
+#every score's folder, instruments' folders, full score and parts that are not in the trash, with what is needed to copy them
+def list_saved(service):
+    kinds = " or ".join(f"appProperties has {{ key='bpm_kind' and value='{kind}' }}"
+                        for kind in ("job", "instrument", "score", "part"))
+    return _list_all(service, f"trashed=false and ({kinds})", "id, name, parents, md5Checksum, appProperties")
+
+
 #every file matching the query, however many pages of results it takes
 def _list_all(service, query, fields, page_size=1000):
     files, page_token = [], None

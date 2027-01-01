@@ -6,6 +6,7 @@ import Band from "./Band";
 
 const api = vi.hoisted(() => ({ json: vi.fn() }));
 vi.mock("../useApi", () => ({ useApi: () => api }));
+vi.mock("./MoveBand", () => ({ default: () => <p>whose drive</p> }));
 
 const band = { id: "b1", name: "Town band", role: "admin", permissions: [], drive: { yours: true, email: "ann@example.com" } };
 const member = (email, role, more) => ({ id: `id-${email}`, email, name: "", role, is_you: false, fixed: null, plays: [], ticked: [], ...more });
