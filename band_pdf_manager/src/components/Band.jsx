@@ -4,6 +4,7 @@ import { useBand } from "../band";
 import { INSTRUMENT_NAMES } from "../folderMatch";
 import BandList from "./BandList";
 import Confirm from "./Confirm";
+import MoveBand from "./MoveBand";
 import "./Admin.css";
 import "./Users.css";
 import "./Band.css";
@@ -43,7 +44,7 @@ const Plays = ({ member, onSave }) => {
 };
 
 // The Band tab, for the band's admins: its name, who is in it and what they may do. onRenamed gets the band with its
-// new name; onDeleted gets its id, once it is deleted.
+// new name, or in its new Drive; onDeleted gets its id, once it is deleted.
 const Band = ({ onRenamed, onDeleted }) => {
   const api = useApi();
   const band = useBand();
@@ -206,6 +207,7 @@ const Band = ({ onRenamed, onDeleted }) => {
           </table>
         </>
       )}
+      <MoveBand onMoved={onRenamed} />
       {band.drive.yours && (
         <div className="delete-band">
           <h3>Delete this band</h3>

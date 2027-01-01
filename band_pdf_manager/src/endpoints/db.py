@@ -99,6 +99,8 @@ CREATE TABLE IF NOT EXISTS bands (
     drive_email TEXT NOT NULL, -- ...and the address they log in with
     created_at  TEXT NOT NULL,
     deleted_at  TEXT, -- when it was deleted: nobody can open it from then on (band_removal.py)
+    move_status TEXT, -- queued, working or error while the band is being moved to another Drive (band_move.py)
+    move        TEXT, -- JSON: {id, to_sub, to_email, done, total, error, switching, updated_at}
     removal_started_at TEXT -- when the cleanup began to remove its scores: too late to bring it back
 );
 
@@ -393,7 +395,7 @@ SECTION_JSON = ("instruments", "emails", "players")
 # columns added to these tables after they were first made
 ADDED_SECTION_COLUMNS = {"players": "TEXT NOT NULL DEFAULT '{}'", "band_id": "TEXT"}
 ADDED_CONCERT_COLUMNS = {"band_id": "TEXT"}
-ADDED_BAND_COLUMNS = {"deleted_at": "TEXT", "removal_started_at": "TEXT"}
+ADDED_BAND_COLUMNS = {"deleted_at": "TEXT", "removal_started_at": "TEXT", "move_status": "TEXT", "move": "TEXT"}
 NEW_CONCERT = {"status": "draft", "score_ids": [], "skip_sections": [], "dropped": [], "made": {}, "task": None,
                "problems": [], "error": None, "progress_done": None, "progress_total": None, "synced_at": None}
 CONCERT_FIELDS = {"name", *NEW_CONCERT}
@@ -743,10 +745,12 @@ def create_band(name, drive_sub, drive_email):
                 return band_id
 
 
+BAND_JSON = ("move",)
+
+
 def get_band(band_id):
     with closing(_connect()) as conn:
-        row = conn.execute("SELECT * FROM bands WHERE id = ?", (band_id,)).fetchone()
-        return dict(row) if row else None
+        return _from_store(conn.execute("SELECT * FROM bands WHERE id = ?", (band_id,)).fetchone(), BAND_JSON)
 
 
 def rename_band(band_id, name):
@@ -761,7 +765,7 @@ def list_band_roles():
 #the bands someone is in, as {**band, "role"}, by name
 def list_bands(user_id):
     with closing(_connect()) as conn:
-        return _by_name([dict(r) for r in conn.execute(
+        return _by_name([_from_store(r, BAND_JSON) for r in conn.execute(
             "SELECT bands.*, role FROM bands JOIN band_members ON band_id = bands.id "
             "WHERE user_id = ? AND deleted_at IS NULL", (user_id,))])
 
@@ -792,8 +796,52 @@ def start_band_removal(band_id, cutoff):
 #the deleted bands that are not gone yet: everyone's, or those in this person's Drive
 def list_deleted_bands(drive_sub=None):
     with closing(_connect()) as conn:
-        return _by_name([dict(r) for r in conn.execute(
+        return _by_name([_from_store(r, BAND_JSON) for r in conn.execute(
             "SELECT * FROM bands WHERE deleted_at IS NOT NULL AND (? IS NULL OR drive_sub = ?)", (drive_sub, drive_sub))])
+
+
+# ---- moving a band to another Drive (band_move.py) ----
+
+BUSY_MOVE = ("queued", "working")
+
+
+#set a band's move and its status if the status is one of from_statuses (None: it isn't being moved); move None
+#ends it. Returns whether it was
+def update_band_move(band_id, from_statuses, status, move):
+    move = move and json.dumps({**move, "updated_at": _now()})
+    with closing(_connect()) as conn, conn:
+        return conn.execute(f"UPDATE bands SET move_status = ?, move = ? WHERE id = ? AND COALESCE(move_status, '') IN "
+                            f"({', '.join('?' for _ in from_statuses)})",
+                            (status, move, band_id, *(s or "" for s in from_statuses))).rowcount == 1
+
+
+#the bands the worker is (or should be) moving
+def busy_band_moves():
+    with closing(_connect()) as conn:
+        return [_from_store(r, BAND_JSON) for r in conn.execute(
+            f"SELECT * FROM bands WHERE move_status IN ({', '.join('?' for _ in BUSY_MOVE)})", BUSY_MOVE)]
+
+
+#from now on the band is kept in this person's Drive, and isn't being moved
+def finish_band_move(band_id, drive_sub, drive_email):
+    with closing(_connect()) as conn, conn:
+        conn.execute("UPDATE bands SET drive_sub = ?, drive_email = ?, move_status = NULL, move = NULL WHERE id = ?",
+                     (drive_sub, drive_email.strip().lower(), band_id))
+
+
+HANDED_OVER = {"jobs": JOB_FIELDS | {"filename"}, "sections": SECTION_FIELDS, "concerts": CONCERT_FIELDS}
+HANDED_OVER_JSON = {"jobs": JSON_FIELDS, "sections": SECTION_JSON, "concerts": CONCERT_JSON}
+
+
+def _handed_over(table, auth0_sub, band_id, fields):
+    return {"auth0_sub": auth0_sub, "band_id": band_id, **_to_store(fields, HANDED_OVER[table], HANDED_OVER_JSON[table])}
+
+
+#store a job, section or concert under another person, in a band they have, changing any of its fields too
+def hand_over(table, id, auth0_sub, band_id, **fields):
+    values = _handed_over(table, auth0_sub, band_id, fields)
+    with closing(_connect()) as conn, conn:
+        conn.execute(f"UPDATE {table} SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), id))
 
 
 #forget a band and who was in it. Its members leave the app if only this band let them in
@@ -851,7 +899,7 @@ def delete_band_member(band_id, user_id):
 BAND_FUNCTIONS = ("create_band", "get_band", "rename_band", "list_band_roles", "list_bands", "has_records",
                   "get_band_member", "list_band_members", "save_band_members", "set_ticked_parts",
                   "delete_band_member", "mark_band_deleted", "restore_band", "start_band_removal", "list_deleted_bands",
-                  "delete_band")
+                  "delete_band", "update_band_move", "busy_band_moves", "finish_band_move", "hand_over")
 
 
 # Which store: "sqlite" (the default; this file) or "firestore" (db_firestore.py, for the hosted app).
