@@ -4,8 +4,9 @@ import { SETTLED } from './jobStatus';
 
 import { BandContext, lastBand, may, useBand } from './band';
 import Band from './components/Band';
-import BandBar from './components/BandBar';
+import BandBar, { NewBand } from './components/BandBar';
 import Concerts from './components/Concerts';
+import DeletedBands from './components/DeletedBands';
 import Header from './components/Header';
 import HowItWorks from './components/HowItWorks';
 import SingleFileUploader from './components/SingleFileUploader';
@@ -59,7 +60,7 @@ const Welcome = () => {
 
 // The app once logged in: for a member, the parts they play. Librarians and admins have the band's scores too, and
 // admins its concerts and members.
-const Home = ({ onRenamed, ...props }) => {
+const Home = ({ onRenamed, onDeleted, ...props }) => {
   const band = useBand();
   const tabs = [may(band, "manage_scores") && ["scores", "Scores"], ["mine", "My parts"], may(band, "manage_concerts") && ["concerts", "Concerts"],
     may(band, "manage_members") && ["band", "Band"]].filter(Boolean);
@@ -78,7 +79,7 @@ const Home = ({ onRenamed, ...props }) => {
       {tab === "scores" && <Scores {...props} />}
       {tab === "mine" && <MyParts />}
       {tab === "concerts" && <Concerts />}
-      {tab === "band" && <Band onRenamed={onRenamed} />}
+      {tab === "band" && <Band onRenamed={onRenamed} onDeleted={onDeleted} />}
     </>
   );
 };
@@ -176,6 +177,11 @@ function Session() {
   };
   const bandRenamed = (renamed) => setBands((prev) => prev.map((b) => (b.id === renamed.id ? renamed : b)));
 
+  const bandDeleted = (id) => {
+    setBands((prev) => prev.filter((b) => b.id !== id));
+    setJob(null);
+  };
+
   const closeReview = useCallback(() => {
     setReview(null);
     refreshFiles();
@@ -198,7 +204,9 @@ function Session() {
     content = error ? <p role="alert">{error}</p> : bands ? (
       <section className="card">
         <h2>You aren&apos;t in a band any more</h2>
-        <p>Ask your band&apos;s admin to add you, with the address you log in with.</p>
+        <DeletedBands onRestored={bandCreated} />
+        <p>Ask your band&apos;s admin to add you, with the address you log in with{permissions.includes("use_app") && ", or start a band of your own"}.</p>
+        {permissions.includes("use_app") && <NewBand onCreated={bandCreated} />}
       </section>
     ) : <p className="hint">Loading…</p>;
   } else if (reviewJobId) {
@@ -218,8 +226,9 @@ function Session() {
       <>
         <BandBar bands={bands} band={band} canCreate={permissions.includes("use_app")} onChoose={openBand}
                  onCreated={bandCreated} />
+        <DeletedBands key={bands.length} onRestored={bandCreated} />
         <Home key={band.id} job={job} setJob={setJob} openReview={openReview} filesVersion={filesVersion}
-              refreshFiles={refreshFiles} onRenamed={bandRenamed} />
+              refreshFiles={refreshFiles} onRenamed={bandRenamed} onDeleted={bandDeleted} />
       </>
     );
   }

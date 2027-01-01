@@ -23,21 +23,28 @@ vi.mock("./components/Concerts", () => ({ default: () => <p>concerts</p> }));
 vi.mock("./components/MyParts", () => ({ default: () => <p>my parts</p> }));
 vi.mock("./components/Triage", () => ({ default: () => <p>triage table</p> }));
 vi.mock("./components/Users", () => ({ default: ({ onClose }) => <button onClick={onClose}>close users</button> }));
-vi.mock("./components/Band", () => ({ default: ({ onRenamed }) => (
-  <button onClick={() => onRenamed({ ...server.bands[0], name: "Town band" })}>rename it</button>
+vi.mock("./components/Band", () => ({ default: ({ onRenamed, onDeleted }) => (
+  <>
+    <button onClick={() => onRenamed({ ...server.bands[0], name: "Town band" })}>rename it</button>
+    <button onClick={() => { server.deleted = [GONE]; onDeleted("b1"); }}>delete it</button>
+  </>
 ) }));
+const GONE = { id: "b1", name: "My band", removed_after: "2027-01-08T12:00:00+00:00", can_restore: true };
 const ALL = ["view_own_parts", "view_parts", "manage_scores", "manage_concerts", "manage_members"];
 const bandOf = (id, name, more) => ({ id, name, role: "admin", permissions: ALL, drive: { yours: true, email: "a@b.co" }, ...more });
 const MEMBER = { role: "member", permissions: ["view_own_parts"], drive: { yours: false, email: "ann@example.com" } };
-const server = vi.hoisted(() => ({ me: null, bands: [] }));
+const server = vi.hoisted(() => ({ me: null, bands: [], deleted: [] }));
 const api = vi.hoisted(() => ({ json: vi.fn() }));
 vi.mock("./useApi", () => ({ useApi: () => api }));
 beforeEach(() => {
   localStorage.clear();
   server.me = { role: "user", permissions: ["use_app"] };
   server.bands = [bandOf("b1", "My band")];
+  server.deleted = [];
   api.json.mockReset().mockImplementation(async (path, { method, body } = {}) => {
     if (path === "/me") return server.me;
+    if (path === "/bands/deleted") return server.deleted;
+    if (path === "/bands/b1/restore") return bandOf("b1", "My band");
     if (method === "POST") return bandOf("new", body.name);
     return server.bands;
   });
@@ -234,6 +241,25 @@ describe("App", () => {
       fireEvent.click(screen.getByRole("button", { name: "Band" }));
       fireEvent.click(screen.getByRole("button", { name: "rename it" }));
       expect(screen.getByRole("option", { name: "Town band" })).toBeTruthy();
+    });
+
+    it("puts a deleted band away, and brings it back", async () => {
+      logIn();
+      fireEvent.click(await screen.findByRole("button", { name: "Band" }));
+      fireEvent.click(screen.getByRole("button", { name: "delete it" }));
+      expect(await screen.findByText(/You aren't in a band any more/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "New band" })).toBeTruthy();
+      expect((await screen.findByRole("region", { name: "Deleted bands" })).textContent).toMatch(/My band was deleted.*trash after .*8/);
+      fireEvent.click(screen.getByRole("button", { name: "Bring My band back" }));
+      expect(await screen.findByText("You are an admin")).toBeTruthy();
+      expect(screen.queryByText(/You aren't in a band/)).toBeNull();
+    });
+
+    it("offers no way back once the scores are going", async () => {
+      server.deleted = [{ ...GONE, id: "b2", name: "Old", can_restore: false }];
+      logIn();
+      expect((await screen.findByRole("region", { name: "Deleted bands" })).textContent).toMatch(/are being moved/);
+      expect(screen.queryByRole("button", { name: /^Bring/ })).toBeNull();
     });
 
     it("says so to someone who is in no band, or when the bands can't be read", async () => {

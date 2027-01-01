@@ -14,7 +14,7 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
 
 - [x] **Use the band list for concerts.** Players' addresses were typed into each section by hand. The band list says what each person plays, so a section can be filled from that.
 - [ ] **Move a band to another person's Drive**, for when its owner leaves.
-- [ ] **Delete a band**, and say what happens to its scores.
+- [x] **Delete a band**, and say what happens to its scores. They go to the Drive's trash a week later, and until then the band can be brought back ([README](README.md#bands)).
 
 ## Running the app
 

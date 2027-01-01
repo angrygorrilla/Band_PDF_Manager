@@ -196,7 +196,7 @@ def enter_band(band_id):
     band's scores, which its jobs, sections and concerts are stored under. Refuses anyone not in the band."""
     member = db.get_band_member(band_id, db.user_id(g.current_user))
     band = db.get_band(band_id) if member else None
-    if band is None:
+    if band is None or band["deleted_at"]:
         # the same answer whether or not there is such a band
         raise AuthError({"code": "not_in_band", "description": "You aren't in this band."}, 403)
     g.band, g.member, g.band_role, g.owner = band, member, member["role"], band["drive_sub"]

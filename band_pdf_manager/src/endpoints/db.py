@@ -97,7 +97,9 @@ CREATE TABLE IF NOT EXISTS bands (
     name        TEXT NOT NULL,
     drive_sub   TEXT NOT NULL, -- whose Drive: the auth0_sub of the person who made the band...
     drive_email TEXT NOT NULL, -- ...and the address they log in with
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    deleted_at  TEXT, -- when it was deleted: nobody can open it from then on (band_removal.py)
+    removal_started_at TEXT -- when the cleanup began to remove its scores: too late to bring it back
 );
 
 -- what the members of a band may do in it, as roles and role_permissions are for the app as a whole
@@ -176,7 +178,7 @@ def _connect():
 
 def _add_missing_columns(conn):
     for table, columns in (("jobs", ADDED_JOB_COLUMNS), ("sections", ADDED_SECTION_COLUMNS),
-                           ("concerts", ADDED_CONCERT_COLUMNS)):
+                           ("concerts", ADDED_CONCERT_COLUMNS), ("bands", ADDED_BAND_COLUMNS)):
         have = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
         for column, kind in columns.items():
             if column not in have:
@@ -305,6 +307,12 @@ def update_job(job_id, status, from_status=None, **fields):
         return cur.rowcount == 1
 
 
+#forget a job altogether
+def delete_job(job_id):
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+
+
 #ids of every job in one of the given statuses, for all users
 def job_ids_with_status(*statuses):
     placeholders = ", ".join("?" for _ in statuses)
@@ -385,6 +393,7 @@ SECTION_JSON = ("instruments", "emails", "players")
 # columns added to these tables after they were first made
 ADDED_SECTION_COLUMNS = {"players": "TEXT NOT NULL DEFAULT '{}'", "band_id": "TEXT"}
 ADDED_CONCERT_COLUMNS = {"band_id": "TEXT"}
+ADDED_BAND_COLUMNS = {"deleted_at": "TEXT", "removal_started_at": "TEXT"}
 NEW_CONCERT = {"status": "draft", "score_ids": [], "skip_sections": [], "dropped": [], "made": {}, "task": None,
                "problems": [], "error": None, "progress_done": None, "progress_total": None, "synced_at": None}
 CONCERT_FIELDS = {"name", *NEW_CONCERT}
@@ -753,7 +762,46 @@ def list_band_roles():
 def list_bands(user_id):
     with closing(_connect()) as conn:
         return _by_name([dict(r) for r in conn.execute(
-            "SELECT bands.*, role FROM bands JOIN band_members ON band_id = bands.id WHERE user_id = ?", (user_id,))])
+            "SELECT bands.*, role FROM bands JOIN band_members ON band_id = bands.id "
+            "WHERE user_id = ? AND deleted_at IS NULL", (user_id,))])
+
+
+# ---- deleting a band (band_removal.py) ----
+
+#hide a band; returns False if it was deleted already
+def mark_band_deleted(band_id):
+    with closing(_connect()) as conn, conn:
+        return conn.execute("UPDATE bands SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+                            (_now(), band_id)).rowcount == 1
+
+
+#bring a deleted band back; returns False if its scores are being removed already, or it wasn't deleted
+def restore_band(band_id):
+    with closing(_connect()) as conn, conn:
+        return conn.execute("UPDATE bands SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL "
+                            "AND removal_started_at IS NULL", (band_id,)).rowcount == 1
+
+
+#say that its scores are being removed, if it was deleted before the ISO time `cutoff`; returns whether it was
+def start_band_removal(band_id, cutoff):
+    with closing(_connect()) as conn, conn:
+        return conn.execute("UPDATE bands SET removal_started_at = COALESCE(removal_started_at, ?) "
+                            "WHERE id = ? AND deleted_at < ?", (_now(), band_id, cutoff)).rowcount == 1
+
+
+#the deleted bands that are not gone yet: everyone's, or those in this person's Drive
+def list_deleted_bands(drive_sub=None):
+    with closing(_connect()) as conn:
+        return _by_name([dict(r) for r in conn.execute(
+            "SELECT * FROM bands WHERE deleted_at IS NOT NULL AND (? IS NULL OR drive_sub = ?)", (drive_sub, drive_sub))])
+
+
+#forget a band and who was in it. Its members leave the app if only this band let them in
+def delete_band(band_id):
+    for member in list_band_members(band_id):
+        delete_band_member(band_id, member["user_id"])
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM bands WHERE id = ?", (band_id,))
 
 
 #whether anything is stored that was saved in this person's Drive
@@ -802,14 +850,15 @@ def delete_band_member(band_id, user_id):
 
 BAND_FUNCTIONS = ("create_band", "get_band", "rename_band", "list_band_roles", "list_bands", "has_records",
                   "get_band_member", "list_band_members", "save_band_members", "set_ticked_parts",
-                  "delete_band_member")
+                  "delete_band_member", "mark_band_deleted", "restore_band", "start_band_removal", "list_deleted_bands",
+                  "delete_band")
 
 
 # Which store: "sqlite" (the default; this file) or "firestore" (db_firestore.py, for the hosted app).
 # With firestore, the public functions above are replaced by db_firestore's, so callers never change.
 STORES = ("sqlite", "firestore")
 PUBLIC_FUNCTIONS = ("get_google_account", "upsert_google_account", "set_root_folder_id", "delete_google_account",
-                    "create_job", "get_job", "list_jobs", "update_job", "job_ids_with_status",
+                    "create_job", "get_job", "list_jobs", "update_job", "delete_job", "job_ids_with_status",
                     "jobs_older_than", "review_jobs_older_than", "fail_unfinished_jobs", "vision_pages_used", "reserve_vision_pages",
                     "release_vision_pages", "create_bug_report", "get_bug_report", "list_bug_reports",
                     "update_bug_report", "delete_bug_report", "set_up_access", "list_roles", "get_access", "get_user",

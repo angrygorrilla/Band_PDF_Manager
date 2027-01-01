@@ -12,10 +12,11 @@ import logging
 from flask import Blueprint, g, jsonify, request
 
 import band_csv
+import band_removal
 import db
 import my_parts
 import splits
-from auth import (MANAGE_MEMBERS, USE_APP, ensure_first_band, requires_auth, requires_band, requires_permission)
+from auth import (MANAGE_MEMBERS, USE_APP, drive_is_yours, ensure_first_band, requires_auth, requires_band, requires_permission)
 from concerts import EMAIL, canonical_instrument
 
 log = logging.getLogger(__name__)
@@ -88,6 +89,45 @@ def rename_band(band_id):
         return error
     db.rename_band(band_id, name)
     return jsonify(_band_json({**g.band, "name": name, "role": g.band_role}, _permissions()))
+
+
+#delete a band: nobody can open it any more, and its scores are removed a week later (band_removal.py). Only the
+#person whose Drive they are in may, since it is their files that go
+@bands_bp.route("/bands/<string:band_id>", methods=["DELETE"])
+@requires_band(MANAGE_MEMBERS)
+def delete_band(band_id):
+    if not drive_is_yours():
+        return _error("not_your_drive", f"Only {g.band['drive_email']} can delete this band, because its scores are in "
+                                        "their Google Drive.", 403)
+    db.mark_band_deleted(band_id)
+    log.info("band %s deleted; its scores go in %d days", band_id, band_removal.KEPT_FOR.days)
+    return jsonify(_deleted_json(db.get_band(band_id)))
+
+
+def _deleted_json(band):
+    return {"id": band["id"], "name": band["name"], "deleted_at": band["deleted_at"],
+            "removed_after": band_removal.removed_after(band), "can_restore": not band["removal_started_at"]}
+
+
+#the bands the caller has deleted whose scores are not gone yet
+@bands_bp.route("/bands/deleted", methods=["GET"])
+@requires_auth
+def list_deleted():
+    return jsonify([_deleted_json(b) for b in db.list_deleted_bands(g.auth0_sub)])
+
+
+#bring a deleted band back, as it was
+@bands_bp.route("/bands/<string:band_id>/restore", methods=["POST"])
+@requires_auth
+def restore_band(band_id):
+    band = db.get_band(band_id)
+    if band is None or band["drive_sub"] != g.auth0_sub or not band["deleted_at"]:
+        return _error("not_found", "There is no deleted band to bring back.", 404)
+    if not db.restore_band(band_id):
+        return _error("too_late", "This band's scores are being removed already. Look for them in your Google Drive's "
+                                  "trash.", 409)
+    log.info("band %s brought back", band_id)
+    return jsonify(_band_json({**db.get_band(band_id), "role": db.BAND_ADMIN}, _permissions()))
 
 
 def _fixed(email):
