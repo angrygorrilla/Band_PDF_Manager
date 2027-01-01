@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../useApi";
+import { may, useBand } from "../band";
 import { INSTRUMENT_NAMES } from "../folderMatch";
 import { FULL_SCORE, emailsIn, partInstrument, suggestInstruments } from "../sectionModel";
 import Confirm from "./Confirm";
@@ -10,6 +11,7 @@ const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 // librarian changes them. found: the instruments the librarian's scores have parts for; partNames: those parts.
 const SectionForm = ({ section, found, partNames, onSaved, onCancel }) => {
   const api = useApi();
+  const band = useBand();
   const [name, setName] = useState(section?.name ?? "");
   const [chosen, setChosen] = useState(section?.instruments ?? null); // null: follow the name
   const [other, setOther] = useState("");
@@ -19,6 +21,9 @@ const SectionForm = ({ section, found, partNames, onSaved, onCancel }) => {
     Object.fromEntries(Object.entries(section?.players ?? {}).map(([email, parts]) => [email, parts.join(", ")])));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [filling, setFilling] = useState(false);
+  const [filled, setFilled] = useState(null); // what filling from the band list did, in words
+  const [showPlayers, setShowPlayers] = useState(Object.keys(section?.players ?? {}).length > 0);
 
   const people = emailsIn(emails);
   const instruments = chosen ?? suggestInstruments(name);
@@ -29,6 +34,35 @@ const SectionForm = ({ section, found, partNames, onSaved, onCancel }) => {
     const instrument = partInstrument(other.trim());
     if (instrument && !instruments.includes(instrument)) setChosen([...instruments, instrument]);
     setOther("");
+  };
+
+  // adds whoever the band list says plays these instruments. People already here stay just as they are
+  const fill = async () => {
+    setFilling(true);
+    setFilled(null);
+    setError(null);
+    try {
+      const query = new URLSearchParams(instruments.map((i) => ["instrument", i]));
+      const found = await api.json(`/bands/${band.id}/players?${query}`);
+      const added = found.players.filter((p) => !people.includes(p.email));
+      const already = found.players.length - added.length;
+      if (added.length) {
+        setEmails([emails.trimEnd(), ...added.map((p) => p.email)].filter(Boolean).join("\n"));
+        setPlayers({ ...players, ...Object.fromEntries(added.map((p) => [p.email, p.parts.join(", ")])) });
+        if (added.some((p) => p.parts.length)) setShowPlayers(true);
+      }
+      setFilled([
+        !found.players.length ? "Nobody in the band list plays these instruments."
+          : added.length ? `Added ${count(added.length, "person", "people")}. Check them, then save the section.`
+            : "Everyone in the band list who plays these instruments is here already.",
+        added.length > 0 && already > 0 && `${already} already here, left as they were.`,
+        found.no_instrument > 0 && `${count(found.no_instrument, "member has", "members have")} no instrument yet: set it on the Band tab.`,
+      ].filter(Boolean).join(" "));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setFilling(false);
+    }
   };
 
   const save = async (e) => {
@@ -74,12 +108,18 @@ const SectionForm = ({ section, found, partNames, onSaved, onCancel }) => {
       </fieldset>
       <label>
         Email addresses
-        <textarea rows={4} value={emails} placeholder={"ann@example.com\nbob@example.com"}
+        <textarea rows={4} value={emails} readOnly={filling} placeholder={"ann@example.com\nbob@example.com"}
                   onChange={(e) => setEmails(e.target.value)} />
         <span className="hint">One per line, or paste a list with commas. Nobody is contacted until you update a concert.</span>
       </label>
+      {may(band, "manage_members") && (
+        <div className="row">
+          <button type="button" onClick={fill} disabled={filling || busy || !instruments.length}>Fill from the band list</button>
+          <span className="hint" role="status">{filled ?? "Adds everyone the Band tab says plays these parts."}</span>
+        </div>
+      )}
       {people.length > 0 && (
-        <details open={Object.keys(section?.players ?? {}).length > 0}>
+        <details open={showPlayers}>
           <summary>Send someone only their own part</summary>
           <p className="hint">Leave a box empty to send that person all the section's parts. For two parts, put a comma between them.</p>
           <datalist id="section-parts">
@@ -96,7 +136,7 @@ const SectionForm = ({ section, found, partNames, onSaved, onCancel }) => {
       )}
       {error && <p role="alert">{error}</p>}
       <div className="row">
-        <button type="submit" className="primary" disabled={busy || !name.trim()}>Save section</button>
+        <button type="submit" className="primary" disabled={busy || filling || !name.trim()}>Save section</button>
         <button type="button" onClick={onCancel}>Cancel</button>
       </div>
     </form>

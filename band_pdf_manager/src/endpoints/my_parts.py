@@ -55,6 +55,26 @@ def known(name):
     return part_names.instrument_named(canonical_instrument(name)) is not None or bool(_DRUMMING.search(name))
 
 
+def in_section(said, instruments):
+    """Which of a concert section's instruments someone plays, by what the admins say: None if they play none of them,
+    [] if they get all its parts, or else the parts that are theirs, for concerts' chairs."""
+    parts, covered = {}, set()
+    for name in said:
+        for instrument in instruments:
+            if not is_mine(instrument, [name]):
+                continue
+            # "Percussion" means each of the section's drums, while "Trumpet 2" is only that part of Trumpet
+            part = name if _instrument(name) == splits.name_key(instrument) else instrument
+            parts[splits.name_key(part)] = part
+            if splits.name_key(part) == splits.name_key(instrument):
+                covered.add(splits.name_key(instrument))
+    if not parts:
+        return None
+    if covered >= {splits.name_key(i) for i in instruments}:
+        return []
+    return [p for key, p in parts.items() if key in covered or _instrument(p) not in covered]
+
+
 def _typed(name):
     """A part as people write it, the app's way: "2nd Clarinet" -> "Clarinet 2", "Baritone TC" -> "Baritone T.C."."""
     name = re.sub(r"^(\d{1,2})(?:st|nd|rd|th)\s+(.+)$", r"\2 \1", name, flags=re.IGNORECASE)
