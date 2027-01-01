@@ -27,9 +27,19 @@ USER_ID_PREFIX = "google-oauth2|"
 jwks_client = jwt.PyJWKClient(JWKS_URL)
 
 # What someone may do. Their role says which of these they have (db.py: users, roles and role_permissions)
-USE_APP = "use_app"  # log in at all: scores, concerts, reporting a problem
+USE_APP = "use_app"  # have bands of their own, with their own scores and concerts
+USE_BANDS = "use_bands"  # without use_app: only the bands others have added them to
 TRIAGE_REPORTS = "triage_reports"  # see and work through everyone's bug reports
 MANAGE_USERS = "manage_users"  # add and remove people, and change their roles
+
+# What someone may do in a band. Their role in that band says which (db.py: band_members, band_roles)
+VIEW_OWN_PARTS = "view_own_parts"  # open and download the parts the admins say they play (my_parts.py)
+VIEW_PARTS = "view_parts"  # see every score, and open the full score and every part
+MANAGE_SCORES = "manage_scores"  # upload, check, change and remove scores
+MANAGE_CONCERTS = "manage_concerts"  # sections and concerts, which share music with players
+MANAGE_MEMBERS = "manage_members"  # who is in the band, their roles, and its name
+BAND_HEADER = "X-Band"  # the id of the band a request is about
+FIRST_BAND_NAME = "My band"  # until they name it
 
 # Two lists of email addresses, separated by commas, that start the users table off (db.set_up_access).
 # After that, the table is what counts. The admins are used again only if there is no admin left.
@@ -53,7 +63,7 @@ def _access(email):
     access = db.get_access(db.user_id(email))
     if access is None and "*" in allowed:
         access = {"role": db.USER_ROLE, "permissions": list(db.DEFAULT_ROLES[db.USER_ROLE][1])}
-    return access if access and USE_APP in access["permissions"] else None
+    return access if access and {USE_APP, USE_BANDS} & set(access["permissions"]) else None
 
 
 class AuthError(Exception):
@@ -167,3 +177,66 @@ def requires_permission(permission):
             return f(*args, **kwargs)
         return decorated
     return decorator
+
+
+def ensure_first_band():
+    """The caller's first band, made if need be. What they saved before there were bands is in it (db.band_of)."""
+    band_id = db.first_band_id(g.auth0_sub)
+    if db.get_band(band_id) is None:
+        db.create_band(FIRST_BAND_NAME, g.auth0_sub, g.current_user)
+    return band_id
+
+
+def _forbidden():
+    return AuthError({"code": "forbidden", "description": "Your role in this band doesn't allow this."}, 403)
+
+
+def enter_band(band_id):
+    """Sets g.band, g.member, g.band_role, g.band_permissions, and g.owner: the auth0_sub of the person whose Drive holds the
+    band's scores, which its jobs, sections and concerts are stored under. Refuses anyone not in the band."""
+    member = db.get_band_member(band_id, db.user_id(g.current_user))
+    band = db.get_band(band_id) if member else None
+    if band is None:
+        # the same answer whether or not there is such a band
+        raise AuthError({"code": "not_in_band", "description": "You aren't in this band."}, 403)
+    g.band, g.member, g.band_role, g.owner = band, member, member["role"], band["drive_sub"]
+    g.band_permissions = next((r["permissions"] for r in db.list_band_roles() if r["name"] == member["role"]), [])
+
+
+def requires_band(permission):
+    """requires_auth, and the caller's role in the band must have this permission.
+
+    The band is the one in the address (band_id), or in the X-Band header. Without either it is the caller's first
+    band, for pages that were open before there were bands."""
+    def decorator(f):
+        @wraps(f)
+        @requires_auth
+        def decorated(*args, **kwargs):
+            band_id = kwargs.get("band_id") or request.headers.get(BAND_HEADER)
+            if not band_id:
+                if USE_APP not in g.permissions:
+                    raise AuthError({"code": "no_band", "description": "Choose a band first."}, 400)
+                band_id = ensure_first_band()
+            enter_band(band_id)
+            if permission not in g.band_permissions:
+                raise _forbidden()
+            return f(*args, **kwargs)
+        return decorated
+    return decorator
+
+
+def in_band(record):
+    """The job, section or concert if it is in the band the request is about, else None."""
+    if record is None or record["auth0_sub"] != g.owner or db.band_of(record) != g.band["id"]:
+        return None
+    return record
+
+
+def drive_is_yours():
+    return g.owner == g.auth0_sub
+
+
+def connect_drive_message(yours="Connect Google Drive first."):
+    """What to do when the band's Drive isn't connected. Only the person whose Drive it is can connect it."""
+    return yours if drive_is_yours() else \
+        f"This band's scores are in {g.band['drive_email']}'s Google Drive, which isn't connected. Ask them to connect it."

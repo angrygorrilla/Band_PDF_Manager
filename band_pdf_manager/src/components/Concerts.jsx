@@ -41,7 +41,7 @@ const Leftovers = ({ onChange }) => {
   return (
     <section aria-labelledby="leftovers-title">
       <h2 id="leftovers-title">Clean up old folders</h2>
-      <p className="hint">Finds concert folders in your Drive that no longer have a concert here.</p>
+      <p className="hint">Finds concert folders in Google Drive that no longer have a concert here.</p>
       <button type="button" disabled={busy} onClick={() => run(async () => {})}>{busy ? "Looking…" : "Look for old folders"}</button>
       {error && <p role="alert">{error}</p>}
       {found?.length === 0 && <p className="ok">✓ None found.</p>}
@@ -53,7 +53,7 @@ const Leftovers = ({ onChange }) => {
               <button type="button" className="small" disabled={busy} aria-label={`Bring back ${folder.name}`}
                       onClick={() => restore(folder, false)}>Bring back</button>
               <Confirm label="Move to trash" ariaLabel={`Move ${folder.name} to the trash`} disabled={busy}
-                       question="Move this folder, and everything in it, to your Drive's trash? Players lose access."
+                       question="Move this folder, and everything in it, to the trash in Drive? Players lose access."
                        choices={[{ label: "Move to trash", danger: true, onChoose: () => restore(folder, true) }]} />
             </div>
           </li>

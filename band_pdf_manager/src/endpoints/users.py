@@ -88,7 +88,8 @@ def change_role(id):
     return jsonify(user_json({**user, "role": role}))
 
 
-#stop someone using the app. Their scores and Drive connection are kept, for if they are added again
+#stop someone using the app, and take them out of other people's bands. Their own bands, scores and Drive connection
+#are kept, for if they are added again
 @users_bp.route("/users/<string:id>", methods=["DELETE"])
 @requires_permission(MANAGE_USERS)
 def remove_user(id):

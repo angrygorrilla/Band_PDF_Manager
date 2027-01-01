@@ -10,6 +10,12 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
   - Fix: count the distinct instruments a page names, as `text_to_instrument` finds them, together with the abbreviations. When there are several (try the same 4 as `STAFF_LABELS_FOR_A_SCORE`), propose the page as Conductor.
   - Keep the review screen's guess in step (`splitModel.js`), and test with a recorded score that has a full score at the front.
 
+## Bands
+
+- [ ] **Use the band list for concerts.** Players' addresses are typed into each section by hand. The band list now says what each person plays, so fill the sections from that.
+- [ ] **Move a band to another person's Drive**, for when its owner leaves.
+- [ ] **Delete a band**, and say what happens to its scores.
+
 ## Running the app
 
 - [ ] **Set up the development and test sites' Google Cloud projects**, so changes can be tried before they reach the live site. The code is ready: Terraform builds both, `dev` and `test` deploy to them, and each has its own data, users and settings ([README](README.md#the-dev-and-test-sites)).

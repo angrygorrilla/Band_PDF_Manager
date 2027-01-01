@@ -15,12 +15,12 @@ const SCORES = [
 const concertOf = (extra = {}) => ({
   id: "c1", name: "Christmas 2026", status: "draft", busy: false, action: null, score_ids: ["j1"], skip_sections: [],
   problems: [], error: null, progress_done: null, progress_total: null, synced_at: null, dropped_count: 0,
-  folder_url: null, created_at: "2026-12-01T00:00:00+00:00", ...extra,
+  folder_url: null, in_drive: false, created_at: "2026-12-01T00:00:00+00:00", ...extra,
 });
 const planOf = (extra = {}, section = {}) => ({
   missing: [], unassigned: [], rename: false, remove_folders: [],
   scores: [{ job_id: "j1", title: "Sleigh Ride", in_drive: true }],
-  sections: [{ id: "s1", name: "Trumpets", empty: false, folder_url: null, copied: [], to_copy: ["Sleigh Ride - Trumpet 1.pdf"],
+  sections: [{ id: "s1", name: "Trumpets", empty: false, folder_url: null, in_drive: false, copied: [], to_copy: ["Sleigh Ride - Trumpet 1.pdf"],
                to_remove: [], to_rename: [], people: [{ email: "ann@x.org", has_access: false }], to_unshare: [], no_part: [], ...section }],
   ...extra,
 });
@@ -137,8 +137,8 @@ describe("ConcertDetail", () => {
   });
 
   it("has nothing to do when Drive is up to date", async () => {
-    concert = concertOf({ folder_url: "https://drive/f", status: "done" });
-    plan = planOf({}, { folder_url: "https://drive/s", copied: ["Sleigh Ride - Trumpet 1.pdf"], to_copy: [],
+    concert = concertOf({ in_drive: true, folder_url: "https://drive/f", status: "done" });
+    plan = planOf({}, { in_drive: true, folder_url: "https://drive/s", copied: ["Sleigh Ride - Trumpet 1.pdf"], to_copy: [],
                         people: [{ email: "ann@x.org", has_access: true }] });
     await openConcert();
     expect(await screen.findByText("✓ Drive is up to date.")).toBeTruthy();
@@ -199,7 +199,7 @@ describe("ConcertDetail", () => {
   });
 
   it("asks what to do with the folders before deleting, then goes back to the list", async () => {
-    concert = concertOf({ folder_url: "https://drive/f" });
+    concert = concertOf({ in_drive: true, folder_url: "https://drive/f" });
     routes["DELETE /concerts/c1?drive=keep"] = () => ({ deleted: true });
     await openConcert();
     press("Delete concert");

@@ -234,6 +234,7 @@ Admins manage this in the app, from **Users** at the bottom of the home page: ad
 |---|---|
 | **user** | use the app: upload scores, split them, make concerts, report a problem (`use_app`) |
 | **admin** | also see the bug reports (`triage_reports`) and manage users (`manage_users`) |
+| **member** | only what the bands they are in let them do (`use_bands`). Given to people a band's admin adds |
 
 This is kept in three tables, `users`, `roles` and `role_permissions` (SQLite on this machine; when hosted, the Firestore collections `users` and `roles`). The API checks the permission, not the role, so a new role only needs rows in the tables. The code is in `band_pdf_manager/src/endpoints/auth.py` and `users.py`.
 
@@ -245,6 +246,26 @@ This is kept in three tables, `users`, `roles` and `role_permissions` (SQLite on
 The site also needs the web API key from [step 2](#2-set-up-logging-in-with-google), in a repository **variable** (the **Variables** tab beside Secrets) called `VITE_FIREBASE_API_KEY`. Without the key or `BPM_ADMIN_EMAILS`, the deploy stops before changing anything.
 
 People's scores are stored under the ID Auth0 gave them when the app used it: `google-oauth2|` and their Google account number. The API builds the same ID from the Google login, so nothing had to be moved. This is why the code and database call it `auth0_sub`.
+
+### Bands
+
+Scores, sections and concerts belong to a band, and its members share them. Each member has a role in the band, which the band's admins set on its **Band** tab:
+
+| Role in the band | May |
+|---|---|
+| **member** | see, open and download only the parts for what an admin says they play (`view_own_parts`) |
+| **librarian** | also upload, change and remove scores (`manage_scores`), and open every full score and part (`view_parts`) |
+| **admin** | also manage sections and concerts (`manage_concerts`), and the band's members and name (`manage_members`) |
+
+- **My parts:** an admin says what each person plays, on the Band tab or in the band list: an instrument ("Trumpet"), a part ("Trumpet 2"), or several ("Baritone/Euphonium"). That is all a member can open. If it means more than one of the band's parts, they tick which are theirs. They then get those parts of every score, to download one at a time or put together as one PDF for printing. A member nobody has given an instrument sees nothing. Librarians and admins have this on a tab, and tick from all the parts.
+  - "Trumpet 2" also gets "Trumpet" from a score with a single trumpet part, as a concert's sections do. "Percussion" covers every percussion instrument, and "Saxophone" every saxophone.
+  - The rules are in `my_parts.py`; the one PDF is made in the browser (`printSet.js`).
+- **Whose Drive:** a band's scores are saved in the Google Drive of the person who made the band. The others don't connect a Drive or get access to that one: the app opens the files for them. That person always stays an admin of the band.
+- **Who can log in:** adding someone to a band lets them into the app, with only that band. Taking them out of their last band ends that. Anyone with the app role **user** or **admin** can make bands of their own.
+- **Band list:** admins can add many people from a CSV file. Its first row names the columns: **Email** is needed, **Name** (or **First name** and **Last name**), **Instrument**, **Part** and **Role** are optional, and others are passed over. A part can be just a number beside an instrument. The app shows what would happen to each person before saving. It never removes anyone, and a blank leaves what is there. The rules are in `band_csv.py`.
+- **From before there were bands:** everything someone had is in their first band, called "My band" until they rename it. Nothing in the database had to change: a score, section or concert without a `band_id` is in its owner's first band (`db.band_of`).
+
+The tables are `bands`, `band_members`, `band_roles` and `band_role_permissions` (in Firestore, the last two are one collection). The site names the band in an `X-Band` header, and `auth.requires_band` checks the caller's role in it on every request. The code is in `band_pdf_manager/src/endpoints/bands.py`.
 
 ### The dev and test sites
 

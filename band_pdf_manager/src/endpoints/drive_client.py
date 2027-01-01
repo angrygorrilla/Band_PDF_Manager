@@ -1,5 +1,7 @@
 """Google Drive helpers. Uses the drive.file scope, so only files this app created, or the user chose
 in Google's file picker, are visible."""
+import io
+
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
@@ -147,6 +149,18 @@ def replace_file(service, file_id, local_path, app_props, mime=PDF_MIME):
                                fields="id").execute(num_retries=RETRIES)
     finally:
         media.stream().close()
+
+
+#a file's contents, a piece at a time
+def read_pieces(service, file_id, size=4 * 1024 * 1024):
+    piece = io.BytesIO()
+    downloader = MediaIoBaseDownload(piece, service.files().get_media(fileId=file_id), chunksize=size)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk(num_retries=RETRIES)
+        yield piece.getvalue()
+        piece.seek(0)
+        piece.truncate()
 
 
 #write a file's contents to `out`, a file open for writing, a piece at a time

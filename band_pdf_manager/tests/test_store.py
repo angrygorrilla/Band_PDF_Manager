@@ -122,7 +122,8 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([(u["email"], u["role"], u["added_by"]) for u in db.list_users()],
                          [("alice@example.com", "user", None), ("boss@example.com", "admin", None)])
         self.assertEqual([(r["name"], r["permissions"]) for r in db.list_roles()],
-                         [("admin", ["manage_users", "triage_reports", "use_app"]), ("user", ["use_app"])])
+                         [("admin", ["manage_users", "triage_reports", "use_app"]), ("member", ["use_bands"]),
+                          ("user", ["use_app"])])
         self.assertEqual(db.get_access(db.user_id("BOSS@example.com")),
                          {"role": "admin", "permissions": ["manage_users", "triage_reports", "use_app"]})
         self.assertIsNone(db.get_access(db.user_id("eve@example.com")))

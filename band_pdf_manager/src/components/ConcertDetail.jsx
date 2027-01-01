@@ -100,7 +100,7 @@ function planned(plan) {
   const live = plan.sections.filter((s) => !s.empty);
   const total = (field) => live.reduce((n, s) => n + s[field].length, 0);
   const newPeople = live.reduce((n, s) => n + s.people.filter((p) => !p.has_access).length, 0);
-  const newFolders = live.filter((s) => !s.folder_url).length;
+  const newFolders = live.filter((s) => !s.in_drive).length;
   return {
     newPeople,
     lines: [
@@ -304,9 +304,9 @@ const ConcertDetail = ({ concertId, scores, sections, onClose }) => {
 
       <section className="card" aria-labelledby="concert-update">
         <h2 id="concert-update">Update Drive</h2>
-        {!plan && !busy && !error && <p className="hint">Comparing with your Drive…</p>}
+        {!plan && !busy && !error && <p className="hint">Comparing with Google Drive…</p>}
         {todo && missing.length === 0 && (todo.lines.length === 0 ? (
-          <p className="ok">{concert.folder_url ? "✓ Drive is up to date." : "Nothing to put in Drive yet."}</p>
+          <p className="ok">{concert.in_drive ? "✓ Drive is up to date." : "Nothing to put in Drive yet."}</p>
         ) : (
           <ul>{todo.lines.map((line) => <li key={line}>{line}</li>)}</ul>
         ))}
@@ -333,14 +333,14 @@ const ConcertDetail = ({ concertId, scores, sections, onClose }) => {
       <section aria-labelledby="concert-cleanup">
         <h2 id="concert-cleanup">Clean up</h2>
         <div className="row">
-          {concert.folder_url && (
+          {concert.in_drive && (
             <Confirm label="Remove from Drive" disabled={locked}
-                     question="Move this concert's folders, and everything in them, to your Drive's trash? Players lose access. The concert stays here, and your scores are not touched."
+                     question="Move this concert's folders, and everything in them, to the trash in Drive? Players lose access. The concert stays here, and your scores are not touched."
                      choices={[{ label: "Move to trash", danger: true, onChoose: () => send("/clean", { method: "POST" }) }]} />
           )}
           <Confirm label="Delete concert" disabled={locked}
-                   question={concert.folder_url ? "Delete this concert? Your scores are not touched." : "Delete this concert?"}
-                   choices={concert.folder_url ? [
+                   question={concert.in_drive ? "Delete this concert? Your scores are not touched." : "Delete this concert?"}
+                   choices={concert.in_drive ? [
                      { label: "Delete, and trash its folders", danger: true, onChoose: () => send("?drive=trash", { method: "DELETE" }) },
                      { label: "Delete, but keep its folders shared", onChoose: () => send("?drive=keep", { method: "DELETE" }) },
                    ] : [{ label: "Delete it", danger: true, onChoose: () => send("?drive=keep", { method: "DELETE" }) }]} />
