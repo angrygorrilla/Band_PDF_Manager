@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import AddToConcert from "./AddToConcert";
 import Concerts from "./Concerts";
+import { BandContext } from "../band";
 import { ApiError } from "../useApi";
 
 const api = { json: vi.fn() };
@@ -118,6 +119,69 @@ describe("Concerts", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Bring back Spring 2026" }));
     expect(await screen.findByText(/None found/)).toBeTruthy();
     expect(sent("POST")).toEqual([["/concert-folders/c9", { trash: false }]]);
+  });
+});
+
+describe("filling a section from the band list", () => {
+  const ADMIN = ["manage_concerts", "manage_members"];
+  const open = async (permissions = ADMIN) => {
+    render(
+      <BandContext.Provider value={{ id: "b1", name: "Town band", role: "admin", permissions, drive: { yours: true, email: "" } }}>
+        <Concerts />
+      </BandContext.Provider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Change Trumpets" }));
+  };
+  const answer = (players, no_instrument = 0) => {
+    routes["GET /bands/b1/players?instrument=Trumpet"] = () => ({ players, no_instrument });
+  };
+  const addresses = () => screen.getByLabelText(/Email addresses/).value;
+  const saidToHave = (text) => screen.findByText((_, el) => el.getAttribute("role") === "status" && text.test(el.textContent));
+
+  it("adds who is missing, leaves who is there alone, and saves only when told to", async () => {
+    section = { ...SECTION, emails: ["ann@x.org", "typed@x.org"], players: { "ann@x.org": ["Trumpet 3"] } };
+    answer([{ email: "ann@x.org", parts: ["Trumpet 1"] }, { email: "bea@x.org", parts: ["Trumpet 2"] }, { email: "cy@x.org", parts: [] }], 1);
+    routes["PUT /sections/s1"] = (body) => ({ ...section, ...body });
+    await open();
+    fireEvent.change(screen.getByLabelText(/Email addresses/), { target: { value: "Ann@X.org, typed@x.org\n" } });
+    press("Fill from the band list");
+    await saidToHave(/^Added 2 people\. .* 1 already here, left as they were\. 1 member has no instrument yet/);
+    expect(addresses()).toBe("Ann@X.org, typed@x.org\nbea@x.org\ncy@x.org");
+    expect(screen.getByLabelText("ann@x.org").value).toBe("Trumpet 3");
+    expect(screen.getByLabelText("bea@x.org").value).toBe("Trumpet 2");
+    expect(screen.getByLabelText("cy@x.org").value).toBe("");
+    expect(sent("PUT")).toEqual([]);
+    press("Save section");
+    await waitFor(() => expect(sent("PUT")).toEqual([["/sections/s1", {
+      name: "Trumpets", instruments: ["Trumpet"], emails: "Ann@X.org, typed@x.org\nbea@x.org\ncy@x.org",
+      players: { "ann@x.org": ["Trumpet 3"], "bea@x.org": ["Trumpet 2"] } }]]));
+  });
+
+  it("says when there is nobody to add", async () => {
+    answer([]);
+    await open();
+    press("Fill from the band list");
+    await saidToHave(/^Nobody in the band list plays these/);
+    answer([{ email: "ann@x.org", parts: [] }]);
+    press("Fill from the band list");
+    await saidToHave(/is here already\.$/);
+    expect(addresses()).toBe("ann@x.org");
+  });
+
+  it("keeps what was typed when the list can't be read", async () => {
+    routes["GET /bands/b1/players?instrument=Trumpet"] = () => { throw new ApiError(500, { description: "Try again." }); };
+    await open();
+    press("Fill from the band list");
+    expect((await screen.findByRole("alert")).textContent).toBe("Try again.");
+    expect(addresses()).toBe("ann@x.org");
+  });
+
+  it("needs instruments, and a role that may see the band's addresses", async () => {
+    await open();
+    fireEvent.click(screen.getByLabelText("Trumpet"));
+    expect(button("Fill from the band list").disabled).toBe(true);
+    cleanup();
+    await open(["manage_concerts"]);
+    expect(screen.queryByRole("button", { name: "Fill from the band list" })).toBeNull();
   });
 });
 
