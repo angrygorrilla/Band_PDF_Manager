@@ -708,6 +708,7 @@ def get_split(job_id):
                            "flat": bool(saved and (saved["final_split"] or {}).get("flat")),
                            "sections": uses_sections(job)},
         "ocr_text_per_page": proposal["ocr_text_per_page"],
+        "conductor_pages": proposal.get("conductor_pages", []),
     })
 
 
