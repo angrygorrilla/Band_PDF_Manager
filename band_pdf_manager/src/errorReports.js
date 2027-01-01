@@ -1,6 +1,6 @@
 // Tells the API about errors only the browser sees, so they show up in its logs (src/endpoints/client_errors.py):
-// uncaught errors, calls to the API that failed, and scores that could not be sent to storage. Never who it happened
-// to, or what they typed.
+// uncaught errors, calls to the API that failed, and scores that could not be sent to storage. The API cleans what it
+// is sent, and doesn't log who sent it.
 //
 // It uses fetch itself rather than useApi, and says nothing when it fails, so a report can't cause another report.
 import { API_BASE } from "./config";

@@ -42,7 +42,7 @@ def _clean(value):
     people or pages, or anything that could be a token."""
     if not isinstance(value, str):
         return None
-    text = "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in value[:MAX_BYTES])
+    text = "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in value[:2000])
     for pattern, name in ((_URL, "[url]"), (_EMAIL, "[email]"), (_QUERY, "[query]"), (_TOKEN, "[removed]")):
         text = pattern.sub(name, text)
     return " ".join(text.split())[:MAX_MESSAGE] or None

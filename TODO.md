@@ -26,12 +26,14 @@ Working list for the developer. Unlike [ROADMAP.md](ROADMAP.md), nothing here is
     - [ ] publish each pull request's frontend to a Firebase preview channel;
     - [ ] deploy `dev` to test on every push, once the test environment exists. The Workload Identity provider trusts only `main` today; widen its condition (`provider_trust` in `deploy.py`) to let `dev` in.
 
-- [ ] **Telemetry, so I can see when things fail.** Today a failure only shows in the Cloud Run logs, if I go looking.
-  - Alerts in Cloud Monitoring, sent to me by email:
-    - a job that ends `failed`: log a structured line with the job id, the step (upload, read, save) and the reason, and alert on a log-based metric;
+- [ ] **Telemetry, so I can see when things fail.** The logs now say what failed in a form an alert can use ([README](README.md#when-something-fails)), but nothing tells me yet.
+  - [x] Log a structured line for a job that fails: the job id, the step (upload, read, save) and the reason.
+  - [x] Frontend errors: the browser reports uncaught errors and failed API calls to an endpoint that logs them, so problems seen only in the browser show up too.
+  - [ ] Alerts in Cloud Monitoring, sent to me by email (these need the Cloud console):
+    - a job that fails: a log-based metric, and an alert on it, with the filter `resource.type="cloud_run_revision" AND resource.labels.service_name="api" AND jsonPayload.event="job_failed"`. Add `AND severity>=ERROR` to leave out uploads that never finished or were the wrong kind of file;
+    - errors in the browser: the same, with `jsonPayload.event="browser_error"`, and only when there are several, as one can be somebody's lost connection;
     - server errors (5xx) from the API;
     - Cloud Tasks retries giving up;
     - the cleanup job in Cloud Scheduler failing.
-  - Watch the Vision pages used this month, with a warning before the 1,000 free pages run out.
-  - A small dashboard: uploads, jobs done and failed, time to read a score, and Vision pages used.
-  - Frontend errors: report uncaught errors and failed API calls from the browser to an endpoint that logs them, so problems seen only in the browser show up too.
+  - [ ] Watch the Vision pages used this month, with a warning before the 1,000 free pages run out.
+  - [ ] A small dashboard: uploads, jobs done and failed, time to read a score, and Vision pages used.
