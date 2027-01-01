@@ -1,5 +1,7 @@
 """Google Drive helpers. Uses the drive.file scope, so only files this app created, or the user chose
 in Google's file picker, are visible."""
+import io
+
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
@@ -52,6 +54,19 @@ def list_job_files(service):
              "appProperties has { key='bpm_kind' and value='score' } or "
              "appProperties has { key='bpm_kind' and value='part' })")
     return _list_all(service, query, "id, name, webViewLink, appProperties")
+
+
+#the folder of every score the app has saved that is not in the trash
+def list_job_folders(service):
+    return _list_all(service, "trashed=false and appProperties has { key='bpm_kind' and value='job' }",
+                     "id, name, appProperties")
+
+
+#every score's folder, instruments' folders, full score and parts that are not in the trash, with what is needed to copy them
+def list_saved(service):
+    kinds = " or ".join(f"appProperties has {{ key='bpm_kind' and value='{kind}' }}"
+                        for kind in ("job", "instrument", "score", "part"))
+    return _list_all(service, f"trashed=false and ({kinds})", "id, name, parents, md5Checksum, appProperties")
 
 
 #every file matching the query, however many pages of results it takes
@@ -147,6 +162,18 @@ def replace_file(service, file_id, local_path, app_props, mime=PDF_MIME):
                                fields="id").execute(num_retries=RETRIES)
     finally:
         media.stream().close()
+
+
+#a file's contents, a piece at a time
+def read_pieces(service, file_id, size=4 * 1024 * 1024):
+    piece = io.BytesIO()
+    downloader = MediaIoBaseDownload(piece, service.files().get_media(fileId=file_id), chunksize=size)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk(num_retries=RETRIES)
+        yield piece.getvalue()
+        piece.seek(0)
+        piece.truncate()
 
 
 #write a file's contents to `out`, a file open for writing, a piece at a time

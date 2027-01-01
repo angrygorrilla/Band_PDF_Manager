@@ -133,21 +133,21 @@ class ReopenTests(ReopenTestCase):
         self.assertEqual((job["status"], job["error"]), ("done", None))
         after = self.drive.of_score(self.job_id)
         self.assertEqual({name: rest for name, (_, *rest) in after.items()}, {
-            "Carol.pdf": [[0, 1, 2, 3, 4, 5], "Carol"], "Carol - Flute.pdf": [[0, 1], "Carol"],
-            "Carol - Trumpet 1.pdf": [[2], "Trumpet"], "Carol - Trumpet 2.pdf": [[3], "Trumpet"],
-            "Carol - Tuba.pdf": [[4, 5], "Carol"]})
+            "Carol.pdf": [[0, 1, 2, 3, 4, 5], "Carol"], "Carol - Flute.pdf": [[0, 1], "Flutes"],
+            "Carol - Trumpet 1.pdf": [[2], "Trumpets"], "Carol - Trumpet 2.pdf": [[3], "Trumpets"],
+            "Carol - Tuba.pdf": [[4, 5], "Low Brass"]})
         self.assertEqual({n for n in after if after[n][0] == before.get(n, [None])[0]}, {"Carol.pdf", "Carol - Tuba.pdf"})
         self.assertEqual(self.drive.of_score(new_id), {})
         with fitz.open(stream=self.drive.data[after["Carol.pdf"][0]], filetype="pdf") as doc:
             self.assertEqual([t[1:] for t in doc.get_toc()], [["Flute", 1], ["Trumpet 1", 3], ["Trumpet 2", 4], ["Tuba", 5]])
-        # one score in the list, and the next change starts from this one, with its instrument folder used again
+        # one score in the list, and the next change starts from this one, with its section folder used again
         [score] = self.call("get", "/files")
         self.assertEqual((score["job_id"], len(score["parts"])), (self.job_id, 4))
         self.assertEqual(db.get_job(self.job_id)["parts_count"], 4)
         again = self.reopen()
         self.assertEqual(len(self.proposal(again)["proposed_split"]["segments"]), 4)
         self.save(again, [seg("Flute", 1, 2), seg("Trumpet 1", 3, 3), seg("Trumpet 3", 4, 4), seg("Tuba", 5, 6)])
-        self.assertEqual(sum(w == ("create", "Trumpet") for w in self.drive.writes), 1)
+        self.assertEqual(sum(w == ("create", "Trumpets") for w in self.drive.writes), 1)
 
     def test_saving_with_no_changes_keeps_every_file(self):
         before = self.drive.of_score(self.job_id)
@@ -162,7 +162,7 @@ class ReopenTests(ReopenTestCase):
         self.assertEqual(after["Carol - Flute.pdf"][2], "Woodwinds")
         self.assertIn("Carol - Tuba.pdf", after)
 
-    def test_flattening_moves_only_the_parts_in_folders_and_is_remembered(self):
+    def test_flattening_is_remembered(self):
         split = [seg("Flute", 1, 2), seg("Trumpet 1", 3, 3), seg("Trumpet 2", 4, 4), seg("Tuba", 5, 6)]
         self.save(self.reopen(), split)
         before = self.drive.of_score(self.job_id)
@@ -171,7 +171,7 @@ class ReopenTests(ReopenTestCase):
         self.save(new_id, split, flat=True)
         after = self.drive.of_score(self.job_id)
         self.assertEqual({folder for _, _, folder in after.values()}, {"Carol"})
-        self.assertEqual({n for n in after if after[n] == before[n]}, {"Carol.pdf", "Carol - Flute.pdf", "Carol - Tuba.pdf"})
+        self.assertEqual({n for n in after if after[n] == before[n]}, {"Carol.pdf"})
         # opened again it is still flat, even if its pages are scanned again
         new_id = self.reopen()
         self.assertTrue(self.proposal(new_id)["proposed_split"]["flat"])
@@ -179,14 +179,41 @@ class ReopenTests(ReopenTestCase):
         self.work()
         self.assertTrue(self.proposal(new_id)["proposed_split"]["flat"])
 
+    def saved_before_sections(self, flat=False):
+        """Put the score back to how it was saved before there were section folders."""
+        split = [seg("Flute", 1, 2), seg("Trumpet 1", 3, 3), seg("Trumpet 2", 4, 4), seg("Tuba", 5, 6)]
+        with mock.patch.object(pdf_endpoint, "uses_sections", return_value=False):
+            self.save(self.reopen(), split, flat=flat)
+        final = db.get_job(self.job_id)["final_split"]
+        db.update_job(self.job_id, "done", final_split={k: v for k, v in final.items() if k != "sections"})
+        return split, self.drive.of_score(self.job_id)
+
+    def test_a_score_saved_before_sections_keeps_its_instrument_folders(self):
+        split, before = self.saved_before_sections()
+        self.assertEqual({folder for _, _, folder in before.values()}, {"Carol", "Trumpet"})
+        new_id = self.reopen()
+        self.assertFalse(self.proposal(new_id)["proposed_split"]["sections"])
+        self.save(new_id, split)
+        self.assertEqual(self.drive.of_score(self.job_id), before)  # no file moved, so no link changed
+
+    def test_a_flat_score_saved_before_sections_gets_them_when_it_is_no_longer_flat(self):
+        split, before = self.saved_before_sections(flat=True)
+        self.assertEqual({folder for _, _, folder in before.values()}, {"Carol"})
+        new_id = self.reopen()
+        proposed = self.proposal(new_id)["proposed_split"]
+        self.assertEqual((proposed["flat"], proposed["sections"]), (True, True))
+        self.save(new_id, split)
+        self.assertEqual({folder for _, _, folder in self.drive.of_score(self.job_id).values()},
+                         {"Carol", "Flutes", "Trumpets", "Low Brass"})
+
     def test_renaming_a_saved_score_keeps_its_files(self):
         before = self.drive.of_score(self.job_id)
         job = self.save(self.reopen(), [seg("Flute", 1, 2), *self.SPLIT[2:]], title="Silent Night")
         self.assertEqual((job["status"], job["error"]), ("done", None))
         after = self.drive.of_score(self.job_id)
         self.assertEqual({name: folder for name, (_, _, folder) in after.items()}, {
-            n: "Silent Night" for n in ("Silent Night.pdf", "Silent Night - Flute.pdf", "Silent Night - Trumpet.pdf",
-                                        "Silent Night - Tuba.pdf")})
+            "Silent Night.pdf": "Silent Night", "Silent Night - Flute.pdf": "Flutes",
+            "Silent Night - Trumpet.pdf": "Trumpets", "Silent Night - Tuba.pdf": "Low Brass"})
         for part in (".pdf", " - Trumpet.pdf", " - Tuba.pdf"):
             self.assertEqual(after[f"Silent Night{part}"][0], before[f"Carol{part}"][0])
         [score] = self.call("get", "/files")
@@ -333,7 +360,7 @@ class FlatScoreTests(ReopenTestCase):
 
     def test_your_scores_and_concerts_see_the_same_parts_flat_or_in_folders(self):
         folders = [{f for _, _, f in self.drive.of_score(j).values()} for j in (self.job_id, self.flat_id)]
-        self.assertEqual(folders, [{"Carol", "Trumpet", "Horn"}, {"Carol"}])
+        self.assertEqual(folders, [{"Carol", "Flutes", "Trumpets", "Horns", "Low Brass"}, {"Carol"}])
 
         listed = {s["job_id"]: [(p["name"], p["instrument"]) for p in s["parts"]] for s in self.call("get", "/files")}
         self.assertEqual(len(listed[self.flat_id]), 6)

@@ -2,12 +2,17 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import './App.css';
 import { SETTLED } from './jobStatus';
 
+import { BandContext, lastBand, may, useBand } from './band';
+import Band from './components/Band';
+import BandBar, { NewBand } from './components/BandBar';
 import Concerts from './components/Concerts';
+import DeletedBands from './components/DeletedBands';
 import Header from './components/Header';
 import HowItWorks from './components/HowItWorks';
 import SingleFileUploader from './components/SingleFileUploader';
 import FileList from './components/FileList';
 import ConnectDriveButton from './components/ConnectDriveButton';
+import MyParts from './components/MyParts';
 import ReviewSplit from './components/ReviewSplit';
 import ReviewZip from './components/ReviewZip';
 import ReportProblem from './components/ReportProblem';
@@ -53,25 +58,35 @@ const Welcome = () => {
   );
 };
 
-// The app once logged in: scores on one tab, concerts on the other.
-const Home = (props) => {
-  const [tab, setTab] = useState("scores");
+// The app once logged in: for a member, the parts they play. Librarians and admins have the band's scores too, and
+// admins its concerts and members.
+const Home = ({ onRenamed, onDeleted, ...props }) => {
+  const band = useBand();
+  const tabs = [may(band, "manage_scores") && ["scores", "Scores"], ["mine", "My parts"], may(band, "manage_concerts") && ["concerts", "Concerts"],
+    may(band, "manage_members") && ["band", "Band"]].filter(Boolean);
+  const [tab, setTab] = useState(tabs[0][0]);
   return (
     <>
-      <nav className="tabs" aria-label="Main">
-        {[["scores", "Scores"], ["concerts", "Concerts"]].map(([id, label]) => (
-          <button key={id} type="button" aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
-            {label}
-          </button>
-        ))}
-      </nav>
-      {tab === "concerts" ? <Concerts /> : <Scores {...props} />}
+      {tabs.length > 1 && (
+        <nav className="tabs" aria-label="Main">
+          {tabs.map(([id, label]) => (
+            <button key={id} type="button" aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+      {tab === "scores" && <Scores {...props} />}
+      {tab === "mine" && <MyParts />}
+      {tab === "concerts" && <Concerts />}
+      {tab === "band" && <Band onRenamed={onRenamed} onDeleted={onDeleted} />}
     </>
   );
 };
 
 // The Scores tab: connect Drive, upload a score, then the scores waiting and saved.
 const Scores = ({ job, setJob, openReview, filesVersion, refreshFiles }) => {
+  const band = useBand();
   const [added, setAdded] = useState(null); // a score just saved from a zipped folder
   const jobDone = (done) => {
     refreshFiles();
@@ -82,7 +97,11 @@ const Scores = ({ job, setJob, openReview, filesVersion, refreshFiles }) => {
     <div className="tools">
       <section className="card" aria-labelledby="drive-step">
         <h2 id="drive-step"><span className="step-number">1</span> Google Drive</h2>
-        <ConnectDriveButton onChange={refreshFiles} />
+        {band.drive.yours ? <ConnectDriveButton onChange={refreshFiles} /> : (
+          <p className="hint">
+            This band&apos;s scores are saved in {band.drive.email}&apos;s Drive. You don&apos;t need to connect your own.
+          </p>
+        )}
       </section>
       <section className="card" aria-labelledby="upload-step">
         <h2 id="upload-step"><span className="step-number">2</span> Upload a score</h2>
@@ -99,17 +118,21 @@ const Scores = ({ job, setJob, openReview, filesVersion, refreshFiles }) => {
   );
 };
 
-// What the logged-in user's role lets them do. The API checks it again; this only shows the way in.
-const usePermissions = () => {
+// What the logged-in user's role in the app lets them do, and the bands they are in (null until they are known).
+// The API checks it all again; this only shows the way in.
+const useAccess = () => {
   const { isAuthenticated } = useAuth();
   const api = useApi();
   const [permissions, setPermissions] = useState([]);
+  const [bands, setBands] = useState(null);
+  const [error, setError] = useState(null);
   useEffect(() => {
     if (!isAuthenticated) return;
     api.json("/me").then((me) => setPermissions(me.permissions ?? []),
       (e) => console.error("Could not check what this account may do", e));
+    api.json("/bands").then(setBands, (e) => setError(e.message));
   }, [api, isAuthenticated]);
-  return permissions;
+  return { permissions, bands, setBands, error };
 };
 
 // The admins' pages: what each is called, and the permission it needs (the names are auth.py's)
@@ -123,7 +146,10 @@ const SITE_NAMES = { dev: "Development site", test: "Test site" };
 
 function Session() {
   const { isAuthenticated, isLoading } = useAuth();
-  const permissions = usePermissions();
+  const { permissions, bands, setBands, error } = useAccess();
+  const [bandId, setBandId] = useState(lastBand);
+  // the one that was open last, or else one of their own
+  const band = bands?.find((b) => b.id === bandId) ?? bands?.find((b) => b.drive.yours) ?? bands?.[0];
   const adminPages = isAuthenticated ? ADMIN_PAGES.filter((p) => permissions.includes(p.permission)) : [];
   // the buttons pressed lately, to go with a bug report
   useEffect(recordActions, []);
@@ -141,6 +167,21 @@ function Session() {
   const closeAdminPage = useCallback(() => setAdminTitle(null), []);
   const adminPage = adminPages.find((p) => p.title === adminTitle);
 
+  const openBand = (id) => {
+    setBandId(id);
+    setJob(null); // it is in the other band
+  };
+  const bandCreated = (made) => {
+    setBands((prev) => [...prev, made].sort((a, b) => a.name.localeCompare(b.name)));
+    openBand(made.id);
+  };
+  const bandRenamed = (renamed) => setBands((prev) => prev.map((b) => (b.id === renamed.id ? renamed : b)));
+
+  const bandDeleted = (id) => {
+    setBands((prev) => prev.filter((b) => b.id !== id));
+    setJob(null);
+  };
+
   const closeReview = useCallback(() => {
     setReview(null);
     refreshFiles();
@@ -156,6 +197,18 @@ function Session() {
     content = <p className="hint">Loading…</p>;
   } else if (!isAuthenticated) {
     content = <Welcome />;
+  } else if (adminPage && !reviewJobId) {
+    screen = adminPage.title;
+    content = <adminPage.Page onClose={closeAdminPage} />;
+  } else if (!band) {
+    content = error ? <p role="alert">{error}</p> : bands ? (
+      <section className="card">
+        <h2>You aren&apos;t in a band any more</h2>
+        <DeletedBands onRestored={bandCreated} />
+        <p>Ask your band&apos;s admin to add you, with the address you log in with{permissions.includes("use_app") && ", or start a band of your own"}.</p>
+        {permissions.includes("use_app") && <NewBand onCreated={bandCreated} />}
+      </section>
+    ) : <p className="hint">Loading…</p>;
   } else if (reviewJobId) {
     screen = "Check the parts";
     const Review = review.kind === "zip" ? ReviewZip : ReviewSplit;
@@ -168,13 +221,15 @@ function Session() {
         onCancelled={reviewDone}
       />
     );
-  } else if (adminPage) {
-    screen = adminPage.title;
-    content = <adminPage.Page onClose={closeAdminPage} />;
   } else {
     content = (
-      <Home job={job} setJob={setJob} openReview={openReview}
-            filesVersion={filesVersion} refreshFiles={refreshFiles} />
+      <>
+        <BandBar bands={bands} band={band} canCreate={permissions.includes("use_app")} onChoose={openBand}
+                 onCreated={bandCreated} />
+        <DeletedBands key={bands.length} onRestored={bandCreated} />
+        <Home key={band.id} job={job} setJob={setJob} openReview={openReview} filesVersion={filesVersion}
+              refreshFiles={refreshFiles} onRenamed={bandRenamed} onDeleted={bandDeleted} />
+      </>
     );
   }
 
@@ -187,7 +242,7 @@ function Session() {
         </p>
       )}
       <Header />
-      <main>{content}</main>
+      <main>{band ? <BandContext.Provider value={band}>{content}</BandContext.Provider> : content}</main>
       <footer className="app-footer">
         <a href="/roadmap.html">What's next</a>
         <span aria-hidden="true">·</span>

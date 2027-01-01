@@ -103,7 +103,24 @@ $env:BPM_ADMIN_EMAILS = "you@example.com"
 
 It is only read while there is no admin yet. After that, use the **Users** page, beside **Bug reports**.
 
-To run the tests:
+### When something fails
+
+Two kinds of failure are logged under a name that doesn't change. On Cloud Run the logs are JSON, so each can be searched for, or alerted on, by its fields. On this machine they are ordinary lines in the API's terminal.
+
+| `jsonPayload.event` | What happened | Other fields |
+|---|---|---|
+| `job_failed` | A score couldn't be uploaded, read or saved | `job`, `step` (`upload`, `read` or `save`), `reason`, `error` (the kind of exception) |
+| `browser_error` | Something broke in a logged-in person's browser | `kind` (`error`, `api` or `upload`), `reason`, `source`, `method`, `path`, `status` (0: no answer), `code`, `browser` |
+
+To see them in the Cloud console's Logs Explorer:
+
+```
+resource.type="cloud_run_revision" AND resource.labels.service_name="api" AND jsonPayload.event="job_failed"
+```
+
+The browser's reports leave out who sent them, and the API takes email addresses, links and login tokens out before logging them (`client_errors.py`). Anyone logged in can send one, so treat what they say as a hint.
+
+### Running the tests
 
 ```powershell
 .venv\Scripts\python -m unittest discover -s band_pdf_manager\tests
@@ -124,7 +141,7 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 The review screen has two choices about what is saved, under **Files that will be saved**:
 
 - **Name of the piece** starts as the PDF's file name. It names the folder in Drive, the full score and every part.
-- **Put every file in one folder** saves the parts beside the full score. Otherwise an instrument with several parts gets a folder of its own, as does any folder chosen for a part.
+- **Put every file in one folder** saves the parts beside the full score. Otherwise each section of the band gets a folder (Clarinets, Low Brass), as does any folder chosen for a part. `instruments.json` says which section each instrument is in. Parts that are no instrument, such as Conductor, stay beside the full score. A score saved before there were section folders has one for each instrument with several parts, and keeps them when it is changed.
 
 Both can be changed later with **Change parts**. The app finds a score's parts by the tags it puts on each file in Drive (`bpm_job_id`, `bpm_kind` and `bpm_instrument`), never by the folder they are in, so "Your scores" and concerts work the same either way.
 
@@ -160,6 +177,12 @@ Band PDF Manager/
 
 People in a section get all its parts, unless you say which they play. Someone who plays "Trumpet 2" gets a folder of their own beside the section's, `Trumpet 2 Christmas 2026`, shared with everyone who plays it. In a score with a single trumpet part, they get that. If a score has trumpets but no Trumpet 2, the concert page says so.
 
+**Fill from the band list**, in the section's form, adds everyone in the [band](#bands) who plays its instruments, and what each plays: someone down for "Trumpet 2" gets only that, and someone down for "Trumpet" gets every trumpet part. It only adds people to the form, for the admin to check and save, so:
+
+- addresses and parts already there are never changed or removed, even if the band list says something else;
+- someone added to the band later, or taken out of it, is not followed: fill again to add people, and take out by hand those who left;
+- nothing is shared until **Update Drive**.
+
 Sections and concerts are kept in the app's database, along with a record of what was made in Drive. Everything made is also tagged in Drive, so the two can be compared each time a concert is opened:
 
 | What happened | What the app does |
@@ -173,7 +196,7 @@ Trashing a folder first ends its players' access, because Google lets people ope
 
 ## Uploading a zipped folder of parts
 
-**Upload a score** also takes a `.zip` of a score that is already split, up to 100 MB and 200 files. The app reads the part each file is from its name and folder, as below, and shows them to check. The files are then saved to Drive the way a split score's are: `<score> - <part>.pdf` in the score's own folder, with a folder for each instrument that has several parts. No pages are read with Vision, and a full score is optional.
+**Upload a score** also takes a `.zip` of a score that is already split, up to 100 MB and 200 files. The app reads the part each file is from its name and folder, as below, and shows them to check. The files are then saved to Drive the way a split score's are: `<score> - <part>.pdf` in the score's own folder, with a folder for each section of the band. No pages are read with Vision, and a full score is optional.
 
 It is also the quick way to add a whole folder that is in Drive: right-click the folder, choose **Download**, and upload the zip. This makes new copies, while the next section leaves the files where they are. It needs no API key.
 
@@ -234,6 +257,7 @@ Admins manage this in the app, from **Users** at the bottom of the home page: ad
 |---|---|
 | **user** | use the app: upload scores, split them, make concerts, report a problem (`use_app`) |
 | **admin** | also see the bug reports (`triage_reports`) and manage users (`manage_users`) |
+| **member** | only what the bands they are in let them do (`use_bands`). Given to people a band's admin adds |
 
 This is kept in three tables, `users`, `roles` and `role_permissions` (SQLite on this machine; when hosted, the Firestore collections `users` and `roles`). The API checks the permission, not the role, so a new role only needs rows in the tables. The code is in `band_pdf_manager/src/endpoints/auth.py` and `users.py`.
 
@@ -245,6 +269,32 @@ This is kept in three tables, `users`, `roles` and `role_permissions` (SQLite on
 The site also needs the web API key from [step 2](#2-set-up-logging-in-with-google), in a repository **variable** (the **Variables** tab beside Secrets) called `VITE_FIREBASE_API_KEY`. Without the key or `BPM_ADMIN_EMAILS`, the deploy stops before changing anything.
 
 People's scores are stored under the ID Auth0 gave them when the app used it: `google-oauth2|` and their Google account number. The API builds the same ID from the Google login, so nothing had to be moved. This is why the code and database call it `auth0_sub`.
+
+### Bands
+
+Scores, sections and concerts belong to a band, and its members share them. Each member has a role in the band, which the band's admins set on its **Band** tab:
+
+| Role in the band | May |
+|---|---|
+| **member** | see, open and download only the parts for what an admin says they play (`view_own_parts`) |
+| **librarian** | also upload, change and remove scores (`manage_scores`), and open every full score and part (`view_parts`) |
+| **admin** | also manage sections and concerts (`manage_concerts`), and the band's members and name (`manage_members`) |
+
+- **My parts:** an admin says what each person plays, on the Band tab or in the band list: an instrument ("Trumpet"), a part ("Trumpet 2"), or several ("Baritone/Euphonium"). That is all a member can open. If it means more than one of the band's parts, they tick which are theirs. They then get those parts of every score, to download one at a time or put together as one PDF for printing. A member nobody has given an instrument sees nothing. Librarians and admins have this on a tab, and tick from all the parts.
+  - "Trumpet 2" also gets "Trumpet" from a score with a single trumpet part, as a concert's sections do. "Percussion" covers every percussion instrument, and "Saxophone" every saxophone.
+  - The rules are in `my_parts.py`; the one PDF is made in the browser (`printSet.js`).
+- **Whose Drive:** a band's scores are saved in the Google Drive of the person who made the band. The others don't connect a Drive or get access to that one: the app opens the files for them. That person always stays an admin of the band.
+- **Moving a band to another Drive:** for when that person leaves. Another admin connects their own Drive on the Band tab and presses **Move this band to my Drive**. In the background, every score is copied to it, checked, and only then is the band kept there.
+  - Both Drives must be connected until it is done, because the app can open a file only through the connection that made it. Scores and concerts can't be changed meanwhile.
+  - The originals stay in the old Drive as plain files: the app takes its tags off them.
+  - Concert folders aren't copied. Press **Update Drive** on a concert to make and share its folders from the new Drive.
+  - A move that fails changes nothing, and **Try again** copies only what is missing. The rules are in `band_move.py`.
+- **Deleting a band:** the person whose Drive it is in can delete it, at the bottom of the Band tab. Nobody can open it from then on. A week later, the hourly cleanup moves the folders of its scores and concerts to that Drive's trash and ends the players' access, then forgets its sections, concerts and members. Files that were in the Drive already and only added stay there, without the app's tags. Until the removal starts, **Bring it back** undoes the deletion. If Drive isn't connected or doesn't answer, the cleanup tries again every hour, and no record goes before its files do. The rules are in `band_removal.py`.
+- **Who can log in:** adding someone to a band lets them into the app, with only that band. Taking them out of their last band ends that. Anyone with the app role **user** or **admin** can make bands of their own.
+- **Band list:** admins can add many people from a CSV file. Its first row names the columns: **Email** is needed, **Name** (or **First name** and **Last name**), **Instrument**, **Part** and **Role** are optional, and others are passed over. A part can be just a number beside an instrument. The app shows what would happen to each person before saving. It never removes anyone, and a blank leaves what is there. The rules are in `band_csv.py`.
+- **From before there were bands:** everything someone had is in their first band, called "My band" until they rename it. Nothing in the database had to change: a score, section or concert without a `band_id` is in its owner's first band (`db.band_of`).
+
+The tables are `bands`, `band_members`, `band_roles` and `band_role_permissions` (in Firestore, the last two are one collection). The site names the band in an `X-Band` header, and `auth.requires_band` checks the caller's role in it on every request. The code is in `band_pdf_manager/src/endpoints/bands.py`.
 
 ### The dev and test sites
 

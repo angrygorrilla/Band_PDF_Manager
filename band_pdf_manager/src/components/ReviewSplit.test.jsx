@@ -131,6 +131,15 @@ describe("ReviewSplit", () => {
     ]);
   });
 
+  it("calls a new part Conductor at a page the scan read as a full score", async () => {
+    api.json.mockImplementation(async () => ({ ...structuredClone(SPLIT), conductor_pages: [6] }));
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Start a new part here" })[2]); // page 6
+    expect(screen.getByLabelText("Name of part 4").value).toBe("Conductor");
+    expect(screen.getByLabelText("Name of part 3").value).toBe("Trumpet"); // not numbered: it is the only trumpet part
+  });
+
   it("splits a part in two from its card", async () => {
     renderReview();
     await screen.findByRole("heading", { name: "Hands of Mercy" });
@@ -220,6 +229,18 @@ describe("ReviewSplit", () => {
     fireEvent.click(within(card).getByRole("button", { name: "This is another copy" }));
     fireEvent.click(saveButton());
     await waitFor(() => expect(saved().segments.map((s) => !!s.copy)).toEqual([false, true, false]));
+  });
+
+  it("puts each section's parts in a folder, unless they are all in one", async () => {
+    const split = structuredClone(SPLIT);
+    split.proposed_split.sections = true;
+    api.json.mockImplementation(async () => split);
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    expect(files()).toEqual(["Flutes › Hands of Mercy - Flute.pdfpages 2–3", "Trumpets › Hands of Mercy - Trumpet.pdfpages 4–6"]);
+    expect(screen.getByText(/Each section of the band gets a folder/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Put every file in one folder"));
+    expect(files()).toEqual(["Hands of Mercy - Flute.pdfpages 2–3", "Hands of Mercy - Trumpet.pdfpages 4–6"]);
   });
 
   it("puts every file in one folder", async () => {

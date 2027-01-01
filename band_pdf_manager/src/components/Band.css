@@ -1,0 +1,136 @@
+/* The bar that says which band is open, and the Band tab. Tables and forms come from Admin.css and Users.css */
+.band-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.band-bar .row {
+  margin: 0;
+}
+
+.band-name {
+  overflow-wrap: anywhere;
+}
+
+.band-bar select,
+.band-bar input {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: Canvas;
+  color: inherit;
+  font: inherit;
+}
+
+.band-page h3 {
+  margin: 1.5rem 0 0.4rem;
+}
+
+.band-list {
+  margin-top: 1.5rem;
+  padding: 0 1rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.band-page .band-list h3 {
+  margin-top: 1rem;
+}
+
+.band-page input[type="file"] {
+  max-width: 100%;
+  border: none;
+  background: none;
+  padding-left: 0;
+}
+
+.band-page .problem {
+  color: var(--danger);
+}
+
+.band-page .plays {
+  display: block;
+  margin-top: 0.15rem;
+}
+
+.band-page form.plays {
+  display: flex;
+}
+
+.band-page button.link {
+  padding: 0;
+}
+
+.band-list td {
+  overflow-wrap: anywhere;
+}
+
+.band-list td .hint {
+  display: block;
+}
+
+.band-list tr.skip td:last-child {
+  color: var(--danger);
+}
+
+.band-list tr.same {
+  color: var(--muted);
+}
+
+/* phones: this table stays a table (Users.css turns the one of members into blocks) */
+@media (max-width: 640px) {
+  .users-page .band-list table {
+    display: table;
+  }
+
+  .users-page .band-list thead {
+    display: table-header-group;
+  }
+
+  .users-page .band-list tbody {
+    display: table-row-group;
+  }
+
+  .users-page .band-list tr {
+    display: table-row;
+  }
+
+  .users-page .band-page .problem {
+  color: var(--danger);
+}
+
+.band-page .plays {
+  display: block;
+  margin-top: 0.15rem;
+}
+
+.band-page form.plays {
+  display: flex;
+}
+
+.band-page button.link {
+  padding: 0;
+}
+
+.band-list td {
+    padding: 0.5rem 0.5rem 0.5rem 0;
+    border-bottom: 1px solid var(--border);
+    white-space: normal;
+  }
+}
+
+.deleted-bands p {
+  margin: 0 0 0.75rem;
+}
+
+.delete-band {
+  margin-top: 2rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}

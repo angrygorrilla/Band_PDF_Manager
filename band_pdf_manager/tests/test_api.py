@@ -551,8 +551,10 @@ class SaveTaskTests(WorkerTestCase):
         job = db.get_job(job_id)
         self.assertEqual((job["status"], job["drive_folder_id"], job["parts_count"]), ("done", "job-folder-id", 2))
         self.assertIsNotNone(job["reviewed_at"])
-        self.assertEqual(self.drive.folders,
-                         [("Hands of Mercy", "root-id", {"bpm_kind": "job", "bpm_job_id": job_id})])
+        self.assertEqual(self.drive.folders, [
+            ("Hands of Mercy", "root-id", {"bpm_kind": "job", "bpm_job_id": job_id}),
+            ("Low Brass", "job-folder-id", {"bpm_kind": "instrument", "bpm_job_id": job_id}),
+            ("Horns", "job-folder-id", {"bpm_kind": "instrument", "bpm_job_id": job_id})])
         name, parent, props, data = self.drive.files[0]
         self.assertEqual((name, parent, props["bpm_kind"]), ("Hands of Mercy.pdf", "job-folder-id", "score"))
         self.assertEqual(page_ids(data), [0, 1, 2, 3, 4, 5])
@@ -580,15 +582,14 @@ class SaveTaskTests(WorkerTestCase):
         ])
         self.assertEqual(db.get_job(job_id)["parts_count"], 4)
         self.assertEqual(db.get_job(job_id)["final_split"]["segments"][0]["name"], "Conductor's note")
-        # Trumpet 1 and 2 share a folder; parts of an instrument with one part stay in the score's folder
-        self.assertEqual(self.drive.folders[1:], [
-            ("Trumpet", "job-folder-id", {"bpm_kind": "instrument", "bpm_job_id": job_id})])
+        # a folder for each section; a part that is no instrument stays in the score's folder
+        self.assertEqual([name for name, _, _ in self.drive.folders[1:]], ["Trumpets", "Horns"])
         parents = {name: parent for name, parent, props, _ in self.drive.files if props["bpm_kind"] == "part"}
         self.assertEqual(parents, {
             "Hands of Mercy - Conductor's note.pdf": "job-folder-id",
-            "Hands of Mercy - Trumpet 1.pdf": "folder-Trumpet",
-            "Hands of Mercy - Trumpet 2.pdf": "folder-Trumpet",
-            "Hands of Mercy - french horn.pdf": "job-folder-id",
+            "Hands of Mercy - Trumpet 1.pdf": "folder-Trumpets",
+            "Hands of Mercy - Trumpet 2.pdf": "folder-Trumpets",
+            "Hands of Mercy - french horn.pdf": "folder-Horns",
         })
 
     def test_parts_go_in_the_folders_the_librarian_chose(self):
@@ -600,15 +601,15 @@ class SaveTaskTests(WorkerTestCase):
         ])
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(db.get_job(job_id)["final_split"]["segments"][1]["folder"], "woodwinds")
-        # one folder per name, matched ignoring case; Trumpet 1 still goes in its instrument's folder
-        self.assertEqual([name for name, _, _ in self.drive.folders[1:]], ["Woodwinds", "Trumpet", "Brass"])
+        # one folder per name, matched ignoring case; Trumpet 1 still goes in its section's folder
+        self.assertEqual([name for name, _, _ in self.drive.folders[1:]], ["Woodwinds", "Trumpets", "Brass", "Low Brass"])
         parents = {name: parent for name, parent, props, _ in self.drive.files if props["bpm_kind"] == "part"}
         self.assertEqual(parents, {
             "Hands of Mercy - Flute.pdf": "folder-Woodwinds",
             "Hands of Mercy - Oboe.pdf": "folder-Woodwinds",
-            "Hands of Mercy - Trumpet 1.pdf": "folder-Trumpet",
+            "Hands of Mercy - Trumpet 1.pdf": "folder-Trumpets",
             "Hands of Mercy - Trumpet 2.pdf": "folder-Brass",
-            "Hands of Mercy - Tuba.pdf": "job-folder-id",
+            "Hands of Mercy - Tuba.pdf": "folder-Low Brass",
         })
 
     def test_a_flat_split_puts_every_file_in_the_scores_folder(self):
@@ -629,7 +630,7 @@ class SaveTaskTests(WorkerTestCase):
         self.read(job_id)
         resp = self.save(job_id, [seg("Tuba", 1, 6)], {"title": " Sing,  Sing! No. 2 "})
         self.assertEqual(resp.get_json()["title"], "Sing, Sing! No. 2")
-        self.assertEqual([name for name, _, _ in self.drive.folders], ["Sing, Sing! No. 2"])
+        self.assertEqual([name for name, _, _ in self.drive.folders][:1], ["Sing, Sing! No. 2"])
         self.assertEqual([name for name, *_ in self.drive.files], ["Sing, Sing! No. 2.pdf", "Sing, Sing! No. 2 - Tuba.pdf"])
 
     def test_every_part_of_an_instrument_with_several_is_numbered(self):
@@ -644,7 +645,7 @@ class SaveTaskTests(WorkerTestCase):
             ("Hands of Mercy - clarinet 3.pdf", "clarinet 3", [4]),
             ("Hands of Mercy - Tuba.pdf", "Tuba", [5]),
         ])
-        self.assertEqual([name for name, _, _ in self.drive.folders], ["Hands of Mercy", "Clarinet"])
+        self.assertEqual([name for name, _, _ in self.drive.folders], ["Hands of Mercy", "Clarinets", "Low Brass"])
 
     def test_new_root_folder_id_is_saved(self):
         job_id = self.make_job()
@@ -735,6 +736,15 @@ class ReviewEndpointTests(WorkerTestCase):
         self.assertEqual(body["job"]["status"], "review")
         self.assertEqual(body["job"]["title"], "Hands of Mercy")
         self.assertIsNotNone(body["job"]["expires_at"])
+
+    def test_get_split_says_which_pages_are_the_full_score(self):
+        job_id = self.make_job()
+        self.read(job_id)
+        get = lambda: self.client.get(f"/jobs/{job_id}/split", headers=bearer()).get_json()["conductor_pages"]
+        self.assertEqual(get(), [])  # none, as for a score read before this was kept
+        proposal = db.get_job(job_id)["proposed_split"]
+        db.update_job(job_id, "review", proposed_split={**proposal, "conductor_pages": [1]})
+        self.assertEqual(get(), [1])
 
     def test_get_split_before_review_is_409(self):
         job_id = self.make_job()

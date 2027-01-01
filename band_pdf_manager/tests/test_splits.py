@@ -162,6 +162,23 @@ class DriveFoldersTest(unittest.TestCase):
                           seg("Oboe", 4, 4, True, "C"), seg("Oboe", 5, 5)]),
             [("Flute", "A"), ("Oboe", None)])
 
+    def test_a_folder_for_each_section(self):
+        names = ["Conductor", "Piccolo", "Flute 1", "Oboe", "Bass Clarinet", "Alto Saxophone 1", "Cornet", "Trumpet 2",
+                 "Horn in E♭", "Trombone 1 & 2", "Euphonium T.C.", "Tuba", "Electric Bass", "Snare Drum", "Mallets",
+                 "Kazoo 1", "Kazoo 2"]
+        self.assertEqual(splits.section_folders(names), [
+            None, "Flutes", "Flutes", "Double Reeds", "Clarinets", "Saxophones", "Trumpets", "Trumpets", "Horns",
+            "Low Brass", "Low Brass", "Low Brass", "Rhythm Section", "Percussion", "Mallets", "Kazoo", "Kazoo"])
+        segments = [seg(name, i, i) for i, name in enumerate(["Flute", "Trumpet 1", "Tuba"], 1)]
+        segments[0]["folder"] = "low brass"
+        self.assertEqual(splits.drive_folders(segments, sections=True), ["low brass", "Trumpets", "low brass"])
+        self.assertEqual(splits.split_folders({"segments": segments, "flat": True, "sections": True}), [None] * 3)
+        self.assertEqual(splits.split_folders({"segments": segments}), ["low brass", None, None])
+
+    def test_every_instrument_has_a_section(self):
+        import part_names
+        self.assertEqual([i.name for i in part_names.INSTRUMENTS if not i.section], [])
+
     def test_flat_puts_no_file_in_a_folder(self):
         segments = [seg("Flute", 1, 1, folder="Woodwinds"), seg("Trumpet 1", 2, 2), seg("Trumpet 2", 3, 3),
                     seg("Cover", 4, 4, True)]

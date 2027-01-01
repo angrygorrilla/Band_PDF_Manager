@@ -49,6 +49,7 @@ def saved_split(saved, pdf_path):
         "ocr_text_per_page": text if len(text) == count else [[] for _ in range(count)],
         "source": "saved",
         "listed": scan.get("listed"),
+        "conductor_pages": scan.get("conductor_pages", []) if len(text) == count else [],
     }
 
 
@@ -57,7 +58,7 @@ def _layout(split):
     segments = split["segments"]
     return {splits.name_key(name): (pages, folder and splits.name_key(folder))
             for (name, pages), folder in zip(splits.split_to_files(segments),
-                                             splits.drive_folders(segments, split.get("flat", False)))}
+                                             splits.split_folders(split))}
 
 
 #put the split of `job` in place of the one `saved` has. parts are [(name, path)] for the new split, folders the

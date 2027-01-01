@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import App from "./App";
 
@@ -20,10 +20,35 @@ vi.mock("./components/SingleFileUploader", () => ({
 vi.mock("./components/FileList", () => ({ default: () => <p>file list</p> }));
 vi.mock("./components/Concerts", () => ({ default: () => <p>concerts</p> }));
 
+vi.mock("./components/MyParts", () => ({ default: () => <p>my parts</p> }));
 vi.mock("./components/Triage", () => ({ default: () => <p>triage table</p> }));
 vi.mock("./components/Users", () => ({ default: ({ onClose }) => <button onClick={onClose}>close users</button> }));
-const api = vi.hoisted(() => ({ json: vi.fn(async () => ({ role: "user", permissions: ["use_app"] })) }));
+vi.mock("./components/Band", () => ({ default: ({ onRenamed, onDeleted }) => (
+  <>
+    <button onClick={() => onRenamed({ ...server.bands[0], name: "Town band" })}>rename it</button>
+    <button onClick={() => { server.deleted = [GONE]; onDeleted("b1"); }}>delete it</button>
+  </>
+) }));
+const GONE = { id: "b1", name: "My band", removed_after: "2027-01-08T12:00:00+00:00", can_restore: true };
+const ALL = ["view_own_parts", "view_parts", "manage_scores", "manage_concerts", "manage_members"];
+const bandOf = (id, name, more) => ({ id, name, role: "admin", permissions: ALL, drive: { yours: true, email: "a@b.co" }, ...more });
+const MEMBER = { role: "member", permissions: ["view_own_parts"], drive: { yours: false, email: "ann@example.com" } };
+const server = vi.hoisted(() => ({ me: null, bands: [], deleted: [] }));
+const api = vi.hoisted(() => ({ json: vi.fn() }));
 vi.mock("./useApi", () => ({ useApi: () => api }));
+beforeEach(() => {
+  localStorage.clear();
+  server.me = { role: "user", permissions: ["use_app"] };
+  server.bands = [bandOf("b1", "My band")];
+  server.deleted = [];
+  api.json.mockReset().mockImplementation(async (path, { method, body } = {}) => {
+    if (path === "/me") return server.me;
+    if (path === "/bands/deleted") return server.deleted;
+    if (path === "/bands/b1/restore") return bandOf("b1", "My band");
+    if (method === "POST") return bandOf("new", body.name);
+    return server.bands;
+  });
+});
 const config = vi.hoisted(() => ({ ENVIRONMENT: "" }));
 vi.mock("./config", () => config);
 
@@ -66,9 +91,10 @@ describe("App", () => {
     expect(screen.queryByText("uploader")).toBeNull();
   });
 
-  it("shows the tools once logged in, with the help folded away", () => {
+  it("shows the tools once logged in, with the help folded away", async () => {
     Object.assign(auth, { isAuthenticated: true, user: { name: "A Librarian", picture: "https://x/p.png" } });
     render(<App />);
+    await screen.findByText("file list");
     expect(screen.getByText("A Librarian")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Log in/ })).toBeNull();
@@ -78,10 +104,10 @@ describe("App", () => {
     expect(screen.getByText(/How it works, and what it puts in your Drive/).closest("details").open).toBe(false);
   });
 
-  it("switches between scores and concerts", () => {
+  it("switches between scores and concerts", async () => {
     Object.assign(auth, { isAuthenticated: true, user: { name: "A Librarian" } });
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "Concerts" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Concerts" }));
     expect(screen.getByText("concerts")).toBeTruthy();
     expect(screen.queryByText("file list")).toBeNull();
     expect(screen.getByRole("button", { name: "Concerts" }).getAttribute("aria-current")).toBe("page");
@@ -114,17 +140,17 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: /Log/ })).toBeNull();
   });
 
-  it("starts afresh for the next person to log in", () => {
+  it("starts afresh for the next person to log in", async () => {
     Object.assign(auth, { isAuthenticated: true, user: { id: "1", name: "A Librarian" } });
     const { rerender } = render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "follow a score" }));
+    fireEvent.click(await screen.findByRole("button", { name: "follow a score" }));
     expect(screen.getByText("following job-of-1")).toBeTruthy();
     Object.assign(auth, { isAuthenticated: false, user: null });
     rerender(<App />);
     Object.assign(auth, { isAuthenticated: true, user: { id: "2", name: "Someone Else" } });
     rerender(<App />);
+    expect(await screen.findByText("following nothing")).toBeTruthy();
     expect(screen.queryByText("following job-of-1")).toBeNull();
-    expect(screen.getByText("following nothing")).toBeTruthy();
   });
 
   it("lets anyone logged in report a problem, and shows each admin page to those with its permission", async () => {
@@ -141,13 +167,13 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Users" })).toBeNull();
     cleanup();
 
-    api.json.mockResolvedValueOnce({ role: "helper", permissions: ["use_app", "triage_reports"] });
+    server.me = ({ role: "helper", permissions: ["use_app", "triage_reports"] });
     render(<App />);
     expect(await screen.findByRole("button", { name: "Bug reports" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Users" })).toBeNull();
     cleanup();
 
-    api.json.mockResolvedValueOnce({ role: "admin", permissions: ["use_app", "triage_reports", "manage_users"] });
+    server.me = ({ role: "admin", permissions: ["use_app", "triage_reports", "manage_users"] });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Bug reports" }));
     expect(screen.getByText("triage table")).toBeTruthy();
@@ -155,5 +181,95 @@ describe("App", () => {
     expect(screen.queryByText("triage table")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "close users" }));
     expect(screen.getByText("uploader")).toBeTruthy();
+  });
+
+  describe("bands", () => {
+    const logIn = () => {
+      Object.assign(auth, { isAuthenticated: true, user: { name: "Someone" } });
+      return render(<App />);
+    };
+    const tabs = () => screen.queryAllByRole("button", { name: /^(Scores|My parts|Concerts|Band)$/ }).map((b) => b.textContent);
+
+    it("shows each role only what it may use", async () => {
+      logIn();
+      await screen.findByText("file list");
+      expect(tabs()).toEqual(["Scores", "My parts", "Concerts", "Band"]);
+      cleanup();
+
+      server.me = { role: "member", permissions: ["use_bands"] };
+      server.bands = [bandOf("b1", "Town band", { ...MEMBER, role: "librarian", permissions: ALL.slice(0, 3) })];
+      logIn();
+      await screen.findByText("uploader");
+      expect(tabs()).toEqual(["Scores", "My parts"]);
+      expect(screen.queryByText("drive button")).toBeNull();
+      expect(screen.getByText(/saved in ann@example.com's Drive/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "New band" })).toBeNull();
+      cleanup();
+
+      server.bands = [bandOf("b1", "Town band", MEMBER)];
+      logIn();
+      await screen.findByText("my parts");
+      expect(tabs()).toEqual([]);
+      expect(screen.queryByText("file list")).toBeNull();
+      expect(screen.getByText("Town band")).toBeTruthy();
+      expect(screen.getByText("You are a member")).toBeTruthy();
+      expect(screen.queryByText("uploader")).toBeNull();
+    });
+
+    it("opens your own band first, then whichever you opened last, and doesn't carry a score over", async () => {
+      server.bands = [bandOf("a", "A town", MEMBER), bandOf("b", "Mine")];
+      logIn();
+      expect((await screen.findByLabelText("Band")).value).toBe("b");
+      fireEvent.click(screen.getByRole("button", { name: "follow a score" }));
+      fireEvent.change(screen.getByLabelText("Band"), { target: { value: "a" } });
+      expect(screen.queryByText("uploader")).toBeNull();
+      fireEvent.change(screen.getByLabelText("Band"), { target: { value: "b" } });
+      expect(screen.getByText("following nothing")).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("Band"), { target: { value: "a" } });
+      cleanup();
+      logIn();
+      expect((await screen.findByLabelText("Band")).value).toBe("a");
+    });
+
+    it("starts a new band, and shows a changed name", async () => {
+      logIn();
+      fireEvent.click(await screen.findByRole("button", { name: "New band" }));
+      fireEvent.change(screen.getByLabelText("New band's name"), { target: { value: "Jazz" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create band" }));
+      expect((await screen.findByLabelText("Band")).selectedOptions[0].textContent).toBe("Jazz");
+      fireEvent.change(screen.getByLabelText("Band"), { target: { value: "b1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Band" }));
+      fireEvent.click(screen.getByRole("button", { name: "rename it" }));
+      expect(screen.getByRole("option", { name: "Town band" })).toBeTruthy();
+    });
+
+    it("puts a deleted band away, and brings it back", async () => {
+      logIn();
+      fireEvent.click(await screen.findByRole("button", { name: "Band" }));
+      fireEvent.click(screen.getByRole("button", { name: "delete it" }));
+      expect(await screen.findByText(/You aren't in a band any more/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "New band" })).toBeTruthy();
+      expect((await screen.findByRole("region", { name: "Deleted bands" })).textContent).toMatch(/My band was deleted.*trash after .*8/);
+      fireEvent.click(screen.getByRole("button", { name: "Bring My band back" }));
+      expect(await screen.findByText("You are an admin")).toBeTruthy();
+      expect(screen.queryByText(/You aren't in a band/)).toBeNull();
+    });
+
+    it("offers no way back once the scores are going", async () => {
+      server.deleted = [{ ...GONE, id: "b2", name: "Old", can_restore: false }];
+      logIn();
+      expect((await screen.findByRole("region", { name: "Deleted bands" })).textContent).toMatch(/are being moved/);
+      expect(screen.queryByRole("button", { name: /^Bring/ })).toBeNull();
+    });
+
+    it("says so to someone who is in no band, or when the bands can't be read", async () => {
+      server.bands = [];
+      logIn();
+      expect(await screen.findByText(/You aren't in a band any more/)).toBeTruthy();
+      cleanup();
+      api.json.mockRejectedValue(new Error("No connection"));
+      logIn();
+      expect((await screen.findByRole("alert")).textContent).toBe("No connection");
+    });
   });
 });

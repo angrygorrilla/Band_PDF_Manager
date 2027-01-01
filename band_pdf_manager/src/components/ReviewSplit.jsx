@@ -12,6 +12,7 @@ import {
   folderNames,
   formatPages,
   fromProposal,
+  CONDUCTOR_NAME,
   guessPartName,
   instrumentOf,
   isChanged,
@@ -134,9 +135,11 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
   }, [changed, busy]);
 
   const ocr = data?.ocr_text_per_page ?? [];
+  const conductorPages = data?.conductor_pages ?? [];
   const pageCount = data?.page_count ?? 0;
   const colours = useMemo(() => segmentColours(segments), [segments]);
-  const files = useMemo(() => previewFiles(segments, flat), [segments, flat]);
+  const sections = !!data?.proposed_split.sections; // false only for a score saved before there were section folders
+  const files = useMemo(() => previewFiles(segments, flat, sections), [segments, flat, sections]);
   const folders = useMemo(() => folderNames(files), [files]);
   const copies = useMemo(() => copyNumbers(segments), [segments]);
   const missing = useMemo(() => missingParts(files.map((f) => f.name)), [files]);
@@ -167,7 +170,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
 
   // split part `index` so a new part starts at `page`. The new part is named from what OCR read on
   // that page if it gives a part number ("Trumpet in Bb 2" -> "Trumpet 2"); if so, and the old part is
-  // still called just "Trumpet", it is numbered from its own first page too ("Trumpet 1").
+  // still called just "Trumpet", it is numbered from its own first page too ("Trumpet 1"). A page the server read as a
+  // full score starts a part called "Conductor".
   const splitPart = (index, page) => {
     const seg = segments[index];
     const base = baseName(seg.name);
@@ -175,12 +179,13 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
     const numberedParts = (count) => new Set(segments.slice(0, count)
       .filter((s) => !s.skip && baseName(s.name).toLowerCase() === base.toLowerCase() && s.name !== baseName(s.name))
       .map((s) => nameKey(s.name))).size;
-    const guess = guessPartName(base, ocr[page - 1], numberedParts(index + 1));
+    const isScore = conductorPages.includes(page);
+    const guess = isScore ? CONDUCTOR_NAME : guessPartName(base, ocr[page - 1], numberedParts(index + 1));
     const newName = guess !== seg.name ? guess : "";
     const oldName = guessPartName(base, ocr[seg.first - 1], numberedParts(index));
     edit((prev) => {
       const next = splitAt(prev, page, newName);
-      return newName && seg.name === base && oldName !== base && nameKey(oldName) !== nameKey(newName)
+      return newName && !isScore && seg.name === base && oldName !== base && nameKey(oldName) !== nameKey(newName)
         ? rename(next, index, oldName)
         : next;
     });
@@ -364,7 +369,8 @@ const ReviewSplit = ({ jobId, onClose, onSaved, onCancelled }) => {
             <p className="hint">
               In Google Drive › Band PDF Manager › {shownTitle}. Parts with the same name are joined into one file.{" "}
               {flat ? "Every part of an instrument with several is numbered."
-                : `An instrument with several parts gets a folder of its own, and every part is numbered. To choose a
+                : `${sections ? "Each section of the band gets a folder, such as Clarinets or Low Brass."
+                  : "An instrument with several parts gets a folder of its own, and every part is numbered."} To choose a
                   part's folder yourself, use Add to a folder on the part.`}
               {replaces && flat && !wasFlat && " A folder this empties stays in your Drive: delete it there."}
             </p>
