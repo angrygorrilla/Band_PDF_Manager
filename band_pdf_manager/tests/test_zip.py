@@ -126,7 +126,7 @@ class SaveTests(ZipTestCase):
         self.assertEqual({n: self.drive.data[f["id"]] for n, f in made.items() if self.drive.data.get(f["id"])}, {
             "Sleigh Ride!.pdf": PDF + b"all", "Sleigh Ride! - Trumpet 1.pdf": PDF + b"t1",
             "Sleigh Ride! - Trumpet 2.pdf": PDF + b"t2", "Sleigh Ride! - Tuba.pdf": PDF + b"tuba"})
-        self.assertEqual(made["Sleigh Ride! - Trumpet 1.pdf"]["parents"], [made["Trumpet"]["id"]])
+        self.assertEqual(made["Sleigh Ride! - Trumpet 1.pdf"]["parents"], [made["Trumpets"]["id"]])
         self.assertEqual(db.get_job(job_id)["parts_count"], 3)
         self.assertFalse(os.path.exists(job_files.job_dir(job_id)))
         self.call("post", f"/jobs/{job_id}/reopen", None, 409)

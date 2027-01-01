@@ -126,8 +126,8 @@ def unknown_files(proposal, ids):
 
 
 def folders(files):
-    """The Drive folder for each file, as for a score the app split: instruments with several parts get one."""
-    return splits.instrument_folders([f["part"] for f in files])
+    """The Drive folder for each file, as for a score the app split: one for each section of the band."""
+    return splits.section_folders([f["part"] for f in files])
 
 
 def extract(path, files, out_dir, max_bytes):

@@ -124,7 +124,7 @@ To run the backend tests against Firestore instead of SQLite (needs Docker Deskt
 The review screen has two choices about what is saved, under **Files that will be saved**:
 
 - **Name of the piece** starts as the PDF's file name. It names the folder in Drive, the full score and every part.
-- **Put every file in one folder** saves the parts beside the full score. Otherwise an instrument with several parts gets a folder of its own, as does any folder chosen for a part.
+- **Put every file in one folder** saves the parts beside the full score. Otherwise each section of the band gets a folder (Clarinets, Low Brass), as does any folder chosen for a part. `instruments.json` says which section each instrument is in. Parts that are no instrument, such as Conductor, stay beside the full score. A score saved before there were section folders has one for each instrument with several parts, and keeps them when it is changed.
 
 Both can be changed later with **Change parts**. The app finds a score's parts by the tags it puts on each file in Drive (`bpm_job_id`, `bpm_kind` and `bpm_instrument`), never by the folder they are in, so "Your scores" and concerts work the same either way.
 
@@ -173,7 +173,7 @@ Trashing a folder first ends its players' access, because Google lets people ope
 
 ## Uploading a zipped folder of parts
 
-**Upload a score** also takes a `.zip` of a score that is already split, up to 100 MB and 200 files. The app reads the part each file is from its name and folder, as below, and shows them to check. The files are then saved to Drive the way a split score's are: `<score> - <part>.pdf` in the score's own folder, with a folder for each instrument that has several parts. No pages are read with Vision, and a full score is optional.
+**Upload a score** also takes a `.zip` of a score that is already split, up to 100 MB and 200 files. The app reads the part each file is from its name and folder, as below, and shows them to check. The files are then saved to Drive the way a split score's are: `<score> - <part>.pdf` in the score's own folder, with a folder for each section of the band. No pages are read with Vision, and a full score is optional.
 
 It is also the quick way to add a whole folder that is in Drive: right-click the folder, choose **Download**, and upload the zip. This makes new copies, while the next section leaves the files where they are. It needs no API key.
 

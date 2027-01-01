@@ -8,9 +8,9 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 - **Instruments come from one data file**, `band_pdf_manager/src/endpoints/instruments.json`, read by the backend (`part_names.py`) and the review screen (`partNames.js`). It lists instrument families with the types in each ("Bass Clarinet" is a bass in the Clarinet family), each instrument's usual key, and which instruments have treble- and bass-clef parts. Parts are named `<instrument> [in <key>] [<clef>] [<number>]`, such as "Horn in E♭" or "Euphonium T.C. 2". The key and clef are shown only where they tell parts of one instrument apart. All parts of an instrument share its Drive folder.
 - Text at the top of a page, top left most of all, counts more than text lower down when choosing a page's instrument. Live Vision answers give each line's position. The recorded test scores predate that, so they fall back to reading order (top of the page first) until they are recorded again.
 - **Score order** is the order of `instruments.json` (`scoreOrder.js`). "Your scores" lists parts in it, and can show one instrument's parts across every score. The review screen hints at numbered parts a score seems to lack.
-- Not yet covered: sections on the review screen, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
+- Not yet covered: changing sections on the review screen, abbreviations (Tpt, Tbn), and names such as "Drum Set" or "Aux. Percussion".
 - **Concerts and sections** (the Concerts tab, `concerts.py`): the librarian makes a concert from saved scores, and lists each section's instruments and email addresses. "Update Drive" copies the parts to a folder per section and shares it with those people.
-- In Drive, each score is one folder: the full score, plus `<score> - <part>.pdf` for each part. An instrument with several parts gets a folder in it, unless the librarian chooses one flat folder on the review screen. The piece can be renamed there too.
+- In Drive, each score is one folder: the full score, plus `<score> - <part>.pdf` for each part. Each section of the band gets a folder in it (Clarinets, Low Brass), from `section` in `instruments.json`, unless the librarian chooses one flat folder on the review screen. The piece can be renamed there too.
 - **Copies of a part**, one for each player, are found by comparing the pictures of the pages (`copies.py`). One is saved, and the number is shown on the review screen and in "Your scores".
 - **Saved scores** can be opened again to change their split, which replaces only the files that differ (`reopen.py`), or removed.
 - **A zipped folder of parts** can be uploaded in place of a full score (`zip_scores.py`): the librarian checks which part each file is, and the files are saved to Drive as a split score's are.
@@ -25,10 +25,10 @@ _Written 2026-12-08. The app is live at https://band-pdf-manager.web.app, on Goo
 
 - On the review screen, put the parts into **sections**, such as Flutes, Clarinets, Trumpets or Low Brass. Each section can be folded open or shut.
 - Drag a part into a section, or start a new section from selected parts.
-- When saving, the librarian chooses one of three layouts:
-  - **Flat** (as today): one PDF per part.
-  - **By section:** a subfolder per section, such as `Humoreske/Brass/Trumpet 1.pdf`.
-  - **Combined:** one PDF per section with all its parts, for players who read from a shared book.
+- When saving, the librarian chooses a layout:
+  - **By section** (done, the default): a subfolder per section, such as `Humoreske/Trumpets/Trumpet 1.pdf`.
+  - **Flat** (done): every part in the score's folder.
+  - **Combined** (still to do): one PDF per section with all its parts, for players who read from a shared book.
 - On the home page, "Your scores" groups each score's parts by section.
 
 ### 1b. More instruments
@@ -104,6 +104,6 @@ Not part of this tool for now. Recorded so the design doesn't rule them out.
 
 ## Open questions
 
-- **Grouping layout:** should the default be flat (as today), or by section?
-- **Combined section PDFs:** are they needed, or is a folder per section enough?
+- **Grouping layout:** decided 2027-01-01: by section by default, with flat as a choice.
+- **Combined section PDFs:** wanted if they are quick and cheap to make, and they are: joining 36 scanned pages (30 MB) takes about 0.03 seconds and no Vision pages. Still open: whether they replace the separate parts or are saved beside them, which doubles the space a score takes in Drive, and how concerts and "Your scores" should treat them.
 - **Ensemble types:** which matter first? Concert band only, or jazz band and orchestra too?

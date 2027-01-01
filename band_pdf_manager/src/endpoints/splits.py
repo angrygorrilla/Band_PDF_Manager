@@ -3,7 +3,8 @@
 A split is {"page_count": n, "segments": [{"name", "first", "last", "skip", "folder"}, ...]}.
 folder is the Drive folder the librarian chose for the part, or None for the usual one (see drive_folders).
 "copy": True marks another copy of the part with that name: its pages are not saved again, only counted.
-A split saved with "flat": True has no folders: every file goes straight in the score's folder.
+A split saved with "flat": True has no folders: every file goes straight in the score's folder. One with "sections": True
+has a folder for each section of the band. One with neither was saved before there were section folders (see drive_folders).
 Segments cover pages 1..n once each, in order. Pages are numbered from 1 here and in the API;
 split_to_files turns them into the 0-based indexes the PDF splitter uses.
 """
@@ -199,6 +200,17 @@ def instrument_folders(names):
     return [spelling[name_key(base)] if counts[name_key(base)] > 1 else None for base in bases]
 
 
+def section_folders(names):
+    """The Drive folder each file goes in: the section of the band that plays it, as instruments.json says.
+
+    ["Trumpet 1", "Cornet", "Tuba"] -> ["Trumpets", "Trumpets", "Low Brass"]. A part that isn't an instrument the
+    app knows ("Conductor", "Kazoo") has no section: it goes where instrument_folders says. splitModel.js does the same.
+    """
+    instruments = [part_names.instrument_named(folder_instrument(name)) for name in names]
+    return [instrument.section if instrument else folder
+            for instrument, folder in zip(instruments, instrument_folders(names))]
+
+
 def split_to_files(segments):
     """Turn an approved split into [(name, [0-based page indexes]), ...], one entry per file to save.
 
@@ -230,13 +242,14 @@ def _file_keys(segments):
     return list(dict.fromkeys(name_key(seg["name"]) for seg in segments if not seg["skip"] and not seg.get("copy")))
 
 
-def drive_folders(segments, flat=False):
+def drive_folders(segments, flat=False, sections=False):
     """The Drive folder each file of split_to_files(segments) goes in, or None for none.
 
     With flat, that is None for all of them, whatever folders were chosen.
     A folder the librarian chose for a part wins; a file made of several parts takes the first one chosen.
-    Otherwise the file goes in its instrument's folder (see instrument_folders). Chosen folders whose names
-    match ignoring case are one folder, with the first spelling, and an instrument folder of the same name
+    Otherwise the file goes in its section's folder (see section_folders), or without sections, as scores were saved
+    before, in its instrument's (see instrument_folders). Chosen folders whose names
+    match ignoring case are one folder, with the first spelling, and another folder of the same name
     is that folder too. splitModel.js does the same.
     """
     if flat:
@@ -250,9 +263,15 @@ def drive_folders(segments, flat=False):
             chosen[key] = clean_name(seg["folder"])
     names = [name for name, _ in split_to_files(segments)]
     keys = _file_keys(segments)
-    folders = [chosen.get(key) or auto for key, auto in zip(keys, instrument_folders(names))]
+    usual = section_folders(names) if sections else instrument_folders(names)
+    folders = [chosen.get(key) or auto for key, auto in zip(keys, usual)]
     spelling = {}
     for folder in folders:
         if folder:
             spelling.setdefault(name_key(folder), folder)
     return [spelling[name_key(folder)] if folder else None for folder in folders]
+
+
+def split_folders(split):
+    """drive_folders for a saved split, in the layout it was saved with."""
+    return drive_folders(split["segments"], split.get("flat", False), split.get("sections", False))

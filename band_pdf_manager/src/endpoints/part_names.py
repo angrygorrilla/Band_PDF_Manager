@@ -30,8 +30,9 @@ WEAK_WORDS = set(CATALOG["weak"])
 
 
 class Instrument:
-    def __init__(self, name, family, key, clefs, phrases):
+    def __init__(self, name, family, key, clefs, phrases, section=None):
         self.name, self.family, self.key, self.clefs, self.phrases = name, family, key, clefs, phrases
+        self.section = section  # of the band: "Low Brass" for Tuba
         self.id = name.lower()
 
     def __repr__(self):
@@ -43,10 +44,12 @@ def _instruments():
     for family in CATALOG["families"]:
         words = family["words"]
         clefs = bool(family.get("clefs"))
-        found.append(Instrument(family["name"], family["name"], family.get("key"), clefs, list(words)))
+        found.append(Instrument(family["name"], family["name"], family.get("key"), clefs, list(words),
+                                family["section"]))
         for kind in family.get("types", []):
             phrases = [f"{t} {w}" for t in kind.get("words", []) for w in words] + kind.get("aliases", [])
-            found.append(Instrument(kind["name"], family["name"], kind.get("key"), clefs, phrases))
+            found.append(Instrument(kind["name"], family["name"], kind.get("key"), clefs, phrases,
+                                    kind.get("section", family["section"])))
     return found
 
 

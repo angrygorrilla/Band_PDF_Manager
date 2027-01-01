@@ -222,6 +222,18 @@ describe("ReviewSplit", () => {
     await waitFor(() => expect(saved().segments.map((s) => !!s.copy)).toEqual([false, true, false]));
   });
 
+  it("puts each section's parts in a folder, unless they are all in one", async () => {
+    const split = structuredClone(SPLIT);
+    split.proposed_split.sections = true;
+    api.json.mockImplementation(async () => split);
+    renderReview();
+    await screen.findByRole("heading", { name: "Hands of Mercy" });
+    expect(files()).toEqual(["Flutes › Hands of Mercy - Flute.pdfpages 2–3", "Trumpets › Hands of Mercy - Trumpet.pdfpages 4–6"]);
+    expect(screen.getByText(/Each section of the band gets a folder/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Put every file in one folder"));
+    expect(files()).toEqual(["Hands of Mercy - Flute.pdfpages 2–3", "Hands of Mercy - Trumpet.pdfpages 4–6"]);
+  });
+
   it("puts every file in one folder", async () => {
     renderReview();
     fireEvent.change(await screen.findByLabelText("Name of part 2"), { target: { value: "Trumpet 1" } });
