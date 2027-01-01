@@ -21,13 +21,15 @@ import import_scores
 import job_files
 import splits
 import task_queue
+import telemetry
 import zip_scores
 from auth import register_auth_error_handler, requires_auth
+from client_errors import client_errors_bp
 from google_auth import google_bp
 from reports import reports_bp
 from users import users_bp
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+telemetry.set_up_logging()
 log = logging.getLogger(__name__)
 
 # a job's score and page images are kept (job_files.py: on this machine, or in Cloud Storage) while it
@@ -65,6 +67,7 @@ CORS(app, origins=FRONTEND_ORIGINS, allow_headers=["Authorization", "Content-Typ
 register_auth_error_handler(app)
 app.register_blueprint(google_bp)
 app.register_blueprint(reports_bp)
+app.register_blueprint(client_errors_bp)
 app.register_blueprint(users_bp)
 app.register_blueprint(import_scores.import_bp)
 
@@ -361,8 +364,8 @@ def run_task(kind, job_id):
         else:
             keep_folder = kind == READ
     except Exception as e:
-        log.exception("job %s failed during %s", job_id, kind)
         message = str(e) if isinstance(e, JobError) else "Something went wrong while processing this PDF."
+        telemetry.job_failed(log, job_id, kind, message, error=e)
         try:
             db.update_job(job_id, "error", error=message)
         except Exception:
@@ -422,13 +425,14 @@ def clean_up_work():
         for job_id in db.jobs_older_than(status, stuck_cutoff):
             if db.update_job(job_id, "error", from_status=status, error=STUCK_MESSAGE):
                 files.delete(job_id)
-                log.warning("job %s was stuck in %s and has failed", job_id, status)
+                telemetry.job_failed(log, job_id, SAVE if status in ("splitting", "uploading") else READ,
+                                     f"It was stuck in {status}")
 
     upload_cutoff = (datetime.now(timezone.utc) - UPLOAD_WAIT).isoformat()
     for job_id in db.jobs_older_than("awaiting_file", upload_cutoff):
         if db.update_job(job_id, "error", from_status="awaiting_file", error=NEVER_ARRIVED_MESSAGE):
             files.delete(job_id)
-            log.info("job %s: the PDF never arrived", job_id)
+            telemetry.job_failed(log, job_id, "upload", NEVER_ARRIVED_MESSAGE, logging.WARNING)
 
     concerts.fail_stuck(stuck_cutoff)
 
@@ -832,7 +836,9 @@ def file_uploaded(job_id):
     else:
         problem = None
     if problem:
-        db.update_job(job_id, "error", from_status="awaiting_file", error=problem[0].get_json()["description"])
+        reason = problem[0].get_json()["description"]
+        db.update_job(job_id, "error", from_status="awaiting_file", error=reason)
+        telemetry.job_failed(log, job_id, "upload", reason, logging.WARNING)
         files.delete(job_id)
         return problem
     if not db.update_job(job_id, "queued", from_status="awaiting_file"):

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from "@firebase/auth";
+import { startErrorReports } from "./errorReports";
 import { firebaseAuth } from "./firebase";
 import { AuthContext } from "./useAuth";
 
@@ -58,6 +59,8 @@ const AuthProvider = ({ children }) => {
     if (!user) throw new Error("You have been logged out. Log in again.");
     return user.getIdToken();
   }, []);
+
+  useEffect(() => startErrorReports(getToken), [getToken]);
 
   const value = useMemo(() => ({
     isLoading,
